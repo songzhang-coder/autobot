@@ -3,6 +3,7 @@ import { installPlugin, uninstallPlugin, updatePlugin, type BotScope, type Plugi
 import { useConfirm } from './ConfirmDialog'
 import { pluginsChanged, toast } from './plugin-sdk'
 import type { PluginAction } from './pluginRules'
+import { userFacingError } from '@/shared/api'
 
 const DONE_TOAST: Record<PluginAction, string> = {
   install: '已安装（新会话生效）',
@@ -37,7 +38,7 @@ export function usePluginActions(
         toast(DONE_TOAST[action], 'success')
         await onDone(action, row)
       } catch (err) {
-        toast('操作失败：' + (err instanceof Error ? err.message : String(err)), 'error')
+        toast('操作失败：' + userFacingError(err), 'error')
       } finally {
         setBusyId('')
       }

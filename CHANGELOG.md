@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.47] - 2026-12-20
+
+Usability and structure batch: remaining raw English HTTP/status errors in host panels now become actionable Chinese, desk node statuses are localized, and `AutoAIHostApp.tsx` is split into focused plugin-column component/hooks with pure model tests.
+
+### Usability
+
+- 失败响应统一中文：新增 `responseErrorText()`（`apps/web/src/shared/api.ts`）读取响应信封 message 并走 `apiErrorMessage` 映射，非 JSON 响应（HTML 错误页等）按 HTTP 状态给可操作中文；`apiErrorMessage` 兜底不再拼接英文 `statusText`（如 `Bad Request` / `Internal Server Error`），改为提示确认输入、重试或查看网关日志。`DeskFleetPanel` 的请求失败与操作提示改走 `responseErrorText` / `userFacingError`，`DirPickerDialog` 与 `usePluginActions` 的失败文案改走 `userFacingError`。
+- 云桌物理机机群面板节点状态本地化：新增 `deskNodeStatusLabel()`（`apps/web/src/features/plugin-center/deskFleetModel.ts`），`ready`→「就绪」、`draining`→「排水迁移中」、`offline`→「离线」、`retired`→「已退役」，未知状态原样保留、空值显示「未知状态」；面板不再直接展示英文状态值。
+- 新增 5 个单测：`apiResponseError.test.ts`（3 测：JSON 403、HTML 502、纯文本 400 不外泄英文）与 `deskFleetModel.test.ts`（2 测）。
+
+### Changed
+
+- Structure: `apps/web/src/features/plugin-host/AutoAIHostApp.tsx` 1384 → 1125 lines. 右侧插件列拆到 `HostPluginColumn.tsx`（222 行）；缩略窗/图标/跨助手常驻页签纯函数拆到 `hostPluginColumnModel.ts`（51 行）；插件列状态 hook 拆到 `useHostPluginTabs.ts`（92 行）；助手列表/唤醒状态 hook 拆到 `useHostBotsState.ts`（157 行）；新增 `hostPluginColumnModel.test.ts`（72 行，5 测）。导出符号 `AutoAIHostApp` 不变。
+
+### Docs
+
+- 版本钉与 self-hosting/quickstart/demo/roadmap 示例更新到 v0.2.47。
+
+### Verified
+
+- `gofmt -l` clean; `go vet` 0; `go test ./...` all pass; `bun test` all pass (528 pass / 9 skip / 0 fail); `tsc --noEmit` 0; `build:web` OK; `bash -n` clean; `check-docker-config.sh` fail=0; `check-smoke-defaults.sh` PASS; `check-version-pins.sh` PASS (0.2.47); five workflow YAML files valid.
+
 ## [0.2.46] - 2026-12-20
 
 Usability and structure batch: session archive and restore now have reachable host UI entry points with actionable error messages and sidebar restore, and the voice realtime upstream file is split into focused event/tool files.

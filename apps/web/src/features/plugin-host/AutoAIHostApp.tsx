@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { Codicon, DS_ICON_MD, DS_ICON_SM, EmptyState, IconButton, useToast } from '@/shared/ui'
+import { useToast } from '@/shared/ui'
 import {
   getPluginContributionsSnapshot,
   pluginContributionsHydrated,
@@ -7,7 +7,6 @@ import {
   setContributionsBot,
   setContributionsTerminal,
   subscribePluginContributions,
-  type PluginViewContribution,
 } from '@/features/plugins/contributionHost'
 import { chatSessions } from '@/features/chat/session/chatSessions'
 import { useChatSession } from '@/features/chat/session/hooks'
@@ -17,13 +16,11 @@ import { LOCAL_LOGIN_NOTICE_DISMISS_KEY, LocalLoginNotice } from './LocalLoginNo
 import { isModelSettingsPath } from '@/features/llm-config/modelSettings'
 import { setOpenPluginViewHandler } from './openPluginView'
 import { redirectToLogin } from '@/shared/loginRedirect'
-import { hostActionError } from './hostActionError'
 import {
   getCurrentAuthUserOrNull,
   getLocalLoginEnabled,
   subscribeCurrentAuthUser,
 } from '@/shared/authRuntime'
-import type { ContentContext } from './contentFetch'
 import { subscribeAllSessionEnv } from './sessionEnvBus'
 import {
   closeHostChatSession,
@@ -31,7 +28,6 @@ import {
   releaseIdleHostChatSessions,
 } from './hostChatBind'
 import {
-  DEFAULT_PLUGIN_PANEL_WIDTH,
   EMPTY_LAYOUT,
   HOST_COLUMN_RESIZER_WIDTH,
   MIN_CHAT_COLUMN_WIDTH,
@@ -46,16 +42,13 @@ import {
   openOrFocusTab,
   pruneUnavailableTypes,
   mainChatSessionId,
-  adoptBotShelf,
   bindMainChatSession,
   dropBotShelf,
   syncActiveShelf,
-  tabsForMount,
   unbindMainChatSession,
   saveLayout,
   setPluginPanelWidth,
   togglePluginPanel,
-  pluginCollapsedChrome,
   viewTypeId,
   type HostTabLayout,
   type HostTabType,
@@ -74,9 +67,6 @@ import { BOT_SETTINGS_TAB_TYPE_ID } from './widgets/HostBotSettingsModal'
 import {
   botIdForSession,
   botIdOf,
-  fetchBot,
-  updateBot,
-  type BotListItem,
 } from './botListApi'
 import {
   SESSION_DETAIL_TAB_TYPE,
@@ -111,8 +101,6 @@ import {
   requestPluginSettingsFocus,
 } from './workspaceHostBridge'
 import { HostChatWorkspace } from './widgets/HostChatWorkspace'
-import { HostContentTabBar } from './widgets/HostContentTabBar'
-import { HostColumnResizer } from './widgets/HostColumnResizer'
 
 import {
   sendPermissionResponse,
@@ -137,7 +125,6 @@ import { HostHome } from './widgets/HostHome'
 import { HostAuthGate } from './hostAuthGate'
 import { useDismissibleFlag } from './useDismissibleFlag'
 import { HostSidebarRail } from './widgets/HostSidebarRail'
-import { HostPluginPane } from './HostPluginPane'
 import {
   installHostPermissionBridge,
   installHostSessionMetaBridge,
@@ -145,6 +132,9 @@ import {
 } from './hostWindowBindings'
 import type { HostChatState } from './widgets/HostChat'
 import { HostComposerArea } from './HostComposerArea'
+import { HostPluginColumn } from './HostPluginColumn'
+import { useHostPluginTabs } from './useHostPluginTabs'
+import { useHostBotsState } from './useHostBotsState'
 
 const BUILTIN_PLUGIN_TAB_TYPES = [
   HELP_TAB_TYPE,
@@ -167,13 +157,23 @@ export function AutoAIHostApp() {
       : { loggedIn: false, restoring: true, hasToken: true },
   )
   const [layout, setLayout] = useState<HostTabLayout>(EMPTY_LAYOUT)
+  const {
+    pluginMaximized,
+    setPluginMaximized,
+    setPluginCollapsedToIcon,
+    thumbScaleVars,
+    pluginTabs,
+    showPluginIcon,
+    mountedPluginTabs,
+    shelfTabKeys,
+    pluginPaneSnapRef,
+  } = useHostPluginTabs(layout)
   const [buckets, setBuckets] = useState<Record<string, SessionBucket>>({})
   const [perm, setPerm] = useState<HostPermissionRequest | null>(null)
   /** 按会话挂起的权限请求；切走不 deny，切回再呈现。 */
   const pendingPermBySessionRef = useRef<Record<string, HostPermissionRequest>>({})
   const mainSidRef = useRef('')
   const botEditRef = useRef<HostBotEditHandle | null>(null)
-  const [botsLoading, setBotsLoading] = useState(true)
   const [modelSettingsOpen, setModelSettingsOpen] = useState(() => isModelSettingsPath(window.location.pathname))
   const closeModelSettings = useCallback(() => {
     setModelSettingsOpen(false)
@@ -183,34 +183,17 @@ export function AutoAIHostApp() {
   const [localLoginNoticeDismissed, dismissLocalLoginNotice] = useDismissibleFlag(
     LOCAL_LOGIN_NOTICE_DISMISS_KEY,
   )
-  const [assistantSessionIds, setAssistantSessionIds] = useState<string[]>([])
-  const [bots, setBots] = useState<BotListItem[]>([])
-  const [migratingBotId, setMigratingBotId] = useState('')
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
   const chatRef = useRef(chat)
   chatRef.current = chat
   const layoutRef = useRef(layout)
   layoutRef.current = layout
-  const botsRef = useRef(bots)
-  botsRef.current = bots
   /** 会话 env 已从 meta / HTTP 落到 Host；未就绪前不挂载依赖 env 的插件页。 */
   const [envReadyBySession, setEnvReadyBySession] = useState<Record<string, boolean>>({})
   const envFetchInflightRef = useRef(new Set<string>())
   const [authChecked, setAuthChecked] = useState(false)
-  const [pluginMaximized, setPluginMaximized] = useState(false)
-  /** 收起缩略窗后回到小电脑图标；页签仍保留，再点图标即展开。 */
-  const [pluginCollapsedToIcon, setPluginCollapsedToIcon] = useState(false)
-  const [wakeOpen, setWakeOpen] = useState(false)
-  const [cancellingWake, setCancellingWake] = useState(false)
-  const [deletingCronId, setDeletingCronId] = useState<string | null>(null)
   const shellRef = useRef<HTMLDivElement | null>(null)
   const viewRowRef = useRef<HTMLDivElement | null>(null)
-  /** 收起态缩略：源宽高（真实面板尺寸）与等比例 scale，写入 CSS 变量。 */
-  const [thumbScaleVars, setThumbScaleVars] = useState<Record<string, string>>({
-    '--thumb-src-w': `${DEFAULT_PLUGIN_PANEL_WIDTH}px`,
-    '--thumb-src-h': '600px',
-    '--thumb-scale': '0.25',
-  })
   const authUser = useSyncExternalStore(
     subscribeCurrentAuthUser,
     getCurrentAuthUserOrNull,
@@ -287,66 +270,28 @@ export function AutoAIHostApp() {
     if (id) setContributionsBot(id)
     if (workspaceId) setContributionsTerminal(workspaceId)
   }, [loggedIn, workspaceId, layout.activeBotId])
-  // 插件页签按当前助手分架；页签条只展示该 bot 的架子。
-  const pluginTabs = layout.tabs
-  const pluginPanelOpen = layout.pluginPanelOpen
-  /** 收起且无页签，或用户从缩略窗关闭后：右上角小电脑图标。 */
-  const showPluginIcon =
-    !pluginPanelOpen && pluginCollapsedChrome(pluginTabs.length, pluginCollapsedToIcon) === 'icon'
-  /** 当前激活的插件页签 key（展开与收起缩略窗共用）。 */
-  const focusedPluginTabKey = String(layout.activePluginKey || '').trim()
-  useEffect(() => {
-    if (pluginPanelOpen) setPluginCollapsedToIcon(false)
-  }, [pluginPanelOpen])
-  // 收起态：源视口固定 16:9（与缩略窗同比例），页签有完整渲染区域，再等比例 scale。
-  useEffect(() => {
-    if (pluginPanelOpen) return
-    const THUMB_W = 320
-    const srcW = Math.max(MIN_PLUGIN_PANEL_WIDTH, layout.pluginPanelWidth || DEFAULT_PLUGIN_PANEL_WIDTH)
-    const srcH = Math.round((srcW * 9) / 16)
-    const scale = THUMB_W / srcW
-    setThumbScaleVars({
-      '--thumb-src-w': `${srcW}px`,
-      '--thumb-src-h': `${srcH}px`,
-      '--thumb-scale': String(scale),
-    })
-  }, [pluginPanelOpen, layout.pluginPanelWidth])
-  /** 本次页面生命周期里显示过的插件页签；显示过才挂载 iframe，之后跨 bot 常驻以保留页内状态。 */
-  const [visitedPluginTabKeys, setVisitedPluginTabKeys] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  )
-  useEffect(() => {
-    if (!focusedPluginTabKey) return
-    setVisitedPluginTabKeys((prev) =>
-      prev.has(focusedPluginTabKey) ? prev : new Set(prev).add(focusedPluginTabKey),
-    )
-  }, [focusedPluginTabKey])
-  /** 需要挂载的插件页签：当前架子 + 其它架子里已访问过的（切回不重挂）。 */
-  const mountedPluginTabs = useMemo(
-    () =>
-      tabsForMount(layout, visitedPluginTabKeys).filter(
-        (tab) => tab.key === focusedPluginTabKey || visitedPluginTabKeys.has(tab.key),
-      ),
-    [layout, focusedPluginTabKey, visitedPluginTabKeys],
-  )
-  /** 当前助手架子里的页签 key；不在其中的已挂载页签属于其它助手，渲染入参冻结在离开时的状态。 */
-  const shelfTabKeys = useMemo(
-    () => new Set(layout.tabs.map((tab) => tab.key)),
-    [layout.tabs],
-  )
-  /** 各插件页签最近一次随所属助手渲染的 view / ctx；切到其它助手后沿用，切回时 iframe 原样续用。 */
-  const pluginPaneSnapRef = useRef(
-    new Map<
-      string,
-      { view: PluginViewContribution; ctx: ContentContext; chatSid: string; deviceReady: boolean }
-    >(),
-  )
-
   const persistLayout = useCallback((next: HostTabLayout) => {
     const snap = chatRef.current
     const user = String(snap.user || '').trim()
     if (user) saveLayout(user, next)
   }, [])
+
+  const {
+    botsLoading,
+    assistantSessionIds,
+    bots,
+    migratingBotId,
+    botsRef,
+    wakeOpen,
+    setWakeOpen,
+    cancellingWake,
+    deletingCronId,
+    onBotsChange,
+    onBotUpdated,
+    onCancelWake,
+    onDeleteWakeCron,
+    onToggleWake,
+  } = useHostBotsState(setLayout, persistLayout, toast)
 
   const commitLayout = useCallback(
     (next: HostTabLayout) => {
@@ -911,111 +856,6 @@ export function AutoAIHostApp() {
     })
   }, [openRemoteFromTerminal])
 
-  const onBotsChange = useCallback((state: {
-    count: number
-    loading: boolean
-    sessionIds: string[]
-    bots: BotListItem[]
-    migratingBotId: string
-  }) => {
-    setBotsLoading(state.loading)
-    setAssistantSessionIds(state.sessionIds)
-    setBots(state.bots)
-    setMigratingBotId(String(state.migratingBotId || '').trim())
-    botsRef.current = state.bots
-
-    // 已删助手清架子；列表就绪后把旧全局页签 / 当前主会话对齐到所属 bot。
-    setLayout((prev) => {
-      let next = prev
-      if (!state.loading) {
-        const alive = new Set(
-          state.bots.map((row) => botIdOf(row)).filter(Boolean),
-        )
-        for (const id of Object.keys(next.tabsByBot || {})) {
-          if (!alive.has(id)) next = dropBotShelf(next, id)
-        }
-      }
-      const sid = mainChatSessionId(next)
-      const botId = botIdForSession(state.bots, sid)
-      if (botId) {
-        if (!String(next.activeBotId || '').trim()) {
-          next = adoptBotShelf(next, botId)
-        } else if (String(next.activeBotId || '').trim() !== botId) {
-          next = bindMainChatSession(next, sid || String(next.mainSessionId || ''), botId)
-        }
-      }
-      if (next === prev) return prev
-      persistLayout(next)
-      return next
-    })
-  }, [persistLayout])
-
-  const onBotUpdated = useCallback((fresh: BotListItem) => {
-    const id = botIdOf(fresh)
-    if (!id) return
-    setBots((prev) => {
-      const i = prev.findIndex((row) => botIdOf(row) === id)
-      if (i < 0) return prev
-      const next = prev.slice()
-      next[i] = fresh
-      return next
-    })
-  }, [])
-
-  const onCancelWake = useCallback(
-    (bot: BotListItem | null) => {
-      if (!bot || cancellingWake) return
-      const id = botIdOf(bot)
-      if (!id) return
-      setCancellingWake(true)
-      void updateBot(id, { nextWakeAt: '' })
-        .then((fresh) => {
-          onBotUpdated(fresh)
-          setWakeOpen(false)
-        })
-        .catch((error) => {
-          toast.error(hostActionError('删除唤醒失败', error))
-        })
-        .finally(() => setCancellingWake(false))
-    },
-    [cancellingWake, onBotUpdated, toast],
-  )
-
-  const onDeleteWakeCron = useCallback(
-    (bot: BotListItem | null, cronId: string) => {
-      if (!bot || deletingCronId) return
-      const id = botIdOf(bot)
-      const target = String(cronId || '').trim()
-      if (!id || !target) return
-      const nextCron = (bot.wakeCron || []).filter((row) => String(row.id || '').trim() !== target)
-      setDeletingCronId(target)
-      void updateBot(id, { wakeCron: nextCron })
-        .then((fresh) => {
-          onBotUpdated(fresh)
-        })
-        .catch((error) => {
-          toast.error(hostActionError('删除周期失败', error))
-        })
-        .finally(() => setDeletingCronId(null))
-    },
-    [deletingCronId, onBotUpdated, toast],
-  )
-
-  /** 展开「下次醒来」时拉最新助手，面板读到的是当前块表。 */
-  const onToggleWake = useCallback(
-    (bot: BotListItem | null) => {
-      const opening = !wakeOpen
-      setWakeOpen(opening)
-      if (!opening || !bot) return
-      const id = botIdOf(bot)
-      if (!id) return
-      void fetchBot(id)
-        .then(onBotUpdated)
-        .catch(() => undefined)
-    },
-    [onBotUpdated, wakeOpen],
-  )
-
   const handleActivateBot = useCallback(
     (sessionId: string) => {
       commitLayout(bindMainWithBot(layoutRef.current, sessionId))
@@ -1229,144 +1069,45 @@ export function AutoAIHostApp() {
                 </div>
               </section>
 
-              {/* 右侧插件列：设置 / 页签。 */}
-              {layout.pluginPanelOpen && !pluginMaximized ? (
-                <HostColumnResizer
-                  target="next"
-                  minWidth={MIN_PLUGIN_PANEL_WIDTH}
-                  maxWidth={2400}
-                  defaultWidth={DEFAULT_PLUGIN_PANEL_WIDTH}
-                  getMaxWidth={getPluginMaxWidth}
-                  onWidthChange={handlePluginPanelWidthChange}
-                  ariaLabel="调整插件页签宽度"
-                />
-              ) : null}
-
-              {/* 右侧插件列：展开为页签栏；收起有页签为缩略窗（可关回图标），无页签或已关闭为右上角电脑图标。 */}
-              <section
-                className={
-                  'host-plugin-column' +
-                  (layout.pluginPanelOpen ? '' : ' is-collapsed') +
-                  (showPluginIcon ? ' is-icon' : '') +
-                  (pluginMaximized ? ' is-maximized' : '')
+              <HostPluginColumn
+                layout={layout}
+                pluginTabs={pluginTabs}
+                pluginTabTypes={pluginTabTypes}
+                catalog={catalog}
+                mountedPluginTabs={mountedPluginTabs}
+                shelfTabKeys={shelfTabKeys}
+                pluginMaximized={pluginMaximized}
+                showPluginIcon={showPluginIcon}
+                thumbScaleVars={thumbScaleVars}
+                chatSid={mainSid}
+                buckets={buckets}
+                userId={ctxBase.userId}
+                bots={bots}
+                migratingBotId={migratingBotId}
+                views={views}
+                paneSnapRef={pluginPaneSnapRef}
+                contextUsage={mainView.contextUsage}
+                pickWorkspacePage={pickWorkspacePage}
+                onActivate={handleActivate}
+                onClose={handleClose}
+                onAdd={handleAdd}
+                onToggleMaximize={() => setPluginMaximized((v) => !v)}
+                onTogglePluginPanel={handleTogglePluginPanel}
+                onCollapsePluginToIcon={handleCollapsePluginToIcon}
+                onWidthChange={handlePluginPanelWidthChange}
+                getPluginMaxWidth={getPluginMaxWidth}
+                onOpenSessionDetail={openSessionDetail}
+                onOpenSessionChanges={openSessionChanges}
+                onEnvPatched={(sessionId, env) =>
+                  setBuckets((prev) => {
+                    const cur = prev[sessionId] || emptyBucket()
+                    return {
+                      ...prev,
+                      [sessionId]: { ...cur, env: { ...cur.env, ...env } },
+                    }
+                  })
                 }
-                style={
-                  layout.pluginPanelOpen
-                    ? { width: layout.pluginPanelWidth }
-                    : showPluginIcon
-                      ? undefined
-                      : thumbScaleVars
-                }
-              >
-                {layout.pluginPanelOpen ? (
-                  <header className="host-plugin-header" data-window-drag>
-                    <HostContentTabBar
-                      tabs={pluginTabs}
-                      activeKey={layout.activePluginKey}
-                      types={pluginTabTypes}
-                      addTypes={catalog}
-                      onActivate={handleActivate}
-                      onClose={handleClose}
-                      onAdd={handleAdd}
-                    />
-                    <div className="host-plugin-header-actions">
-                      <IconButton
-                        className="host-plugin-max-btn"
-                        label={pluginMaximized ? '还原插件面板' : '放大插件面板'}
-                        title={pluginMaximized ? '还原插件面板' : '放大插件面板'}
-                        onClick={() => setPluginMaximized((v) => !v)}
-                      >
-                        <Codicon
-                          name={pluginMaximized ? 'screen-normal' : 'screen-full'}
-                          size={DS_ICON_MD}
-                        />
-                      </IconButton>
-                      <IconButton
-                        className="host-plugin-collapse-btn"
-                        label="收起插件页签"
-                        title="收起插件页签"
-                        onClick={handleTogglePluginPanel}
-                      >
-                        <Codicon name="layout-sidebar-right-off" size={DS_ICON_MD} />
-                      </IconButton>
-                      <IconButton
-                        className="host-plugin-close-btn"
-                        label="关闭插件页签"
-                        title="回到电脑图标"
-                        onClick={handleCollapsePluginToIcon}
-                      >
-                        <Codicon name="close" size={DS_ICON_MD} />
-                      </IconButton>
-                    </div>
-                    <DesktopWindowControls />
-                  </header>
-                ) : null}
-                <div className="host-plugin-body">
-                  {!pluginTabs.length ? (
-                    <EmptyState variant="panel" className="host-main-empty">
-                      点击 + 新增插件页签
-                    </EmptyState>
-                  ) : null}
-                  <div className="host-plugin-thumb-stage" aria-hidden={!layout.pluginPanelOpen}>
-                    {mountedPluginTabs.map((tab) => (
-                      <HostPluginPane
-                        key={tab.key}
-                        tab={tab}
-                        activeKey={layout.activePluginKey}
-                        chatSid={mainSid}
-                        buckets={buckets}
-                        userId={ctxBase.userId}
-                        bots={bots}
-                        migratingBotId={migratingBotId}
-                        views={views}
-                        shelfTabKeys={shelfTabKeys}
-                        paneSnapRef={pluginPaneSnapRef}
-                        contextUsage={mainView.contextUsage}
-                        pickWorkspacePage={pickWorkspacePage}
-                        onOpenSessionDetail={(sessionId, title) => openSessionDetail(sessionId, title)}
-                        onOpenSessionChanges={(sessionId, title) => openSessionChanges(sessionId, title)}
-                        onEnvPatched={(sessionId, env) =>
-                          setBuckets((prev) => {
-                            const cur = prev[sessionId] || emptyBucket()
-                            return {
-                              ...prev,
-                              [sessionId]: { ...cur, env: { ...cur.env, ...env } },
-                            }
-                          })
-                        }
-                      />
-                    ))}
-                  </div>
-                  {!layout.pluginPanelOpen ? (
-                    <button
-                      type="button"
-                      className="host-plugin-thumb-hit"
-                      aria-label="展开插件页签"
-                      title="展开插件页签"
-                      onClick={handleTogglePluginPanel}
-                    >
-                      {showPluginIcon ? (
-                        <Codicon name="device-desktop" size={DS_ICON_MD} />
-                      ) : null}
-                    </button>
-                  ) : null}
-                  {!layout.pluginPanelOpen && pluginTabs.length > 0 && !showPluginIcon ? (
-                    <IconButton
-                      className="host-plugin-thumb-close"
-                      label="关闭插件缩略窗"
-                      title="回到电脑图标"
-                      hideTooltip
-                      onClick={(event) => {
-                        event.preventDefault()
-                        event.stopPropagation()
-                        handleCollapsePluginToIcon()
-                      }}
-                    >
-                      <Codicon name="close" size={DS_ICON_SM} />
-                    </IconButton>
-                  ) : null}
-                </div>
-              </section>
+              />
             </div>
           </>
         )}

@@ -175,8 +175,9 @@ export function apiErrorMessage(
     return `网关暂时不可用（HTTP ${status}），可能正在重启或后端尚未就绪，请稍候重试。`
   }
   if (status >= 500) return `网关内部错误（HTTP ${status}），请稍后重试或查看网关日志。`
-  const suffix = res.statusText ? ` ${res.statusText}` : ''
-  return `请求失败（HTTP ${status}${suffix}），请稍后重试。`
+  // 不拼接 res.statusText：浏览器给的 `Bad Request`/`Internal Server Error` 是英文原文，
+  // 对用户没有下一步指引，还可能把网关返回的英文错误直接暴露出来。
+  return `请求失败（HTTP ${status}），请确认输入内容后重试；若反复出现请刷新页面或查看网关日志。`
 }
 
 /** 统一把 catch 到的异常转成用户可读文案（网络不可达时给出排查方向）。 */
@@ -190,6 +191,25 @@ export function userFacingError(err: unknown): string {
   }
   const text = String(err ?? '').trim()
   return text || '操作失败，请稍后重试。'
+}
+
+/**
+ * 读取失败响应并整理成可操作中文：优先用响应信封里的 message（走 apiErrorMessage 映射），
+ * 否则按 HTTP 状态给中文提示，避免把 `Internal Server Error`、HTML 错误页或 statusText 原文抛给用户。
+ */
+export async function responseErrorText(
+  res: Pick<Response, 'status' | 'statusText'> & { text: () => Promise<string> },
+): Promise<string> {
+  const text = await res.text().catch(() => '')
+  let body: ApiEnvelope | null = null
+  if (text.trim().startsWith('{')) {
+    try {
+      body = JSON.parse(text) as ApiEnvelope
+    } catch {
+      body = null
+    }
+  }
+  return apiErrorMessage(res, body)
 }
 
 /** 解析 REST 信封：error:true 或非 2xx 时抛错，否则返回原始 JSON body。 */

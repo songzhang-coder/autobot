@@ -3,6 +3,8 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from './plugin-sdk'
+import { responseErrorText, userFacingError } from '@/shared/api'
+import { deskNodeStatusLabel } from './deskFleetModel'
 import { useConfirm } from './ConfirmDialog'
 
 type DeskNode = {
@@ -25,8 +27,7 @@ async function api<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
   })
   if (!res.ok) {
-    const text = await res.text()
-    throw new Error(text || res.statusText)
+    throw new Error(await responseErrorText(res))
   }
   return (await res.json()) as T
 }
@@ -72,7 +73,7 @@ export function DeskFleetPanel() {
       toast('已签发加入命令，复制到 Ubuntu 24.04 物理机执行')
       await refresh()
     } catch (e) {
-      toast(e instanceof Error ? e.message : '签发失败')
+      toast(userFacingError(e), 'error')
     } finally {
       setBusy(false)
     }
@@ -99,7 +100,7 @@ export function DeskFleetPanel() {
       toast('已提交')
       await refresh()
     } catch (e) {
-      toast(e instanceof Error ? e.message : '操作失败')
+      toast(userFacingError(e), 'error')
     } finally {
       setBusy(false)
     }
@@ -144,7 +145,7 @@ export function DeskFleetPanel() {
               <div className="pc-terminal-main">
                 <strong>{n.nodeId}</strong>
                 <span className="pc-terminal-meta">
-                  {n.status} · site={n.site} · {n.runningDesks}/{n.maxDesks} · {n.publishHost || n.addr}
+                  {deskNodeStatusLabel(n.status)} · site={n.site} · {n.runningDesks}/{n.maxDesks} · {n.publishHost || n.addr}
                   {n.workerVersion ? ` · worker ${n.workerVersion}` : ''}
                 </span>
               </div>

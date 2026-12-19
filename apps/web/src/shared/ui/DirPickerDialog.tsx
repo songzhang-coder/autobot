@@ -20,13 +20,14 @@ import {
   validFolderName,
 } from './dirPath'
 import { setDirPickerListener, type DirRequest } from './dirPickerBus'
+import { userFacingError } from '../api'
 
 type History = { list: string[]; idx: number }
 
 type TreeRow = { dir: string; name: string; depth: number }
 
 function errorText(err: unknown): string {
-  return (err instanceof Error && err.message) || String(err)
+  return userFacingError(err)
 }
 
 function dirLabel(dir: string): string {
