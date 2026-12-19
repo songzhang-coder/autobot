@@ -24,6 +24,7 @@ import {
 } from '../turnStage'
 import { parseApiResponse } from '@/shared/api'
 import { sessionApiUrl } from '@/shared/sessionApiUrl'
+import { chatActionError } from './chatActionError'
 import { findRecallTarget, shouldShowWsUserMessage } from '../ws/ChatTranscriptParse'
 import type {
   ChatTranscriptSnapshotRuntime,
@@ -253,7 +254,7 @@ export class ChatSession {
       this.notice = ''
       return target.text
     } catch (error) {
-      chatNotifyFacade.error(`撤回失败: ${String(error)}`)
+      chatNotifyFacade.error(chatActionError('撤回失败', error))
       return null
     } finally {
       this.recalling = false
@@ -346,7 +347,7 @@ export class ChatSession {
       this.detailHydrated.add(cursor)
       this.invalidate()
     } catch (error) {
-      chatNotifyFacade.error(`加载工具详情失败: ${String(error)}`)
+      chatNotifyFacade.error(chatActionError('加载工具详情失败', error))
     } finally {
       this.detailHydrating.delete(cursor)
     }
@@ -385,7 +386,7 @@ export class ChatSession {
     } catch (error) {
       this.replayHistoryEnsured = false
       if (this.disposed || generation !== this.replayGeneration) return
-      chatNotifyFacade.error(`加载会话内容失败: ${String(error)}`)
+      chatNotifyFacade.error(chatActionError('加载会话内容失败', error))
     }
   }
 
@@ -434,7 +435,7 @@ export class ChatSession {
       this.scrollAnchor = anchor
     } catch (error) {
       if ((error as { name?: string } | null)?.name === 'AbortError') return
-      chatNotifyFacade.error(`加载更早历史失败: ${String(error)}`)
+      chatNotifyFacade.error(chatActionError('加载更早历史失败', error))
     } finally {
       if (generation === this.replayGeneration) {
         this.olderAbort = null
@@ -529,7 +530,7 @@ export class ChatSession {
       this.nextBefore = nextBefore
     } catch (error) {
       if (generation === this.replayGeneration) {
-        chatNotifyFacade.error(`历史回放失败: ${String(error)}`)
+        chatNotifyFacade.error(chatActionError('历史回放失败', error))
       }
     } finally {
       if (generation === this.replayGeneration) {

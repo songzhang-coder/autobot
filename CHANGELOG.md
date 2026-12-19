@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.42] - 2026-12-20
+
+Usability and structure batch: chat action failures explain network problems in Chinese instead of showing `TypeError: Failed to fetch`, and the oversized user-device file is split by responsibility.
+
+### Added
+
+- Usability: 会话撤回、历史加载、工具详情、历史回放失败时统一用 `chatActionError()` 输出「动作：可操作中文原因」。断网或网关重启时提示「无法连接网关：请确认网关进程在运行、网络可达，然后重试。」，不再把英文 `TypeError: Failed to fetch` 直接抛给用户（4 个新单测；`ChatSession` 5 处调用点）。
+
+### Changed
+
+- Structure: `apps/server/internal/desktop/user_devices.go` 798 → 303 lines. 按职责拆为 `user_devices_claim.go`（258 行）、`user_devices_platform.go`（221 行）、`user_devices_install.go`（44 行）；`EnsurePlatformLinuxDevice` 两段重复的「设备优先、票回退」查询收敛为 `findPlatformDevice`（表驱动测试），导出符号 18 个不变。
+
+### Docs
+
+- Version pins and self-hosting/quickstart/demo examples move to v0.2.42.
+
+### Verified
+
+- `gofmt -l` clean; `go vet` 0; `go test ./...` all pass; `bun test` all pass; `tsc --noEmit` 0; `build:web` OK; `bash -n` clean; `check-docker-config.sh` fail=0; `check-smoke-defaults.sh` PASS; `check-version-pins.sh` PASS (0.2.42); five workflow YAML files valid.
+
 ## [0.2.41] - 2026-12-20
 
 Usability and structure batch: a gateway that cannot be reached now says so in the onboarding card instead of hanging on “正在读取模型状态…”, the ACP tool-progress helpers leave the oversized usage file, and the v0.2.40 line count in the docs is corrected.

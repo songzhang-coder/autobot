@@ -178,7 +178,7 @@ server {
 ```bash
 git clone https://github.com/songzhang-coder/autobot.git
 cd autobot
-git checkout v0.2.41            # 建议锁定 tag；也可省略以用 main
+git checkout v0.2.42            # 建议锁定 tag；也可省略以用 main
 
 # 起服务：首次会拉基础镜像并构建，约 10 分钟；默认映射到 http://127.0.0.1:8765/
 AUTOBOT_PORT=8765 docker compose -p autobot up --build -d
@@ -222,7 +222,7 @@ docker run --rm -v autobot_agents:/data -v "$PWD":/backup alpine \
   tar -czf /backup/agents-$(date +%F).tar.gz -C /data .
 
 # 升级：切到新 tag 后重建（数据卷保持）
-git fetch --tags && git checkout v0.2.41
+git fetch --tags && git checkout v0.2.42
 AUTOBOT_PORT=8765 docker compose -p autobot up --build -d
 curl -fsS http://127.0.0.1:8765/healthz >/dev/null && echo upgrade-ok
 
@@ -242,7 +242,7 @@ AUTOBOT_PORT=8765 docker compose -p autobot up --build -d
 不想在本机编译时，可直接从 [GitHub Releases](https://github.com/songzhang-coder/autobot/releases) 下载对应版本：
 
 ```bash
-VER=0.2.41
+VER=0.2.42
 BASE="https://github.com/songzhang-coder/autobot/releases/download/v${VER}"
 
 mkdir -p /opt/autobot/dist/server /opt/autobot/dist/web /opt/autobot/.ws-agents/runtime-artifacts
@@ -278,11 +278,11 @@ tar -xzf /tmp/autobot-web.tar.gz -C /opt/autobot/dist/web
 
 ```bash
 # 公开镜像可直接拉取；如果提示 unauthorized，见本节末尾「包可见性」
-docker pull ghcr.io/songzhang-coder/autobot:0.2.41
+docker pull ghcr.io/songzhang-coder/autobot:0.2.42
 # 记录实际 digest（升级/回滚时可用 digest 精确锁定）
-docker image inspect ghcr.io/songzhang-coder/autobot:0.2.41 --format '{{index .RepoDigests 0}}'
+docker image inspect ghcr.io/songzhang-coder/autobot:0.2.42 --format '{{index .RepoDigests 0}}'
 # 校验 manifest 与平台（GHCR 返回 OCI image index；Accept 必须含 application/vnd.oci.image.index.v1+json，只带 docker v2 会 404）
-bash scripts/check-ghcr-image.sh --tag 0.2.41 --expect-platforms linux/amd64,linux/arm64
+bash scripts/check-ghcr-image.sh --tag 0.2.42 --expect-platforms linux/amd64,linux/arm64
 ```
 
 > 镜像 index 只应包含 `linux/amd64` + `linux/arm64`；`check-ghcr-image.sh` 会额外断言 manifest 中不含 buildx provenance 的 `unknown/unknown` 附属项，出现即失败。
@@ -292,7 +292,7 @@ bash scripts/check-ghcr-image.sh --tag 0.2.41 --expect-platforms linux/amd64,lin
 ```yaml
 services:
   autobot:
-    image: ghcr.io/songzhang-coder/autobot:0.2.41
+    image: ghcr.io/songzhang-coder/autobot:0.2.42
 ```
 
 或一次性 `docker run`（含 PostgreSQL，够本机/小团队验证用）：
@@ -307,14 +307,14 @@ docker run -d --name autobot --network autobot-net -p 8765:8765 \
   -e WS_STATIC_DIR=/app/dist/web -e WS_AGENTS_ROOT=/app/.ws-agents \
   -e WS_PORT=8765 -e WS_LISTEN=0.0.0.0 -e AUTH_PUBLIC_URL=http://localhost:8765 \
   -v autobot_agents:/app/.ws-agents \
-  ghcr.io/songzhang-coder/autobot:0.2.41
+  ghcr.io/songzhang-coder/autobot:0.2.42
 curl -fsS http://127.0.0.1:8765/healthz
 ```
 
 - **首次登录**：镜像默认不带 Google/OIDC 凭据；本机体验可加 `-e WS_LOCAL_LOGIN=1` 后访问 `/api/auth/local/login`，**对外部署务必关闭**并配置 `GOOGLE_CLIENT_*` 或 `SSO_OIDC_*`。
 - **内置 runtime（开箱即用）**：镜像已带 `linux-x64` / `linux-arm64` 的 `autoai-runtime` 与 `.json` 清单（位于 `/app/.ws-agents/runtime-artifacts/`），`docker run` 后 `/api/runtime/version` 直接返回版本，可在「本机环境」新建会话，**无需**再执行 `bun run build:runtime` 或手工放制品。amd64 与 arm64 机器分别使用对应架构镜像（arm64 服务器 / Apple Silicon 原生运行；在 amd64 上跑 arm64 需 QEMU）。
 - **模型**：可加 `-e LLM_PROVIDER=openai -e LLM_MODEL=... -e LLM_BASE_URL=... -e LLM_API_KEY=...`，也可登录后在「模型设置」中配置（热生效）。
-- **升级/回滚**：把两处 `0.2.41` 换成新版本号 → `docker pull` → 重建容器（compose 用 `up -d`）；回滚换回旧 tag（或旧 digest）。
+- **升级/回滚**：把两处 `0.2.42` 换成新版本号 → `docker pull` → 重建容器（compose 用 `up -d`）；回滚换回旧 tag（或旧 digest）。
 - **离线/内网**：每个 Release 附带 `autobot-image-<version>.tar.gz`（`docker save` 产物）与 `.sha256`；`sha256sum -c autobot-image-<version>.tar.gz.sha256` 校验后 `docker load -i autobot-image-<version>.tar.gz`，镜像名同为 `ghcr.io/songzhang-coder/autobot:<version>`。
 - **包可见性**：GHCR 包**首次推送默认为私有**，匿名 `docker pull` 会返回 401。维护者在 GitHub「Packages → autobot → Package settings」把可见性改为 **Public** 后即可匿名拉取；在改之前请 `docker login ghcr.io -u <user> --password-stdin`（PAT 需 `read:packages`）或使用上面的离线 tar。发布与拉取都不依赖个人 PAT 的 `packages:write`：CI 用仓库内置 `GITHUB_TOKEN` 推送。
 
