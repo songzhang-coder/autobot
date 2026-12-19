@@ -9,7 +9,13 @@ import {
   type ArchivedSessionEntry,
 } from '@/features/chat/sessionArchiveStore'
 import { Codicon, DS_ICON_MD, DS_ICON_SM, IconButton, useToast } from '@/shared/ui'
-import { runArchiveSession, runRestoreSession } from './hostSessionArchiveModel'
+import {
+  archivedRestoreButtonLabel,
+  archivedRestoreFailureText,
+  archivedSessionsEmptyHint,
+  runArchiveSession,
+  runRestoreSession,
+} from './hostSessionArchiveModel'
 
 /**
  * 聊天 composer 的「归档当前会话」入口：真实可达的归档动作，
@@ -70,20 +76,21 @@ export function HostArchivedSessionsButton({
   const [entries, setEntries] = useState<ArchivedSessionEntry[]>(() => listArchivedSessions())
   const [open, setOpen] = useState(false)
   const [busyId, setBusyId] = useState('')
+  const [failedId, setFailedId] = useState('')
+  const [failedMessage, setFailedMessage] = useState('')
 
   useEffect(
     () => subscribeArchivedSessions(() => setEntries(listArchivedSessions())),
     [],
   )
 
-  useEffect(() => {
-    if (!entries.length) setOpen(false)
-  }, [entries.length])
-
   const restore = useCallback(
     async (sessionId: string) => {
       if (busyId) return
       setBusyId(sessionId)
+      setFailedId('')
+      setFailedMessage('')
+      let failure = ''
       try {
         const ok = await runRestoreSession(sessionId, {
           archive: archiveSession,
@@ -91,12 +98,21 @@ export function HostArchivedSessionsButton({
           remember: (entry) => rememberArchivedSession(entry.id, entry.title),
           forget: forgetArchivedSession,
           notify: (kind, message) => {
-            if (kind === 'error') toast.error(message)
-            else toast.success(message)
+            if (kind === 'error') {
+              failure = message
+              toast.error(message)
+            } else {
+              toast.success(message)
+            }
           },
           onRestored,
         })
-        if (ok) setOpen(false)
+        if (ok) {
+          setOpen(false)
+        } else {
+          setFailedId(sessionId)
+          setFailedMessage(archivedRestoreFailureText(failure))
+        }
       } finally {
         setBusyId('')
       }
@@ -109,33 +125,48 @@ export function HostArchivedSessionsButton({
     <div className="host-archived-anchor">
       <IconButton
         className="host-sidebar-foot-btn"
-        label={count ? `已归档会话（${count}）` : '已归档会话（空）'}
-        title={count ? `已归档会话（${count}）` : '暂无已归档会话'}
-        disabled={!count}
+        label={count ? `已归档会话（${count}）` : '已归档会话（空）— 点击查看说明'}
+        title={count ? `已归档会话（${count}）：点击查看并恢复` : '暂无已归档会话：在聊天输入框旁点击「归档」后可在此恢复'}
         tooltipPlacement="right"
         onClick={() => setOpen((v) => !v)}
       >
         <Codicon name="archive" size={DS_ICON_MD} />
       </IconButton>
-      {open && count ? (
+      {open ? (
         <div className="host-archived-popover" role="dialog" aria-label="已归档会话">
           <div className="host-archived-popover-title">已归档会话</div>
-          {entries.map((entry) => (
-            <div className="host-archived-row" key={entry.id}>
-              <span className="host-archived-row-title" title={archivedSessionLabel(entry)}>
-                {archivedSessionLabel(entry)}
-              </span>
-              <button
-                type="button"
-                className="host-archived-restore-btn"
-                disabled={busyId === entry.id}
-                onClick={() => void restore(entry.id)}
-              >
-                <Codicon name="history" size={DS_ICON_SM} />
-                恢复
-              </button>
+          {count ? (
+            entries.map((entry) => {
+              const failed = failedId === entry.id
+              return (
+                <div className="host-archived-item" key={entry.id}>
+                  <div className="host-archived-row">
+                    <span className="host-archived-row-title" title={archivedSessionLabel(entry)}>
+                      {archivedSessionLabel(entry)}
+                    </span>
+                    <button
+                      type="button"
+                      className="host-archived-restore-btn"
+                      disabled={busyId === entry.id}
+                      onClick={() => void restore(entry.id)}
+                    >
+                      <Codicon name={failed ? 'refresh' : 'history'} size={DS_ICON_SM} />
+                      {archivedRestoreButtonLabel(failed)}
+                    </button>
+                  </div>
+                  {failed ? (
+                    <div className="host-archived-row-error" role="alert">
+                      {failedMessage}
+                    </div>
+                  ) : null}
+                </div>
+              )
+            })
+          ) : (
+            <div className="host-archived-empty" role="status">
+              {archivedSessionsEmptyHint()}
             </div>
-          ))}
+          )}
         </div>
       ) : null}
     </div>

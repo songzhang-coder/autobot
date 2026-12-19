@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.48] - 2026-12-20
+
+Usability and structure batch: the archived-sessions box now explains its empty state and failed restores become inline retry hints, and the assistant settings modal is split into focused profile/workspace/avatar/search files without changing exports.
+
+### Usability
+
+- 已归档会话空态可发现：左栏「已归档」按钮在空列表时不再禁用，点击可打开归档箱并显示说明「暂无已归档会话：在聊天输入框旁点击『归档』后，会话会出现在这里，可随时恢复。」，按钮辅助文案也说明可点击查看。
+- 恢复失败可就地重试：归档箱某条恢复失败时保留该条记录，行内展示完整失败原因与「可点击『重试』再次恢复。」，按钮文案切换为「重试」；成功后再移出列表。新增 `archivedSessionsEmptyHint()`、`archivedRestoreButtonLabel()`、`archivedRestoreFailureText()`（`hostSessionArchiveModel.ts`）与空态/失败重试单测（`hostSessionArchiveModel.test.ts`、`HostSessionArchiveControls.test.ts`）。
+
+### Changed
+
+- Structure: `apps/web/src/features/plugin-host/widgets/HostBotSettingsModal.tsx` 921 → 574 lines. 资料分区拆到 `HostBotProfileSection.tsx`（156 行）；工作环境分区与弹窗内添加本机/云桌面拆到 `HostBotWorkspaceSection.tsx`（215 行）；头像与图片读取拆到 `HostBotAvatar.tsx`（44 行，原路径继续 re-export `HostBotAvatar`）；搜索状态/快捷键拆到 `useBotSettingsSearch.ts`（53 行）与纯函数 `botSettingsSearchModel.ts`（25 行）；新增 `botSettingsSearchModel.test.ts`（30 行，3 测）。`HostBotWorkspaceOption` 原路径继续 re-export，其余导出符号与签名不变。
+
+### Docs
+
+- 版本钉与 self-hosting/quickstart/demo/roadmap 示例更新到 v0.2.48。
+
+### Verified
+
+- `gofmt -l` clean; `go vet` 0; `go test ./...` all pass; `bun test` all pass (533 pass / 9 skip / 0 fail); `tsc --noEmit` 0; `build:web` OK; `bash -n` clean; `check-docker-config.sh` fail=0; `check-smoke-defaults.sh` PASS; `check-version-pins.sh` PASS (0.2.48); five workflow YAML files valid.
+
 ## [0.2.47] - 2026-12-20
 
 Usability and structure batch: remaining raw English HTTP/status errors in host panels now become actionable Chinese, desk node statuses are localized, and `AutoAIHostApp.tsx` is split into focused plugin-column component/hooks with pure model tests.

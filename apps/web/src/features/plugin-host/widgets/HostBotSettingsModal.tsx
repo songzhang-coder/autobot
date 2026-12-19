@@ -4,8 +4,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type ChangeEvent,
-  type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
 import {
   Button,
@@ -18,17 +16,17 @@ import { setPluginRequestScope } from '@/features/plugins/contributionHost'
 import type { HostTabType } from '../hostContentTabs'
 import { modelOptionsEmptyText } from '../modelOptionsMessage'
 import { HostBotSlotSection } from './HostBotSlotSection'
+import { HostBotProfileSection } from './HostBotProfileSection'
+import {
+  HostBotWorkspaceSection,
+  type HostBotWorkspaceOption,
+} from './HostBotWorkspaceSection'
+import { useBotSettingsSearch } from './useBotSettingsSearch'
 import {
   BotPluginSections,
   type BotPluginTocItem,
   type BotSettingsTab,
 } from '@/features/plugin-center/BotPluginSections'
-import { createCloudTerminal, createLocalTerminal } from '@/features/plugin-center/plugin-sdk'
-import {
-  detectRuntimePlatform,
-  fetchRuntimeArtifactStatus,
-  runtimeArtifactReadinessText,
-} from '@/features/plugin-center/runtimeArtifactStatus'
 import { ModelSettingsPanel } from '@/features/llm-config/ModelSettingsPanel'
 import {
   BASE_TOC,
@@ -56,7 +54,8 @@ export const BOT_SETTINGS_TAB_TYPE: HostTabType = {
 
 export type HostBotModelOption = { value: string; label: string }
 
-export type HostBotWorkspaceOption = { value: string; label: string }
+export type { HostBotWorkspaceOption } from './HostBotWorkspaceSection'
+export { HostBotAvatar } from './HostBotAvatar'
 
 export type HostBotChannelSlotOption = {
   value: string
@@ -115,50 +114,6 @@ export type HostBotSettingsModalProps = {
   onWorkspaceDeviceChange: (value: string) => void
 }
 
-const AVATAR_SIZE = 128
-
-async function readAvatarFile(file: File): Promise<string> {
-  const bitmap = await createImageBitmap(file)
-  const canvas = document.createElement('canvas')
-  canvas.width = AVATAR_SIZE
-  canvas.height = AVATAR_SIZE
-  const ctx = canvas.getContext('2d')
-  if (!ctx) throw new Error('无法处理图片')
-  const scale = Math.max(AVATAR_SIZE / bitmap.width, AVATAR_SIZE / bitmap.height)
-  const w = bitmap.width * scale
-  const h = bitmap.height * scale
-  ctx.drawImage(bitmap, (AVATAR_SIZE - w) / 2, (AVATAR_SIZE - h) / 2, w, h)
-  bitmap.close()
-  const dataUrl = canvas.toDataURL('image/jpeg', 0.85)
-  if (dataUrl.length > 180_000) throw new Error('图片太大，请换一张')
-  return dataUrl
-}
-
-export function HostBotAvatar({
-  title,
-  avatarUrl,
-  size = 'md',
-}: {
-  title: string
-  avatarUrl?: string
-  size?: 'md' | 'lg' | 'xl'
-}) {
-  const initial = (title || '助').trim().charAt(0).toUpperCase() || '助'
-  const src = String(avatarUrl || '').trim()
-  return (
-    <span
-      className={
-        'host-bot-avatar' +
-        (size === 'lg' ? ' is-lg' : '') +
-        (size === 'xl' ? ' is-xl' : '')
-      }
-      aria-hidden
-    >
-      {src ? <img src={src} alt="" /> : <span className="host-bot-avatar-initial">{initial}</span>}
-    </span>
-  )
-}
-
 /** 助手新建 / 设置：居中弹窗，标题栏页签 + 顶部居中悬浮搜索。 */
 export function HostBotSettingsModal({
   open,
@@ -214,49 +169,6 @@ export function HostBotSettingsModal({
     onSubtaskModelProviderIdsChange(toggleId(subtaskModelProviderIds, id))
   const toggleChannelSlot = (id: string) => onChannelSlotsChange(toggleId(channelSlots, id))
   const toggleWakeSlot = (id: string) => onWakeSlotsChange(toggleId(wakeSlots, id))
-  // 新建助手且还没有可用环境时，允许直接在这里添加本机或云桌面：
-  // 远控设置在已有助手里，第一个助手创建前没有入口。
-  const [addingEnv, setAddingEnv] = useState(false)
-  const [addEnvError, setAddEnvError] = useState('')
-  const [installCmds, setInstallCmds] = useState<{ label: string; cmd: string }[] | null>(null)
-  const addLocalEnv = async () => {
-    setAddingEnv(true)
-    setAddEnvError('')
-    try {
-      const platform = detectRuntimePlatform()
-      const status = await fetchRuntimeArtifactStatus(platform)
-      if (!status.available) {
-        setInstallCmds(null)
-        setAddEnvError(runtimeArtifactReadinessText(status, platform).text)
-        return
-      }
-      const res = await createLocalTerminal()
-      setInstallCmds([
-        { label: 'Windows', cmd: res.installCmds.windows },
-        { label: 'macOS', cmd: res.installCmds.mac },
-        { label: 'Linux', cmd: res.installCmds.linux },
-      ])
-    } catch (err) {
-      setAddEnvError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setAddingEnv(false)
-    }
-  }
-  const addCloudEnv = async () => {
-    setAddingEnv(true)
-    setAddEnvError('')
-    try {
-      await createCloudTerminal('ubuntu')
-      await onRefreshWorkspaces?.()
-    } catch (err) {
-      setAddEnvError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setAddingEnv(false)
-    }
-  }
-  const avatarInputRef = useRef<HTMLInputElement | null>(null)
-  const searchRef = useRef<HTMLInputElement | null>(null)
-  const queryEmptyRef = useRef(true)
   const scroller = useRef<HTMLDivElement | null>(null)
   const anchors = useRef(new Map<string, HTMLElement>())
   const [active, setActive] = useState<string>(BASE_TOC[0].id)
@@ -265,12 +177,11 @@ export function HostBotSettingsModal({
   const [pendingCount, setPendingCount] = useState(0)
   const [jumpPlugin, setJumpPlugin] = useState('')
   const [jumpSeq, setJumpSeq] = useState(0)
-  const [query, setQuery] = useState('')
+  const { query, setQuery, searchRef } = useBotSettingsSearch(open)
   const toc = settingsTocFor(botId, tab, extraToc)
   const category = mode === 'create' ? '新建助手' : '助手'
   const modelEmpty = modelOptionsEmptyText(modelOptionsError)
   const modelPlaceholder = modelOptionsLoading ? '加载模型…' : '选择模型服务'
-  const pickAvatar = () => avatarInputRef.current?.click()
   const q = query.trim().toLowerCase()
 
   const settingsCatalog = useMemo<SettingHit[]>(() => buildSettingsCatalog(mode), [mode])
@@ -315,62 +226,10 @@ export function HostBotSettingsModal({
     onScroll()
   }, [onScroll, visibleSettingIds])
 
-  useEffect(() => {
-    if (!open) {
-      setQuery('')
-      queryEmptyRef.current = true
-    }
-  }, [open])
-
-  /** 从空变为有内容时聚焦搜索框，便于接着改字；清空后隐藏。 */
-  useEffect(() => {
-    if (!open) return
-    const empty = !query
-    if (queryEmptyRef.current && !empty) searchRef.current?.focus()
-    queryEmptyRef.current = empty
-  }, [open, query])
-
   const setAnchor = (id: string) => (el: HTMLElement | null) => {
     if (el) anchors.current.set(id, el)
     else anchors.current.delete(id)
   }
-
-  /** 弹窗内直接打字即唤出搜索：焦点不在其它表单控件上时，按键写入搜索框。 */
-  useEffect(() => {
-    if (!open) return
-    const isOtherEditable = (el: EventTarget | null): boolean => {
-      if (!(el instanceof HTMLElement)) return false
-      if (el === searchRef.current) return false
-      if (el.isContentEditable) return true
-      const tag = el.tagName
-      return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT'
-    }
-    const onKey = (ev: globalThis.KeyboardEvent) => {
-      if (ev.defaultPrevented || ev.isComposing) return
-      if (ev.metaKey || ev.ctrlKey || ev.altKey) return
-      if (isOtherEditable(ev.target)) return
-      if (ev.target === searchRef.current) return
-
-      if (ev.key === 'Escape') {
-        if (!query) return
-        ev.preventDefault()
-        ev.stopPropagation()
-        setQuery('')
-        return
-      }
-      if (ev.key === 'Backspace') {
-        if (!query) return
-        ev.preventDefault()
-        setQuery((prev) => prev.slice(0, -1))
-        return
-      }
-      if (ev.key.length !== 1) return
-      ev.preventDefault()
-      setQuery((prev) => prev + ev.key)
-    }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [open, query])
 
   const footer = (
     <div className="host-bot-settings-actions is-modal">
@@ -514,248 +373,42 @@ export function HostBotSettingsModal({
           {botTab ? (<>
 
           {sectionVisible('profile') ? (
-            <section className="host-bot-settings-section" ref={setAnchor('profile')}>
-              <h2 className="host-bot-settings-heading">
-                {mode === 'create' ? '新建助手' : '资料'}
-              </h2>
-              <p className="host-bot-settings-desc">名称与头像会显示在左栏助手列表里</p>
-
-              {mode === 'edit' &&
-              settingVisible('env') &&
-              (currentWorkspaceLabel || currentWorkspaceDevice) ? (
-                <div className="host-bot-setting">
-                  <div className="host-bot-setting-title">
-                    <span className="host-bot-setting-category">{category}: </span>
-                    所在环境
-                  </div>
-                  <div className="host-bot-setting-desc">
-                    {currentWorkspaceLabel || currentWorkspaceDevice}
-                    {currentWorkspaceDevice &&
-                    currentWorkspaceLabel &&
-                    currentWorkspaceLabel !== currentWorkspaceDevice
-                      ? ` · ${currentWorkspaceDevice}`
-                      : ''}
-                  </div>
-                </div>
-              ) : null}
-
-              {settingVisible('name') ? (
-                <div className="host-bot-setting">
-                  <div className="host-bot-setting-title">
-                    <span className="host-bot-setting-category">{category}: </span>
-                    名称
-                  </div>
-                  <div className="host-bot-setting-control">
-                    <input
-                      id="hostBotEditTitle"
-                      className="host-bot-settings-input"
-                      value={title}
-                      placeholder="助手名称"
-                      disabled={saving}
-                      onChange={(event) => onTitleChange(event.target.value)}
-                      onKeyDown={(event: ReactKeyboardEvent<HTMLInputElement>) => {
-                        if (event.key === 'Enter') {
-                          event.preventDefault()
-                          onSubmit()
-                        }
-                      }}
-                    />
-                  </div>
-                </div>
-              ) : null}
-
-              {settingVisible('avatar') ? (
-                <div className="host-bot-setting">
-                  <div className="host-bot-setting-title">
-                    <span className="host-bot-setting-category">{category}: </span>
-                    头像
-                  </div>
-                  <div className="host-bot-setting-desc">
-                    点击头像或按钮更换；正方形图片效果更好
-                  </div>
-                  <div className="host-bot-setting-control">
-                    <div className="host-bot-settings-avatar-row">
-                      <button
-                        type="button"
-                        className="host-bot-avatar-picker is-settings"
-                        disabled={saving}
-                        onClick={pickAvatar}
-                        aria-label="更换头像"
-                        title="更换头像"
-                      >
-                        <HostBotAvatar title={title || '助手'} avatarUrl={avatarUrl} size="lg" />
-                      </button>
-                      <div className="host-bot-settings-avatar-actions">
-                        <button
-                          type="button"
-                          className="host-bot-settings-btn"
-                          disabled={saving}
-                          onClick={pickAvatar}
-                        >
-                          更换头像
-                        </button>
-                        {avatarUrl ? (
-                          <button
-                            type="button"
-                            className="host-bot-settings-btn"
-                            disabled={saving}
-                            onClick={onAvatarClear}
-                          >
-                            移除
-                          </button>
-                        ) : null}
-                      </div>
-                    </div>
-                    <input
-                      ref={avatarInputRef}
-                      type="file"
-                      accept="image/*"
-                      hidden
-                      onChange={(event: ChangeEvent<HTMLInputElement>) => {
-                        const file = event.target.files?.[0] || null
-                        event.target.value = ''
-                        if (!file) return
-                        void readAvatarFile(file)
-                          .then(onAvatarChange)
-                          .catch((error) => {
-                            onAvatarPickError(
-                              String(error instanceof Error ? error.message : error),
-                            )
-                          })
-                      }}
-                    />
-                  </div>
-                </div>
-              ) : null}
-            </section>
+            <HostBotProfileSection
+              mode={mode}
+              category={category}
+              saving={saving}
+              title={title}
+              avatarUrl={avatarUrl}
+              currentWorkspaceLabel={currentWorkspaceLabel}
+              currentWorkspaceDevice={currentWorkspaceDevice}
+              settingVisible={settingVisible}
+              anchorRef={setAnchor('profile')}
+              onTitleChange={onTitleChange}
+              onSubmit={onSubmit}
+              onAvatarChange={onAvatarChange}
+              onAvatarClear={onAvatarClear}
+              onAvatarPickError={onAvatarPickError}
+            />
           ) : null}
 
           {sectionVisible('workspace') ? (
-            <section className="host-bot-settings-section" ref={setAnchor('workspace')}>
-              <h2 className="host-bot-settings-heading">工作环境</h2>
-              <p className="host-bot-settings-desc">
-                {mode === 'create'
-                  ? '创建助手必须选择一台可用工作环境'
-                  : '迁移会拷贝岗位目录与记忆到目标机，并改助手绑定'}
-              </p>
-
-              {settingVisible('workspace') ? (
-                <div className="host-bot-setting">
-                  <div className="host-bot-setting-title">
-                    <span className="host-bot-setting-category">{category}: </span>
-                    目标环境
-                  </div>
-                  {mode === 'edit' && (currentWorkspaceLabel || currentWorkspaceDevice) ? (
-                    <div className="host-bot-setting-desc">
-                      当前：{currentWorkspaceLabel || currentWorkspaceDevice}
-                    </div>
-                  ) : null}
-                  <div className="host-bot-setting-control">
-                    <Combobox
-                      id="hostBotEditWorkspace"
-                      value={workspaceDevice}
-                      options={workspaceOptions}
-                      placeholder={
-                        workspaceOptionsLoading
-                          ? '加载工作环境…'
-                          : mode === 'create'
-                            ? '必选：选择工作环境'
-                            : '选择可绑定的工作环境'
-                      }
-                      emptyText={
-                        workspaceOptionsError ||
-                        (mode === 'create'
-                          ? '暂无可用环境。用下方的「添加本机」或「新建 Ubuntu 云桌面」添加'
-                          : '暂无在线工作环境')
-                      }
-                      clearable={false}
-                      disabled={saving || migrating || workspaceOptionsLoading}
-                      onChange={onWorkspaceDeviceChange}
-                      aria-label="工作环境"
-                    />
-                  </div>
-                  {mode === 'create' && !workspaceOptionsLoading && !workspaceOptions.length ? (
-                    <div className="host-bot-setting-control" style={{ marginTop: 8 }}>
-                      <div className="host-bot-setting-desc">
-                        还没有可用的工作环境。添加本机并在目标机执行安装命令，或新建云桌面（需要 Docker）；上线后点「刷新」再选择。
-                      </div>
-                      <div className="host-bot-settings-avatar-actions" style={{ marginTop: 8, gap: 8 }}>
-                        <button
-                          type="button"
-                          className="host-bot-settings-btn"
-                          disabled={addingEnv || saving}
-                          onClick={() => void addLocalEnv()}
-                        >
-                          添加本机
-                        </button>
-                        <button
-                          type="button"
-                          className="host-bot-settings-btn"
-                          disabled={addingEnv || saving}
-                          onClick={() => void addCloudEnv()}
-                        >
-                          新建 Ubuntu 云桌面
-                        </button>
-                        <button
-                          type="button"
-                          className="host-bot-settings-btn"
-                          disabled={addingEnv || saving || !onRefreshWorkspaces}
-                          onClick={() => void onRefreshWorkspaces?.()}
-                        >
-                          刷新
-                        </button>
-                      </div>
-                      {addEnvError ? (
-                        <div className="host-bot-setting-desc" role="alert" style={{ marginTop: 8 }}>
-                          {addEnvError}
-                        </div>
-                      ) : null}
-                      {installCmds ? (
-                        <div style={{ marginTop: 8 }}>
-                          <div className="host-bot-setting-desc">
-                            复制对应系统的命令，在目标机执行，等它上线后点「刷新」。
-                          </div>
-                          {installCmds.map((row) => (
-                            <div key={row.label} style={{ marginTop: 6 }}>
-                              <div className="host-bot-settings-avatar-actions" style={{ gap: 8 }}>
-                                <span>{row.label}</span>
-                                <button
-                                  type="button"
-                                  className="host-bot-settings-btn"
-                                  onClick={() => void navigator.clipboard?.writeText(row.cmd)}
-                                >
-                                  复制
-                                </button>
-                              </div>
-                              <pre style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-all', margin: '4px 0 0' }}>
-                                {row.cmd}
-                              </pre>
-                            </div>
-                          ))}
-                        </div>
-                      ) : null}
-                    </div>
-                  ) : null}
-                  {mode === 'edit' && onMigrateWorkspace ? (
-                    <div className="host-bot-settings-avatar-actions" style={{ marginTop: 8 }}>
-                      <button
-                        type="button"
-                        className="host-bot-settings-btn"
-                        disabled={
-                          saving ||
-                          migrating ||
-                          !workspaceDevice ||
-                          workspaceDevice === currentWorkspaceDevice
-                        }
-                        onClick={onMigrateWorkspace}
-                      >
-                        {migrating ? '迁移中…' : '迁移到此环境'}
-                      </button>
-                    </div>
-                  ) : null}
-                </div>
-              ) : null}
-            </section>
+            <HostBotWorkspaceSection
+              mode={mode}
+              category={category}
+              saving={saving}
+              migrating={migrating}
+              workspaceDevice={workspaceDevice}
+              currentWorkspaceDevice={currentWorkspaceDevice}
+              currentWorkspaceLabel={currentWorkspaceLabel}
+              workspaceOptions={workspaceOptions}
+              workspaceOptionsLoading={workspaceOptionsLoading}
+              workspaceOptionsError={workspaceOptionsError}
+              settingVisible={settingVisible}
+              anchorRef={setAnchor('workspace')}
+              onWorkspaceDeviceChange={onWorkspaceDeviceChange}
+              onMigrateWorkspace={onMigrateWorkspace}
+              onRefreshWorkspaces={onRefreshWorkspaces}
+            />
           ) : null}
 
           <HostBotSlotSection

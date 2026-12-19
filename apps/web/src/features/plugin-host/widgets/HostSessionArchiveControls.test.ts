@@ -14,10 +14,12 @@ describe('HostSessionArchiveControls', () => {
     expect(html).toContain('归档')
   })
 
-  it('renders the sidebar archived-sessions entry button', () => {
+  it('keeps the sidebar archived-sessions entry clickable when empty and explains how to fill it', () => {
     const html = renderToStaticMarkup(
       createElement(HostArchivedSessionsButton, { onRestored: () => undefined }),
     )
     expect(html).toContain('已归档会话')
+    expect(html).not.toContain('disabled')
+    expect(html).toContain('点击查看说明')
   })
 })

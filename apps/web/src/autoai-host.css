@@ -5817,3 +5817,26 @@ a.host-login-primary:focus-visible {
   opacity: 0.5;
   cursor: default;
 }
+
+.host-archived-item + .host-archived-item {
+  border-top: 1px solid #f0f0f0;
+}
+
+.host-archived-item .host-archived-row {
+  border-top: 0;
+}
+
+.host-archived-row-error {
+  padding: 0 4px 6px;
+  color: #c62828;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.host-archived-empty {
+  padding: 6px 4px 4px;
+  border-top: 1px solid #f0f0f0;
+  color: #555;
+  font-size: 12px;
+  line-height: 1.6;
+}

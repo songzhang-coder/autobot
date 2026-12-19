@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'bun:test'
 import {
+  archivedRestoreButtonLabel,
+  archivedRestoreFailureText,
+  archivedSessionsEmptyHint,
   runArchiveSession,
   runRestoreSession,
   type SessionArchiveDeps,
@@ -66,5 +69,20 @@ describe('hostSessionArchiveModel', () => {
     expect(events).toEqual([
       'notify:error:恢复会话失败：接口或资源不存在，请确认网关与页面版本一致',
     ])
+  })
+
+  it('explains the empty archive box and how to archive a session', () => {
+    const hint = archivedSessionsEmptyHint()
+    expect(hint).toContain('暂无已归档会话')
+    expect(hint).toContain('归档')
+    expect(hint).toContain('恢复')
+  })
+
+  it('turns a failed archive restore into an inline retry hint', () => {
+    expect(archivedRestoreButtonLabel(false)).toBe('恢复')
+    expect(archivedRestoreButtonLabel(true)).toBe('重试')
+    expect(archivedRestoreFailureText('恢复会话失败：网关暂时不可用，请稍候重试')).toContain('重试')
+    expect(archivedRestoreFailureText('')).toContain('恢复会话失败')
+    expect(archivedRestoreFailureText('')).toContain('重试')
   })
 })
