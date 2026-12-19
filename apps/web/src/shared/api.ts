@@ -139,8 +139,18 @@ const API_ERROR_HINTS: Record<string, string> = {
   forbidden: '当前账号没有权限执行该操作，请确认登录账号或联系管理员。',
   'session not found': '会话不存在，或不属于当前登录账号；请刷新页面后重试。',
   'method not allowed': '接口不支持该请求方法，请刷新页面或确认网关版本与页面一致。',
-  'runtime token required': '缺少本机 runtime 令牌，请回到「添加本机」重新生成安装命令。',
+    'runtime token required': '缺少本机 runtime 令牌，请回到「添加本机」重新生成安装命令。',
   'invalid runtime token': '本机 runtime 令牌无效或已过期，请回到「添加本机」重新生成安装命令。',
+  // 会话已建但还没连到执行端：README/FAQ 里叫「添加本机」，这里直接指过去。
+  'session is not attached':
+    '会话还没连上执行端（本机 runtime）。请打开「添加本机」确认设备在线，再用该设备新建助手或会话后重试。',
+  // 目标设备不在线 / 没有可用执行端。
+  'linux host unavailable':
+    '工作环境不可用：没有在线的本机执行端。请打开「添加本机」确认设备在线（离线时重新执行安装命令），然后重试。',
+  // 插件动作需要插件运行时；未安装/未启用时用户只看到英文原文。
+  'plugin action runtime is not configured':
+    '插件动作未启用：请先安装对应插件并在插件设置里启用，或刷新页面后重试。',
+  'invalid token': '登录令牌无效或已过期，请重新登录后重试。',
 }
 
 /** 把失败响应整理成用户能看懂、知道下一步怎么做的错误文案。 */

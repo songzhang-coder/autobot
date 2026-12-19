@@ -10,6 +10,7 @@ import {
 import { readLoginRedirectParam } from '@/shared/loginRedirect'
 import { isNativeHost, postNative } from '../native'
 import { DesktopWindowControls } from '@/features/desktop-chrome/DesktopWindowControls'
+import { loginMethodsHint } from './loginPageModel'
 import type { HostChatState } from './HostChat'
 
 type HostLoginPageProps = {
@@ -76,16 +77,15 @@ export function HostLoginPage({
     postNative(provider ? { type: 'login', provider } : { type: 'login' })
   }
 
-  const loginMethods = [
+    const loginMethods = [
     ssoEnabled ? '企业 SSO' : null,
     googleEnabled ? 'Google' : null,
   ].filter(Boolean)
-  const loginHint =
-    loginMethods.length > 0
-      ? `使用 ${loginMethods.join(' 或 ')} 账号登录`
-      : localEnabled
-        ? '已开启本机开发登录（WS_LOCAL_LOGIN=1）'
-        : '当前未配置可用的登录方式'
+  const loginHint = loginMethodsHint({
+    sso: ssoEnabled,
+    google: googleEnabled,
+    local: localEnabled,
+  })
   const localLoginHref = (() => {
     if (typeof window === 'undefined') return '/api/auth/local/login'
     let redirect = readLoginRedirectParam()

@@ -69,7 +69,6 @@ import { isNativeHost, postNative } from './native'
 import {
   fetchSessionOverrideEnv,
   mergeFetchedSessionEnv,
-  patchSessionEnv,
 } from './sessionEnv'
 import {
   readWorkSessionIdFromHash,
@@ -88,25 +87,21 @@ import {
   type BotListItem,
 } from './botListApi'
 import { HostComposer, type HostChatState } from './widgets/HostChat'
-import { HostContextPanel, HostContextRingButton } from './widgets/HostContextUsage'
+import { HostContextRingButton } from './widgets/HostContextUsage'
 import { HostWakePanel, HostWakeRingButton } from './widgets/HostWakeUsage'
-import { HostLongTasksButton, HostLongTasksPanel } from './widgets/HostLongTasks'
+import { HostLongTasksButton } from './widgets/HostLongTasks'
 import { HostBotEventDetailButton } from './widgets/HostBotEventDetail'
 import {
-  HostSessionDetailPanel,
   SESSION_DETAIL_TAB_TYPE,
   SESSION_DETAIL_TAB_TYPE_ID,
   isSessionDetailTabType,
   sessionDetailTabType,
   sessionDetailTypeId,
-  sessionIdFromDetailType,
 } from './widgets/HostSessionDetailTab'
 import {
-  HostSessionChangesPanel,
   SESSION_CHANGES_TAB_TYPE,
   isSessionChangesTabType,
   sessionChangesTabType,
-  sessionIdFromChangesType,
 } from './widgets/HostSessionChangesTab'
 import {
   getVoiceCallSnapshot,
@@ -114,11 +109,9 @@ import {
 } from './bot-timeline/voiceCallController'
 import {
   HostVoiceCallButton,
-  HostVoiceCallPanel,
   VOICE_CALL_TAB_TYPE,
   VOICE_CALL_TAB_TYPE_ID,
   isVoiceCallTabType,
-  sessionIdFromVoiceCallType,
   voiceCallTabType,
   voiceCallTypeId,
 } from './widgets/HostVoiceCall'
@@ -138,7 +131,7 @@ import {
 import { HostChatWorkspace } from './widgets/HostChatWorkspace'
 import { HostContentTabBar } from './widgets/HostContentTabBar'
 import { HostColumnResizer } from './widgets/HostColumnResizer'
-import { PluginEmbedHost } from './widgets/PluginEmbedHost'
+
 import {
   sendPermissionResponse,
   type HostPermissionRequest,
@@ -149,7 +142,6 @@ import { DesktopWindowControls } from '@/features/desktop-chrome/DesktopWindowCo
 import {
   HELP_TAB_TYPE,
   HELP_TAB_TYPE_ID,
-  HostHelpPanel,
 } from '@/features/help/HostHelpPanel'
 import { consumePluginSettingsFocus } from './workspaceHostBridge'
 import {
@@ -164,6 +156,8 @@ import { HostHome } from './widgets/HostHome'
 import { HostAuthGate } from './hostAuthGate'
 import { useDismissibleFlag } from './useDismissibleFlag'
 import { HostSidebarRail } from './widgets/HostSidebarRail'
+import { HostPluginPane } from './HostPluginPane'
+import { findSessionOwnerBot, isBotMigratingForSession } from './hostSessionOwner'
 
 const BUILTIN_PLUGIN_TAB_TYPES = [
   HELP_TAB_TYPE,
@@ -1402,24 +1396,17 @@ export function AutoAIHostApp() {
                             <div className="composer-wrap">
                               <ModelStatusBanner onOpenModelSettings={openModelSettings} />
                               {(() => {
-                                const ownerBot =
-                                  bots.find((row) => {
-                                    if (botSessionIdOf(row) === sid) return true
-                                    return botTasksOf(row).some((task) => task.sessionId === sid)
-                                  }) || null
+                                // P38-B：归属与迁移判定抽到 hostSessionOwner（有单测）。
+                                const ownerBot = findSessionOwnerBot(bots, sid)
                                 const activeBot = assistantSessionIds.includes(sid)
                                   ? bots.find((row) => botSessionIdOf(row) === sid) || null
                                   : null
                                 const ownerTasks = botTasksOf(ownerBot)
                                 const wakeParts = formatBotWakeParts(activeBot)
-                                const migratingLocked = !!(
-                                  migratingBotId &&
-                                  bots.some(
-                                    (row) =>
-                                      botIdOf(row) === migratingBotId &&
-                                      (botSessionIdOf(row) === sid ||
-                                        botTasksOf(row).some((task) => task.sessionId === sid)),
-                                  )
+                                const migratingLocked = isBotMigratingForSession(
+                                  bots,
+                                  migratingBotId,
+                                  sid,
                                 )
                                 return (
                                   <>
@@ -1632,212 +1619,34 @@ export function AutoAIHostApp() {
                     </EmptyState>
                   ) : null}
                   <div className="host-plugin-thumb-stage" aria-hidden={!layout.pluginPanelOpen}>
-                    {mountedPluginTabs.map((tab) => {
-                      const chatSid = mainSid
-                      const bucket =
-                        chatSid ? buckets[chatSid] || emptyBucket() : emptyBucket()
-                      const tabDevice = String(tab.workspaceDevice || '').trim()
-                      const tabDeviceLabel = String(tab.workspaceDeviceLabel || '').trim()
-                      let baseEnv: Record<string, string> = { ...bucket.env }
-                      if (tabDevice) {
-                        baseEnv = {
-                          ...baseEnv,
-                          WS_WORKSPACE_DEVICE: tabDevice,
-                          ...(tabDeviceLabel
-                            ? { WS_WORKSPACE_DEVICE_LABEL: tabDeviceLabel }
-                            : {}),
+                    {mountedPluginTabs.map((tab) => (
+                      <HostPluginPane
+                        key={tab.key}
+                        tab={tab}
+                        activeKey={layout.activePluginKey}
+                        chatSid={mainSid}
+                        buckets={buckets}
+                        userId={ctxBase.userId}
+                        bots={bots}
+                        migratingBotId={migratingBotId}
+                        views={views}
+                        shelfTabKeys={shelfTabKeys}
+                        paneSnapRef={pluginPaneSnapRef}
+                        contextUsage={mainView.contextUsage}
+                        pickWorkspacePage={pickWorkspacePage}
+                        onOpenSessionDetail={(sessionId, title) => openSessionDetail(sessionId, title)}
+                        onOpenSessionChanges={(sessionId, title) => openSessionChanges(sessionId, title)}
+                        onEnvPatched={(sessionId, env) =>
+                          setBuckets((prev) => {
+                            const cur = prev[sessionId] || emptyBucket()
+                            return {
+                              ...prev,
+                              [sessionId]: { ...cur, env: { ...cur.env, ...env } },
+                            }
+                          })
                         }
-                      }
-                      const ctx: ContentContext = {
-                        ...ctxBase,
-                        sessionId: chatSid,
-                        env: baseEnv,
-                      }
-                      const focused = tab.key === layout.activePluginKey
-                      if (tab.typeId === HELP_TAB_TYPE_ID) {
-                        return (
-                          <div
-                            key={tab.key}
-                            className={
-                              'host-view-pane host-view-pane-plugin' +
-                              (focused ? ' is-active' : '')
-                            }
-                          >
-                            <HostHelpPanel active={focused} />
-                          </div>
-                        )
-                      }
-                      if (tab.typeId === LONG_TASKS_TAB_TYPE_ID) {
-                        const ownerBot =
-                          bots.find((row) => {
-                            if (!chatSid) return false
-                            if (botSessionIdOf(row) === chatSid) return true
-                            return botTasksOf(row).some((task) => task.sessionId === chatSid)
-                          }) || null
-                        return (
-                          <div
-                            key={tab.key}
-                            className={
-                              'host-view-pane host-view-pane-plugin' +
-                              (focused ? ' is-active' : '')
-                            }
-                          >
-                            <HostLongTasksPanel
-                              tasks={botTasksOf(ownerBot)}
-                              onOpenDetail={(task) => {
-                                openSessionDetail(task.sessionId, task.title || '长任务')
-                              }}
-                              onOpenChanges={(task) => {
-                                openSessionChanges(task.sessionId, task.title || '长任务')
-                              }}
-                            />
-                          </div>
-                        )
-                      }
-                      if (tab.typeId === CONTEXT_USAGE_TAB_TYPE_ID) {
-                        return (
-                          <div
-                            key={tab.key}
-                            className={
-                              'host-view-pane host-view-pane-plugin' +
-                              (focused ? ' is-active' : '')
-                            }
-                          >
-                            <HostContextPanel
-                              sessionId={chatSid || ''}
-                              usage={mainView.contextUsage}
-                            />
-                          </div>
-                        )
-                      }
-                      const voiceCallSid = sessionIdFromVoiceCallType(tab.typeId)
-                      if (voiceCallSid) {
-                        const callMigrating = bots.some(
-                          (row) =>
-                            botIdOf(row) === migratingBotId &&
-                            (botSessionIdOf(row) === voiceCallSid ||
-                              botTasksOf(row).some((task) => task.sessionId === voiceCallSid)),
-                        )
-                        return (
-                          <div
-                            key={tab.key}
-                            className={
-                              'host-view-pane host-view-pane-plugin' +
-                              (focused ? ' is-active' : '')
-                            }
-                          >
-                            <HostVoiceCallPanel
-                              sessionId={voiceCallSid}
-                              migrating={callMigrating}
-                            />
-                          </div>
-                        )
-                      }
-                      const detailSid = sessionIdFromDetailType(tab.typeId)
-                      if (detailSid) {
-                        const detailMigrating = bots.some(
-                          (row) =>
-                            botIdOf(row) === migratingBotId &&
-                            (botSessionIdOf(row) === detailSid ||
-                              botTasksOf(row).some((task) => task.sessionId === detailSid)),
-                        )
-                        return (
-                          <div
-                            key={tab.key}
-                            className={
-                              'host-view-pane host-view-pane-plugin' +
-                              (focused ? ' is-active' : '')
-                            }
-                          >
-                            <HostSessionDetailPanel
-                              sessionId={detailSid}
-                              migrating={detailMigrating}
-                              showComposer={detailSid !== chatSid}
-                              title={tab.title}
-                            />
-                          </div>
-                        )
-                      }
-                      const changesSid = sessionIdFromChangesType(tab.typeId)
-                      if (changesSid) {
-                        return (
-                          <div
-                            key={tab.key}
-                            className={
-                              'host-view-pane host-view-pane-plugin' +
-                              (focused ? ' is-active' : '')
-                            }
-                          >
-                            <HostSessionChangesPanel
-                              sessionId={changesSid}
-                              title={tab.title}
-                            />
-                          </div>
-                        )
-                      }
-                      // 按 bot 分架：已访问页签跨 bot 常驻。当前助手的页签随会话刷新 ctx；
-                      // 其它助手的页签沿用离开时的 view / ctx，iframe 与页内状态原样保留。
-                      const snaps = pluginPaneSnapRef.current
-                      const liveView = shelfTabKeys.has(tab.key)
-                        ? views.find((row) => row.plugin + ':' + row.id === tab.typeId)
-                        : undefined
-                      if (liveView) {
-                        snaps.set(tab.key, {
-                          view: liveView,
-                          ctx,
-                          chatSid,
-                          deviceReady: !!selectedWorkspaceId(baseEnv.WS_WORKSPACE_DEVICE),
-                        })
-                      }
-                      const pane = snaps.get(tab.key)
-                      if (!pane) return null
-                      const { view, deviceReady } = pane
-                      return (
-                        <div
-                          key={tab.key}
-                          className={
-                            'host-view-pane host-view-pane-plugin' +
-                            (focused ? ' is-active' : '') +
-                            ''
-                          }
-                        >
-                          {!deviceReady ? pickWorkspacePage : (
-                            <PluginEmbedHost
-                              tabKey={tab.key}
-                              view={view}
-                              ctx={pane.ctx}
-                              active={focused}
-                              callView={view.id}
-                              onEnvPatch={async (patch, caller) => {
-                                const next: Record<string, string> = {}
-                                for (const [key, raw] of Object.entries(patch || {})) {
-                                  next[key] = String(raw || '').trim()
-                                }
-                                if (!Object.keys(next).length) return
-                                const paneSid = pane.chatSid
-                                if (!paneSid) {
-                                  toast.error('当前不在聊天会话，无法写入会话环境')
-                                  throw new Error('no session for env.set')
-                                }
-                                try {
-                                  await patchSessionEnv(paneSid, next, caller)
-                                } catch (error) {
-                                  toast.error(`插件 ${caller} 写会话环境失败：${errorText(error)}`)
-                                  throw error
-                                }
-                                setBuckets((prev) => {
-                                  const cur = prev[paneSid] || emptyBucket()
-                                  return {
-                                    ...prev,
-                                    [paneSid]: { ...cur, env: { ...cur.env, ...next } },
-                                  }
-                                })
-                              }}
-                            />
-                          )}
-                        </div>
-                      )
-                    })}
+                      />
+                    ))}
                   </div>
                   {!layout.pluginPanelOpen ? (
                     <button

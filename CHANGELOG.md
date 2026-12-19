@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.36] - 2026-12-19
+
+Usability and structure batch: the web client now turns execution-end, workspace and plugin runtime errors into next-step Chinese guidance, login pages explain which sign-in methods are configured, and the largest web file is split by responsibility.
+
+### Added
+
+- Web: `API_ERROR_HINTS` now maps `session is not attached`, `linux host unavailable`, `plugin action runtime is not configured` and `invalid token` to actionable Chinese (open "添加本机" / confirm the device is online / enable the plugin / sign in again). Unit tests cover all four.
+- Web: `loginMethodsHint()` (`widgets/loginPageModel.ts`) explains the configured sign-in methods, the local development login, and — when nothing is configured — exactly which environment variables to set and to restart the gateway. Covered by 3 unit tests.
+
+### Changed
+
+- Structure: `apps/web/src/features/plugin-host/AutoAIHostApp.tsx` 1886 → 1695 lines. The per-tab plugin pane render moved to `HostPluginPane.tsx` (208 lines); session-owner / migration helpers moved to `hostSessionOwner.ts` (62 lines) with `hostSessionOwner.test.ts` (5 tests) and are now used by both the host app and the pane. Exported surface of `AutoAIHostApp.tsx` unchanged (only `AutoAIHostApp`).
+- Docs: version pins and self-hosting/quickstart/demo examples move to `v0.2.36`.
+
+### Verified
+
+- `gofmt -l` clean; `go test ./...` 46 packages (36 ok + 10 no-test, 0 FAIL); `bun test` all pass; `tsc --noEmit` 0; `build:web` OK; `bash -n` clean; `check-docker-config.sh` fail=0; `check-smoke-defaults.sh` PASS; five workflow YAML files valid.
+
 ## [0.2.35] - 2026-12-19
 
 Usability and structure batch: runtime artifact checks now explain auth failures and old gateways instead of a generic "cannot confirm" message; the terminal view/label helpers are split out with unit tests.

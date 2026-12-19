@@ -12,6 +12,26 @@ describe('shared api error messages', () => {
     expect(apiErrorMessage(res, { error: true, message: 'invalid runtime token' })).toContain('重新生成安装命令')
   })
 
+    // P38-A：这些后端原文会直接打到用户脸上（发消息、添加本机、插件动作），
+  // 原文是英文且没告诉用户下一步，需要映射成可操作的中文提示。
+  it('maps execution-end and workspace backend errors to next-step guidance', () => {
+    const res = new Response('', { status: 409 })
+    const notAttached = apiErrorMessage(res, { error: true, message: 'session is not attached' })
+    expect(notAttached).toContain('执行端')
+    expect(notAttached).toContain('添加本机')
+    const hostUnavailable = apiErrorMessage(res, { error: true, message: 'linux host unavailable' })
+    expect(hostUnavailable).toContain('工作环境')
+    expect(hostUnavailable).toContain('在线')
+    const pluginRuntime = apiErrorMessage(res, {
+      error: true,
+      message: 'plugin action runtime is not configured',
+    })
+    expect(pluginRuntime).toContain('插件')
+    expect(pluginRuntime).toContain('启用')
+    const invalidToken = apiErrorMessage(res, { error: true, message: 'invalid token' })
+    expect(invalidToken).toContain('登录')
+  })
+
   it('keeps server-provided messages unchanged when already readable', () => {
     const res = new Response('', { status: 400 })
     expect(apiErrorMessage(res, { error: true, message: '请输入工作环境名称' })).toBe('请输入工作环境名称')
