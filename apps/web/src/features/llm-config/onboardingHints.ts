@@ -26,3 +26,29 @@ export function copyCommandHint(label: string, ok: boolean): string {
   if (ok) return `已复制 ${label} 安装命令`
     return `复制失败：${label} 安装命令未能写入剪贴板，请手动选中命令文本复制（浏览器仅在 HTTPS 或 localhost 下允许自动复制）。`
 }
+
+export type ModelStatusStep = { text: string; canRetry: boolean }
+
+/**
+ * 首次上手引导第 1 步「配置模型」的状态文案。
+ * /api/llm/status 读取失败时不能一直停在「正在读取模型状态…」：网关没起、断网或会话过期
+ * 都会落到这里，需要明确说是读取失败并可重试；已经读到过状态时保留已有结论，避免刷新抖动。
+ */
+export function modelStatusStepText(
+  status: { configured: boolean; source: 'db' | 'env' | 'none' } | null,
+  readFailed: boolean,
+): ModelStatusStep {
+  if (status) {
+    if (status.configured) {
+      return {
+        text: `已配置（${status.source === 'db' ? '设置页' : '环境变量'}），可跳过`,
+        canRetry: false,
+      }
+    }
+    return { text: '尚未配置默认模型', canRetry: false }
+  }
+  if (readFailed) {
+    return { text: '无法读取模型状态：请确认网关进程在运行、网络可达，再点「重试」', canRetry: true }
+  }
+  return { text: '正在读取模型状态…', canRetry: false }
+}

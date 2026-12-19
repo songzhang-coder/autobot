@@ -9,7 +9,13 @@ import {
 } from '@/features/plugin-center/runtimeArtifactStatus'
 import { userFacingError } from '@/shared/api'
 import { createTerminalOnlineProbe, type TerminalOnlineProbe } from './onboardingTerminalProbe'
-import { copyCommandHint, probeStoppedHint, probeTimeoutHint, PROBE_REPROBE_LABEL } from './onboardingHints'
+import {
+  copyCommandHint,
+  modelStatusStepText,
+  probeStoppedHint,
+  probeTimeoutHint,
+  PROBE_REPROBE_LABEL,
+} from './onboardingHints'
 import './model-settings.css'
 
 export const LOCAL_INSTALL_SAFETY_NOTE =
@@ -24,6 +30,8 @@ type OnboardingCardProps = {
 /** 无助手空工作台的三步引导：不阻塞，可关闭；模型设置与新建助手直达。 */
 export function OnboardingCard({ onOpenModelSettings, onCreateAssistant, onDismiss }: OnboardingCardProps) {
   const [status, setStatus] = useState<LLMStatus | null>(null)
+  const [statusFailed, setStatusFailed] = useState(false)
+  const [statusNonce, setStatusNonce] = useState(0)
   const [addingLocal, setAddingLocal] = useState(false)
   const [installError, setInstallError] = useState('')
   const [artifactWarning, setArtifactWarning] = useState('')
@@ -38,9 +46,14 @@ export function OnboardingCard({ onOpenModelSettings, onCreateAssistant, onDismi
     const load = () => {
       getLLMStatus()
         .then((next) => {
-          if (!cancelled) setStatus(next)
+          if (!cancelled) {
+            setStatus(next)
+            setStatusFailed(false)
+          }
         })
-        .catch(() => undefined)
+        .catch(() => {
+          if (!cancelled) setStatusFailed(true)
+        })
     }
     void load()
     const timer = window.setInterval(load, 5000)
@@ -51,7 +64,7 @@ export function OnboardingCard({ onOpenModelSettings, onCreateAssistant, onDismi
       window.clearInterval(timer)
       window.removeEventListener('focus', onFocus)
     }
-  }, [])
+  }, [statusNonce])
 
   const stopProbe = () => {
     probeRef.current?.stop()
@@ -125,11 +138,8 @@ export function OnboardingCard({ onOpenModelSettings, onCreateAssistant, onDismi
   }
 
   const modelReady = Boolean(status?.configured)
-  const modelLabel = !status
-    ? '正在读取模型状态…'
-    : modelReady
-      ? `已配置（${status.source === 'db' ? '设置页' : '环境变量'}），可跳过`
-      : '尚未配置默认模型'
+  const modelStatus = modelStatusStepText(status, statusFailed)
+  const modelLabel = modelStatus.text
 
   return (
     <section className="llm-onboarding" aria-label="首次使用引导">
@@ -151,6 +161,15 @@ export function OnboardingCard({ onOpenModelSettings, onCreateAssistant, onDismi
             <strong>配置模型</strong>
             <span className="llm-step-note">{modelLabel}</span>
           </div>
+          {modelStatus.canRetry ? (
+            <button
+              type="button"
+              className="pc-btn is-sm is-ghost"
+              onClick={() => setStatusNonce((n) => n + 1)}
+            >
+              重试
+            </button>
+          ) : null}
           <button type="button" className="pc-btn is-sm" onClick={onOpenModelSettings}>
             {modelReady ? '查看模型设置' : '配置模型'}
           </button>

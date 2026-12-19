@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.41] - 2026-12-20
+
+Usability and structure batch: a gateway that cannot be reached now says so in the onboarding card instead of hanging on “正在读取模型状态…”, the ACP tool-progress helpers leave the oversized usage file, and the v0.2.40 line count in the docs is corrected.
+
+### Added
+
+- Usability: first-run onboarding step 1 (配置模型) now distinguishes “still reading” from “read failed”. When `/api/llm/status` cannot be loaded (gateway down, network unreachable, expired session) the card shows “无法读取模型状态：请确认网关进程在运行、网络可达，再点「重试」” plus a 重试 button, and keeps the last successful conclusion instead of flickering; the configured state now says whether it came from 设置页 or 环境变量 (`modelStatusStepText`, 4 new unit tests wired into `OnboardingCard`).
+
+### Changed
+
+- Structure: `apps/server/internal/channel/acp_usage.go` 749 → 438 lines. The ACP tool-progress group (`acpActiveTool`, start/progress/finish, progress ticker, snapshot helpers) moved to `acp_tool_progress.go` (323 lines) with exported behavior unchanged, and the two inline elapsed-second clamps were folded into `acpToolElapsedSecondsSince` (zero start / clock skew → 0), covered by `acp_tool_progress_test.go`.
+- Docs: version pins and self-hosting/quickstart/demo examples move to `v0.2.41`.
+
+### Fixed
+
+- Docs: the v0.2.40 changelog, release notes and GitHub Release body said `AutoAIHostApp.tsx` went 1587 → 1386 (−201); the measured value from `git show HEAD~1:… | wc -l` vs `git show HEAD:… | wc -l` is 1587 → 1381 (−206). Corrected in the repo changelog, both local reports, the release notes, and the published v0.2.40 Release body.
+
+### Verified
+
+- `gofmt -l` clean; `go test ./...` all packages pass; `bun test` all pass; `tsc --noEmit` 0; `build:web` OK; `bash -n` clean; `check-docker-config.sh` fail=0; `check-smoke-defaults.sh` PASS; `check-version-pins.sh` PASS (0.2.41); five workflow YAML files valid.
+
 ## [0.2.40] - 2026-12-20
 
 Usability and structure batch: model settings failures now explain network/login problems instead of showing raw fetch errors, and the host window-global bridge moves out of the oversized host app.
