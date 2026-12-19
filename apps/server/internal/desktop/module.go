@@ -43,6 +43,16 @@ type Module struct {
 	ensure WorkspaceEnsurer
 	fleet  FleetRegistrar
 	live   LiveController
+	// buildVersion 是当前网关的构建版本（main 注入），用于提示 runtime 制品与网关版本不一致。
+	buildVersion string
+}
+
+// SetBuildVersion 注入网关构建版本（空值忽略）；`/api/runtime/version` 会带回 gatewayVersion。
+func (m *Module) SetBuildVersion(v string) {
+	if m == nil {
+		return
+	}
+	m.buildVersion = strings.TrimSpace(v)
 }
 
 // NewModule 构造 runtime HTTP 模块；ensurer 为 nil 时直接用 mgr.Ensure（单测）。

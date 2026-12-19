@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.33] - 2026-12-19
+
+Usability, structure and dependency batch: the gateway now reports its own build version on `/api/runtime/version`, so the web UI can warn when an installed runtime artifact is older than the gateway; the channel host-RPC file is split into a tested session/push module; and a patch-level YAML dependency bump.
+
+### Added
+
+- Gateway: `desktop.Module.SetBuildVersion()` is wired from `main` so `GET /api/runtime/version` returns `gatewayVersion` alongside the artifact `version` (blank build versions are ignored, values are trimmed). Tests: `TestHandleRuntimeVersionIncludesGatewayVersion`, `TestSetBuildVersionTrimsAndSkipsBlank`.
+- Web: `runtimeArtifactVersionNotice()` compares the runtime artifact version with the gateway version and, when they differ, emits `注意：runtime 制品版本 X 与网关版本 Y 不一致，升级后请重新部署该平台的 runtime 制品（bun run build:runtime，或从 GitHub Release 下载并校验 SHA256），否则新会话仍会跑旧 runtime。`; the readiness text appends it so a stale artifact no longer silently runs old runtimes after an upgrade. Tests cover mismatch, match, unknown gateway and the readiness text.
+- Tests: `apps/server/internal/channel/host_rpc_session_test.go` covers `pluginCallPayload` — identity fields, trimmed `toolType`, progress `chunk` with empty fields omitted, and result `error`.
+
+### Changed
+
+- Structure: `apps/server/internal/channel/host_rpc.go` (823 → 443 lines) moved session operations and plugin/session push handlers (`session/list/wake` tool adapters, long-task creation, channel/plugin push, `pluginCallPayload`) into `host_rpc_session.go` (401 lines); behavior unchanged.
+- Dependencies: `go.yaml.in/yaml/v3` `v3.0.5` → `v3.0.6` (patch-level; test-only modules and minor bumps deferred and recorded). No open issues/PRs; Dependabot alerts API remains disabled for the repo (403); no Cargo toolchain in this environment.
+- Docs: version pins and self-hosting/quickstart/demo examples move to `v0.2.33`.
+
+### Verified
+
+- `go test ./...` 36 packages ok + 10 no-test packages (46 total); `gofmt -l` clean; `go build ./...` clean; `bun test` 450 pass / 9 skip / 0 fail (459 tests across 69 files); `tsc --noEmit` 0; `build:web` OK (8.95 s); `bash -n` 17 shell scripts clean; `check-docker-config.sh` fail=0; `check-smoke-defaults.sh` PASS; five workflow YAML files valid.
+- pkg100v: published `v0.2.32` GHCR image re-tested by pull+run only (healthz 7/7, home sha `b3d14b5e…`, runtime `0.2.32` + sha `26f84c32…`, login cycle, 0 container errors) and fully cleaned up (containers/network/image/temp files removed, remote sudo file `PW_EXISTS=no`).
+
 ## [0.2.32] - 2026-12-19
 
 Usability, structure and dependency batch: web failures now surface actionable Chinese messages instead of raw status strings, a failed runtime-artifact query is no longer mistaken for a missing artifact, and the gateway's session/WebSocket handlers move into their own tested file.

@@ -275,6 +275,10 @@ func (m *Module) handleRuntimeVersion(w http.ResponseWriter, r *http.Request) {
 	osName := strings.TrimSpace(r.URL.Query().Get("os"))
 	arch := strings.TrimSpace(r.URL.Query().Get("arch"))
 	out := map[string]any{"ok": true, "clientKind": "autoai-runtime", "version": ""}
+	if m.buildVersion != "" {
+		// 前端据此提示「制品落后于网关」，避免升级后继续用旧 runtime 排查半天。
+		out["gatewayVersion"] = m.buildVersion
+	}
 	if m.mgr != nil && osName != "" && arch != "" {
 		if path, man, st, err := m.mgr.RuntimeLatestFor(osName, arch); err == nil {
 			out["artifact"] = filepath.Base(path)

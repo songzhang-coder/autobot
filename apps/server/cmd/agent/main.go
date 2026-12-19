@@ -90,6 +90,7 @@ func main() {
 	llmConfigMod := llmconfig.NewModule()
 	deskMod := desktop.NewModule(deskManager, runtimeManager)
 	deskMod.SetFleetHost(runtimeManager.LinuxHost())
+	deskMod.SetBuildVersion(version)
 	authMod.SetOnUserReady(deskMod.OnUserReady)
 	modules := []app.AppModule{
 		authMod,

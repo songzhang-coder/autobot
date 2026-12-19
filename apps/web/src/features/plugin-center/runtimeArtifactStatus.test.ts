@@ -6,6 +6,7 @@ import {
   runtimeArtifactInstallCommand,
   runtimeArtifactReadinessText,
   runtimeArtifactVerifyCommand,
+  runtimeArtifactVersionNotice,
 } from './runtimeArtifactStatus'
 
 describe('runtimeArtifactStatus', () => {
@@ -158,5 +159,36 @@ describe('runtimeArtifactStatus', () => {
     expect(missing.state).toBe('missing')
     expect(missing.text).toContain('bun run build:runtime')
     expect(missing.text).not.toContain('token=')
+  })
+
+  it('warns when the runtime artifact version differs from the gateway version', () => {
+    const stale = runtimeArtifactVersionNotice({
+      available: true,
+      version: '0.2.32',
+      detail: 'autoai-runtime-linux-x64',
+      gatewayVersion: '0.2.33',
+    })
+    expect(stale).toContain('0.2.32')
+    expect(stale).toContain('0.2.33')
+    expect(stale).toContain('不一致')
+    expect(stale).toContain('build:runtime')
+  })
+
+  it('stays quiet when versions match or the gateway version is unknown', () => {
+    expect(runtimeArtifactVersionNotice({ available: true, version: '0.2.33', detail: 'x', gatewayVersion: '0.2.33' })).toBe('')
+    expect(runtimeArtifactVersionNotice({ available: true, version: '0.2.33', detail: 'x' })).toBe('')
+    expect(runtimeArtifactVersionNotice({ available: true, version: '', detail: 'x', gatewayVersion: '0.2.33' })).toBe('')
+    expect(runtimeArtifactVersionNotice(null)).toBe('')
+  })
+
+  it('appends the stale-artifact warning to the ready copy', () => {
+    const target = { os: 'linux' as const, arch: 'x64' as const }
+    const ready = runtimeArtifactReadinessText(
+      { available: true, version: '0.2.32', detail: 'autoai-runtime-linux-x64', gatewayVersion: '0.2.33' },
+      target,
+    )
+    expect(ready.state).toBe('ready')
+    expect(ready.text).toContain('runtime 制品已就绪')
+    expect(ready.text).toContain('不一致')
   })
 })

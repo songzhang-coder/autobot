@@ -14,6 +14,8 @@ export type RuntimeArtifactStatus = {
   detail: string
   /** 查询本身失败（网络/鉴权/5xx）时的原因；与「制品确实缺失」区分。 */
   error?: string
+  /** 当前网关构建版本；用于提示 runtime 制品是否落后于网关（服务端未注入时缺省）。 */
+  gatewayVersion?: string
 }
 
 type NavigatorLike = { userAgent?: string; platform?: string }
@@ -47,10 +49,12 @@ export async function fetchRuntimeArtifactStatus(
     }
     const body = (await res.json()) as Record<string, unknown>
     const version = String(body?.version || '').trim()
+    const gatewayVersion = String(body?.gatewayVersion || '').trim()
     return {
       available: version !== '',
       version,
       detail: String(body?.artifact || '').trim(),
+      ...(gatewayVersion ? { gatewayVersion } : {}),
     }
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err)
@@ -99,6 +103,17 @@ export function runtimeArtifactGuidance(target: RuntimePlatform): string {
   return `网关缺少 ${target.os}/${target.arch} 的 runtime 制品（${name}）。请先在网关仓库执行 \`bun run build:runtime\`，或直接复制下面整段命令（下载并校验 SHA256，期望值取自同名 .json）：${runtimeArtifactInstallCommand(target)}；也可手动从 GitHub Release 下载 ${url}（及 ${name}.json）放入 \`${dir}/\`，然后重试「添加本机」。`
 }
 
+/**
+ * runtime 制品版本与网关版本不一致时的提示（空串表示无需提示）。
+ * 升级网关后旧 runtime 制品仍会被新会话使用，行为漂移很难自查，因此就绪文案要显式提示重新部署。
+ */
+export function runtimeArtifactVersionNotice(status: RuntimeArtifactStatus | null): string {
+  const artifact = String(status?.version || '').trim()
+  const gateway = String(status?.gatewayVersion || '').trim()
+  if (!artifact || !gateway || artifact === gateway) return ''
+  return `注意：runtime 制品版本 ${artifact} 与网关版本 ${gateway} 不一致，升级后请重新部署该平台的 runtime 制品（bun run build:runtime，或从 GitHub Release 下载并校验 SHA256），否则新会话仍会跑旧 runtime。`
+}
+
 export type RuntimeArtifactReadiness = {
   state: 'checking' | 'ready' | 'missing' | 'error'
   text: string
@@ -120,7 +135,9 @@ export function runtimeArtifactReadinessText(
   if (status.available) {
     const name = status.detail || `autoai-runtime-${target.os}-${target.arch}`
     const version = status.version ? `v${status.version}` : '版本未知'
-    return { state: 'ready', text: `runtime 制品已就绪（${name}，${version}），复制命令后可在目标机安装。` }
+    const note = runtimeArtifactVersionNotice(status)
+    const text = `runtime 制品已就绪（${name}，${version}），复制命令后可在目标机安装。`
+    return { state: 'ready', text: note ? `${text}${note}` : text }
   }
   if (status.error) {
     const offline = /failed to fetch|load failed|networkerror|fetch failed|network request failed|network down/i.test(status.error)
