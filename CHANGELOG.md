@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.45] - 2026-12-20
+
+Usability and structure batch: session archive and restore failures now explain HTTP errors and raw server messages in actionable Chinese, and the compaction engine is split into focused budget/tool-result/restore files.
+
+### Usability
+
+- 会话列表归档/恢复失败不再直接显示 `归档会话失败: Internal Server Error` 或 `恢复会话失败: 404`：新增 `sessionArchiveError()`（`apps/web/src/features/chat/sessionArchiveError.ts`，16 行）统一走 `apiErrorMessage` 生成可操作中文，`sessionListApi.ts` 两处失败路径读取响应信封 message 后接入；新增 4 个单测（`sessionArchiveError.test.ts`，42 行）。
+
+### Changed
+
+- Structure: `apps/server/internal/agentloop/compact.go` 761 → 397 lines. 工具结果预算/微压缩拆到 `compact_micro.go`（187 行）；压缩后恢复（读文件、技能账本、env 辅助）拆到 `compact_restore.go`（203 行）；提取 `truncateToolResultText()` 统一超预算截断并补 `compact_micro_test.go`（31 行）。导出符号（`ClampToCompactCeiling`）不变。
+
+### Docs
+
+- 版本钉与 self-hosting/quickstart/demo/roadmap 示例更新到 v0.2.45。
+
+### Verified
+
+- `gofmt -l` clean; `go vet` 0; `go test ./...` all pass; `bun test` all pass; `tsc --noEmit` 0; `build:web` OK; `bash -n` clean; `check-docker-config.sh` fail=0; `check-smoke-defaults.sh` PASS; `check-version-pins.sh` PASS (0.2.45); five workflow YAML files valid.
+
 ## [0.2.44] - 2026-12-20
 
 Usability and structure batch: attachment upload failures now explain oversized files and raw server messages in actionable Chinese, and the bot IM projection code is split out of the oversized store file.

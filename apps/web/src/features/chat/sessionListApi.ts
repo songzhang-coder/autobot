@@ -15,6 +15,7 @@
  */
 
 import { httpOriginForApi, parseApiResponse, parseApiList } from '@/shared/api'
+import { sessionArchiveError } from './sessionArchiveError'
 import { notifySessionListChanged } from '@/shared/sessionListEvents'
 
 export type SessionListItem = {
@@ -170,7 +171,8 @@ export async function archiveSession(sessionId: string): Promise<void> {
     credentials: 'include',
   })
   if (!res.ok && res.status !== 204) {
-    throw new Error('归档会话失败: ' + (res.statusText || String(res.status)))
+    const payload = (await res.json().catch(() => null)) as { message?: string } | null
+    throw new Error(sessionArchiveError('归档会话', res, payload))
   }
 }
 
@@ -185,6 +187,7 @@ export async function restoreSession(sessionId: string): Promise<void> {
     credentials: 'include',
   })
   if (!res.ok && res.status !== 204) {
-    throw new Error('恢复会话失败: ' + (res.statusText || String(res.status)))
+    const payload = (await res.json().catch(() => null)) as { message?: string } | null
+    throw new Error(sessionArchiveError('恢复会话', res, payload))
   }
 }
