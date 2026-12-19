@@ -151,6 +151,9 @@ const API_ERROR_HINTS: Record<string, string> = {
   'plugin action runtime is not configured':
     '插件动作未启用：请先安装对应插件并在插件设置里启用，或刷新页面后重试。',
   'invalid token': '登录令牌无效或已过期，请重新登录后重试。',
+  // 上传接口在请求体超限时直接回英文原文；附件上传是宿主面板高频操作。
+  'http: request body too large': '上传内容过大，请压缩文件、减少附件数量后重试。',
+  'request body too large': '上传内容过大，请压缩文件、减少附件数量后重试。',
 }
 
 /** 把失败响应整理成用户能看懂、知道下一步怎么做的错误文案。 */
@@ -166,6 +169,7 @@ export function apiErrorMessage(
   if (status === 401) return '登录已过期或未登录，请重新登录后重试。'
   if (status === 403) return '当前账号没有权限执行该操作，请确认登录账号或联系管理员。'
   if (status === 404) return '接口或资源不存在（HTTP 404），请确认网关版本与页面版本一致。'
+  if (status === 413) return '上传内容过大（HTTP 413），请压缩文件、减少附件数量后重试。'
   if (status === 429) return '请求过于频繁（HTTP 429），请稍候再试。'
   if (status === 502 || status === 503 || status === 504) {
     return `网关暂时不可用（HTTP ${status}），可能正在重启或后端尚未就绪，请稍候重试。`

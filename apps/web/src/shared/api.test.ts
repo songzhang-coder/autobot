@@ -10,6 +10,10 @@ describe('shared api error messages', () => {
     expect(apiErrorMessage(res, { error: true, message: 'session not found' })).toContain('会话不存在')
     expect(apiErrorMessage(res, { error: true, message: 'method not allowed' })).toContain('不支持')
     expect(apiErrorMessage(res, { error: true, message: 'invalid runtime token' })).toContain('重新生成安装命令')
+    expect(apiErrorMessage(res, { error: true, message: 'http: request body too large' })).toContain('压缩')
+    const tooLarge = apiErrorMessage(new Response('', { status: 413, statusText: 'Request Entity Too Large' }), {})
+    expect(tooLarge).toContain('413')
+    expect(tooLarge).toContain('压缩')
   })
 
     // P38-A：这些后端原文会直接打到用户脸上（发消息、添加本机、插件动作），

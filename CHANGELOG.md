@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.44] - 2026-12-20
+
+Usability and structure batch: attachment upload failures now explain oversized files and raw server messages in actionable Chinese, and the bot IM projection code is split out of the oversized store file.
+
+### Usability
+
+- 宿主面板附件上传失败不再直接显示 `upload failed: 413` 或后端英文原文：新增 `uploadErrorText()`（17 行）统一翻译 HTTP 状态与信封 message，HTTP 413 / `http: request body too large` 提示「上传内容过大，请压缩文件、减少附件数量后重试。」，并保留批量上传已成功的文件数。新增 4 个单测（27 行），`shared/api` 错误映射补 2 条断言；`HostChat` 附件上传经 `uploadWorkspaceFiles` 接入。
+
+### Changed
+
+- Structure: `apps/server/internal/common/store/bot_im.go` 728 → 340 lines. IM 投影（`ProjectBotIm`/`ProjectBotImForSync` 及项目函数）拆到 `bot_im_project.go`（398 行）；`botImEventType` 收敛历史迁移与实时投影两处重复的事件类型取值，并补 `ProjectBotIm`/`ProjectBotImForSync` 测试（`bot_im_project_test.go` 57 行）。4 个导出符号（`BotImMessage`、`BotImPage`、`ProjectBotIm`、`ProjectBotImForSync`）不变。
+
+### Docs
+
+- 版本钉与 self-hosting/quickstart/demo/roadmap 示例更新到 v0.2.44。
+
+### Verified
+
+- `gofmt -l` clean; `go vet` 0; `go test ./...` all pass; `bun test` all pass; `tsc --noEmit` 0; `build:web` OK; `bash -n` clean; `check-docker-config.sh` fail=0; `check-smoke-defaults.sh` PASS; `check-version-pins.sh` PASS (0.2.44); five workflow YAML files valid.
+
 ## [0.2.43] - 2026-12-20
 
 Usability and structure batch: host panel upload/delete failures now explain network problems in Chinese instead of showing raw `Failed to fetch`, and the oversized bot store is split by responsibility.

@@ -1,5 +1,5 @@
-import { parseApiResponse } from '@/shared/api'
 import { chatRepoFacade } from '@/features/workbench/ChatRepoFacade'
+import { uploadErrorText } from './uploadErrorText'
 
 const MAX_UPLOAD_FILES_PER_BATCH = 500
 
@@ -34,13 +34,14 @@ export async function uploadWorkspaceFiles(
     form.append('path', targetDir)
     if (rel) form.append('relativePath', rel)
     const res = await fetch(uploadUrl, { method: 'POST', body: form })
-    const data = await parseApiResponse<{ path?: string; message?: string }>(res).catch(
-      () => ({}) as { path?: string; message?: string },
-    )
+    // 直接读原始信封：失败时交给 uploadErrorText 统一翻译，别把英文 message 或状态码丢给用户。
+    const payload = (await res.json().catch(() => null)) as
+      | { data?: { path?: string; message?: string }; message?: string; path?: string }
+      | null
     if (!res.ok) {
-      const detail = uploaded.length > 0 ? '（已成功上传 ' + uploaded.length + ' 个）' : ''
-      throw new Error((data.message || 'upload failed: ' + res.status) + detail)
+      throw new Error(uploadErrorText(res, payload, uploaded.length))
     }
+    const data = (payload?.data ?? payload ?? {}) as { path?: string; message?: string }
     if (data.path) uploaded.push(data.path)
   }
   return uploaded
