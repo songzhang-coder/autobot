@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.32] - 2026-12-19
+
+Usability, structure and dependency batch: web failures now surface actionable Chinese messages instead of raw status strings, a failed runtime-artifact query is no longer mistaken for a missing artifact, and the gateway's session/WebSocket handlers move into their own tested file.
+
+### Added
+
+- Web: shared API helpers `apiErrorMessage()` / `userFacingError()` map failures to actionable Chinese guidance — login expired (401), no permission (403), missing session (404), too many requests (429), gateway starting/unavailable (502–504), server error (5xx), and `无法连接网关：请确认网关进程在运行、网络可达，然后重试。` for network errors; readable server messages are preserved instead of being replaced.
+- Web: `runtimeArtifactStatus` gains an `error` field, so the runtime readiness text distinguishes `无法确认 … 制品状态（HTTP n）` (and `无法连接网关 …`) from a genuinely **missing** artifact; the onboarding card, host-bot settings modal and workspace manager now show the error state with its own styling and `role="alert"`.
+- Tests: `apps/web/src/shared/api.test.ts` (5 tests: known-code mapping, readable message passthrough, non-JSON 502/404 guidance, `parseApiEnvelope` throwing the friendly message, `userFacingError` network mapping); `runtimeArtifactStatus.test.ts` asserts HTTP 503 yields `无法确认 …503` **without** `bun run build:runtime` / `curl -fsSL` suggestions and that a network failure yields `无法连接网关`; `gateway_session_test.go` covers WS value shaping, switch/listen/unlisten guards and a draft session not creating a session.
+
+### Changed
+
+- Structure: `apps/server/internal/gateway/gateway.go` (831 → 515 lines) moved the session/WebSocket handlers (`handleSwitchSession`, `handleListenSession`, `handleUnlistenSession`, `channelReadyUser`, `sessionIDFromWSPayload`, `stringFromWSValue`, `sessionMetaPayload`, `focusChannelSession`, …) into `gateway_session.go` (332 lines); behavior unchanged.
+- Dependencies: `golang.org/x/text` `0.43.0` → `0.45.0` (patch-level module bump; full gates re-run). No open issues/PRs, Dependabot alerts API remains disabled for the repo, no Cargo toolchain in this environment.
+- Docs: version pins and self-hosting examples move to `v0.2.32`.
+
+### Verified
+
+- `go test ./...` 36 packages ok + 10 no-test packages (46 total); `gofmt -l` clean; `go build ./...` clean; `bun test` 447 pass / 9 skip / 0 fail (456 tests across 69 files); `tsc --noEmit` 0; `build:web` OK (9.17 s); `check-docker-config.sh` 13 PASS; `check-smoke-defaults.sh` 10 PASS; `bash -n` on shell scripts and five workflow YAML files valid.
+- pkg100v: published `v0.2.31` GHCR image re-tested by pull+run only (healthz 7/7, home sha `e106569f…`, runtime `0.2.31` + sha `4abfd88b…`, login cycle, 0 container errors) and fully cleaned up (containers/network/image/temp files removed, remote sudo file `PW_EXISTS=no`).
+
 ## [0.2.31] - 2026-12-19
 
 Documentation correction, usability and structure batch: fix the v0.2.30 line-count typo, ship one copy-paste download + SHA256 verification command for missing runtime artifacts, align runtime verification docs, and split the ACP context-usage helpers with tests.

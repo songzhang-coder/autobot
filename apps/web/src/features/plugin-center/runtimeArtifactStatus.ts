@@ -12,6 +12,8 @@ export type RuntimeArtifactStatus = {
   available: boolean
   version: string
   detail: string
+  /** 查询本身失败（网络/鉴权/5xx）时的原因；与「制品确实缺失」区分。 */
+  error?: string
 }
 
 type NavigatorLike = { userAgent?: string; platform?: string }
@@ -41,7 +43,7 @@ export async function fetchRuntimeArtifactStatus(
       cache: 'no-store',
     })
     if (!res.ok) {
-      return { available: false, version: '', detail: `HTTP ${res.status}` }
+      return { available: false, version: '', detail: `HTTP ${res.status}`, error: `HTTP ${res.status}` }
     }
     const body = (await res.json()) as Record<string, unknown>
     const version = String(body?.version || '').trim()
@@ -51,7 +53,8 @@ export async function fetchRuntimeArtifactStatus(
       detail: String(body?.artifact || '').trim(),
     }
   } catch (err) {
-    return { available: false, version: '', detail: err instanceof Error ? err.message : String(err) }
+    const detail = err instanceof Error ? err.message : String(err)
+    return { available: false, version: '', detail, error: detail }
   }
 }
 
@@ -97,7 +100,7 @@ export function runtimeArtifactGuidance(target: RuntimePlatform): string {
 }
 
 export type RuntimeArtifactReadiness = {
-  state: 'checking' | 'ready' | 'missing'
+  state: 'checking' | 'ready' | 'missing' | 'error'
   text: string
 }
 
@@ -118,6 +121,13 @@ export function runtimeArtifactReadinessText(
     const name = status.detail || `autoai-runtime-${target.os}-${target.arch}`
     const version = status.version ? `v${status.version}` : '版本未知'
     return { state: 'ready', text: `runtime 制品已就绪（${name}，${version}），复制命令后可在目标机安装。` }
+  }
+  if (status.error) {
+    const offline = /failed to fetch|load failed|networkerror|fetch failed|network request failed|network down/i.test(status.error)
+    const text = offline
+      ? `无法连接网关：请确认网关进程在运行、网络可达，然后重试查询 ${target.os}/${target.arch} 的 runtime 制品状态（${status.error}）。`
+      : `无法确认 ${target.os}/${target.arch} 的 runtime 制品状态（${status.error}）：请先确认已登录且网关可访问后重试；若稍后仍提示缺失，再按指引补齐制品。`
+    return { state: 'error', text }
   }
   return { state: 'missing', text: runtimeArtifactGuidance(target) }
 }

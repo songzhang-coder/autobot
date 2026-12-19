@@ -459,8 +459,8 @@ export function WorkspaceManager({ category, title, description }: WorkspaceMana
           </p>
           {artifactReadiness ? (
             <p
-              className={artifactReadiness.state === 'missing' ? 'pc-error' : 'pc-field-desc'}
-              role={artifactReadiness.state === 'missing' ? 'alert' : 'status'}
+              className={artifactReadiness.state === 'missing' || artifactReadiness.state === 'error' ? 'pc-error' : 'pc-field-desc'}
+              role={artifactReadiness.state === 'missing' || artifactReadiness.state === 'error' ? 'alert' : 'status'}
             >
               {artifactReadiness.text}
             </p>

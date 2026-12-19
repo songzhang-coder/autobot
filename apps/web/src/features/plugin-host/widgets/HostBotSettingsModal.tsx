@@ -26,7 +26,7 @@ import { createCloudTerminal, createLocalTerminal } from '@/features/plugin-cent
 import {
   detectRuntimePlatform,
   fetchRuntimeArtifactStatus,
-  runtimeArtifactGuidance,
+  runtimeArtifactReadinessText,
 } from '@/features/plugin-center/runtimeArtifactStatus'
 import { ModelSettingsPanel } from '@/features/llm-config/ModelSettingsPanel'
 import {
@@ -226,7 +226,7 @@ export function HostBotSettingsModal({
       const status = await fetchRuntimeArtifactStatus(platform)
       if (!status.available) {
         setInstallCmds(null)
-        setAddEnvError(runtimeArtifactGuidance(platform))
+        setAddEnvError(runtimeArtifactReadinessText(status, platform).text)
         return
       }
       const res = await createLocalTerminal()

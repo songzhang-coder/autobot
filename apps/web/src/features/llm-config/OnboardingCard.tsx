@@ -5,8 +5,9 @@ import { fetchHostTerminals } from '@/features/plugin-host/hostTerminalsApi'
 import {
   detectRuntimePlatform,
   fetchRuntimeArtifactStatus,
-  runtimeArtifactGuidance,
+  runtimeArtifactReadinessText,
 } from '@/features/plugin-center/runtimeArtifactStatus'
+import { userFacingError } from '@/shared/api'
 import { createTerminalOnlineProbe, type TerminalOnlineProbe } from './onboardingTerminalProbe'
 import './model-settings.css'
 
@@ -89,7 +90,7 @@ export function OnboardingCard({ onOpenModelSettings, onCreateAssistant, onDismi
       const status = await fetchRuntimeArtifactStatus(platform)
       if (!status.available) {
         setInstallCmds(null)
-        setArtifactWarning(runtimeArtifactGuidance(platform))
+        setArtifactWarning(runtimeArtifactReadinessText(status, platform).text)
         return
       }
       const res = await createLocalTerminal()
@@ -100,7 +101,7 @@ export function OnboardingCard({ onOpenModelSettings, onCreateAssistant, onDismi
       ].filter((row) => row.cmd))
       startProbe()
     } catch (err) {
-      setInstallError(err instanceof Error ? err.message : String(err))
+      setInstallError(userFacingError(err))
     } finally {
       setAddingLocal(false)
     }

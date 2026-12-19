@@ -130,14 +130,62 @@ type ApiEnvelope = {
   pageSize?: number
 }
 
+/**
+ * 网关/鉴权层直接返回的英文错误码 → 可操作的中文文案。
+ * 仅映射已知的裸错误码；服务端已给出可读 message 时原样保留。
+ */
+const API_ERROR_HINTS: Record<string, string> = {
+  unauthenticated: '登录已过期或未登录，请重新登录后重试。',
+  forbidden: '当前账号没有权限执行该操作，请确认登录账号或联系管理员。',
+  'session not found': '会话不存在，或不属于当前登录账号；请刷新页面后重试。',
+  'method not allowed': '接口不支持该请求方法，请刷新页面或确认网关版本与页面一致。',
+  'runtime token required': '缺少本机 runtime 令牌，请回到「添加本机」重新生成安装命令。',
+  'invalid runtime token': '本机 runtime 令牌无效或已过期，请回到「添加本机」重新生成安装命令。',
+}
+
+/** 把失败响应整理成用户能看懂、知道下一步怎么做的错误文案。 */
+export function apiErrorMessage(
+  res: Pick<Response, 'status' | 'statusText'>,
+  body: ApiEnvelope | null | undefined,
+): string {
+  const raw = typeof body?.message === 'string' ? body.message.trim() : ''
+  const hint = raw ? API_ERROR_HINTS[raw.toLowerCase()] : ''
+  if (raw && hint) return hint
+  if (raw && !/^http \d{3}$/i.test(raw)) return raw
+  const status = res.status
+  if (status === 401) return '登录已过期或未登录，请重新登录后重试。'
+  if (status === 403) return '当前账号没有权限执行该操作，请确认登录账号或联系管理员。'
+  if (status === 404) return '接口或资源不存在（HTTP 404），请确认网关版本与页面版本一致。'
+  if (status === 429) return '请求过于频繁（HTTP 429），请稍候再试。'
+  if (status === 502 || status === 503 || status === 504) {
+    return `网关暂时不可用（HTTP ${status}），可能正在重启或后端尚未就绪，请稍候重试。`
+  }
+  if (status >= 500) return `网关内部错误（HTTP ${status}），请稍后重试或查看网关日志。`
+  const suffix = res.statusText ? ` ${res.statusText}` : ''
+  return `请求失败（HTTP ${status}${suffix}），请稍后重试。`
+}
+
+/** 统一把 catch 到的异常转成用户可读文案（网络不可达时给出排查方向）。 */
+export function userFacingError(err: unknown): string {
+  if (err instanceof Error) {
+    const msg = err.message.trim()
+    if (/failed to fetch|load failed|networkerror|fetch failed|network request failed/i.test(msg)) {
+      return '无法连接网关：请确认网关进程在运行、网络可达，然后重试。'
+    }
+    if (msg) return msg
+  }
+  const text = String(err ?? '').trim()
+  return text || '操作失败，请稍后重试。'
+}
+
 /** 解析 REST 信封：error:true 或非 2xx 时抛错，否则返回原始 JSON body。 */
 export async function parseApiEnvelope(res: Response): Promise<ApiEnvelope> {
   const body = (await res.json().catch(() => ({}))) as ApiEnvelope
   if (body && body.error === true) {
-    throw new Error(body.message || res.statusText || 'request failed')
+    throw new Error(apiErrorMessage(res, body))
   }
   if (!res.ok) {
-    throw new Error(body?.message || res.statusText || 'request failed')
+    throw new Error(apiErrorMessage(res, body))
   }
   return body
 }

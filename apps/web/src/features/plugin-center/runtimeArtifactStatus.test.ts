@@ -46,6 +46,7 @@ describe('runtimeArtifactStatus', () => {
     )
     expect(httpError.available).toBe(false)
     expect(httpError.detail).toBe('HTTP 503')
+    expect(httpError.error).toBe('HTTP 503')
 
     const thrown = await fetchRuntimeArtifactStatus(
       { os: 'linux', arch: 'x64' },
@@ -53,6 +54,22 @@ describe('runtimeArtifactStatus', () => {
     )
     expect(thrown.available).toBe(false)
     expect(thrown.detail).toBe('network down')
+    expect(thrown.error).toBe('network down')
+  })
+
+  it('distinguishes artifact query failures from a genuinely missing artifact', () => {
+    const target = { os: 'linux' as const, arch: 'x64' }
+    const gatewayDown = runtimeArtifactReadinessText({ available: false, version: '', detail: 'HTTP 503', error: 'HTTP 503' }, target)
+    expect(gatewayDown.state).toBe('error')
+    expect(gatewayDown.text).toContain('无法确认')
+    expect(gatewayDown.text).toContain('503')
+    expect(gatewayDown.text).not.toContain('bun run build:runtime')
+    expect(gatewayDown.text).not.toContain('curl -fsSL')
+
+    const offline = runtimeArtifactReadinessText({ available: false, version: '', detail: 'network down', error: 'network down' }, target)
+    expect(offline.state).toBe('error')
+    expect(offline.text).toContain('无法连接网关')
+    expect(offline.text).not.toContain('bun run build:runtime')
   })
 
   it('describes how to provide a missing artifact without leaking tokens', () => {
