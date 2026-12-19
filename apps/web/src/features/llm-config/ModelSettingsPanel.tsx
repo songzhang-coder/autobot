@@ -29,6 +29,7 @@ import {
 import { EncryptionStatusNote } from './EncryptionStatusNote'
 import { probeResultHint } from './probeResultHint'
 import { ProviderPresets } from './ProviderPresets'
+import { ModelSettingsOnboarding } from './modelSettingsOnboarding'
 import './model-settings.css'
 
 /** 平台默认模型设置：状态卡 + 服务商 CRUD/默认/连通性测试。 */
@@ -219,9 +220,16 @@ function ModelSettingsBody() {
 
       <p className="llm-hint">修改后立即生效，无需重启网关。密钥只保存在服务端，不会在页面或接口响应中显示。</p>
       {error ? (
-        <p className="pc-error" role="alert">
-          {error}
-        </p>
+        <div className="llm-error-row">
+          <p className="pc-error" role="alert">
+            {error}
+          </p>
+          {!form && !loading ? (
+            <button type="button" className="pc-btn is-sm" onClick={() => void reload()} disabled={saving}>
+              重试加载
+            </button>
+          ) : null}
+        </div>
       ) : null}
       {notice ? (
         <p className="llm-notice" role="status">
@@ -353,7 +361,10 @@ function ModelSettingsBody() {
         {loading ? (
           <p className="pc-empty">加载中…</p>
         ) : providers.length === 0 ? (
-          <p className="pc-empty">还没有保存的服务商。点击「添加服务商」开始。</p>
+          <>
+            <ModelSettingsOnboarding />
+            <p className="pc-empty">还没有保存的服务商。点击上方「添加服务商」开始。</p>
+          </>
         ) : (
           providers.map((p) => {
             const result = testResults[p.id]

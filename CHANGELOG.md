@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.49] - 2026-12-20
+
+Usability and structure batch: model settings now show a three-step first-use guide and a retry action when loading fails, and `ChatSession` keeps its scroll timeline behavior in focused model files.
+
+### Usability
+
+- 模型设置首次上手：新增 `ModelSettingsOnboarding`（`apps/web/src/features/llm-config/modelSettingsOnboarding.tsx`），在还没有保存服务商时展示三步指引——添加服务商并填 Base URL/模型名/API Key、保存后「测试连通性」再「设为默认」、回会话发消息验证且密钥只保存在网关服务端。新增 `modelSettingsOnboarding.test.ts`（1 测，6 expect）。
+- 模型设置加载失败可直接重试：错误区新增「重试加载」按钮（表单打开或加载中不显示），点击重新拉取服务商与状态；文案仍使用原有 `modelSettingsErrorMessage` 中文映射。
+
+### Changed
+
+- Structure: `apps/web/src/features/chat/session/ChatSession.ts` 917 → 850 lines. 滚动策略拆到 `chatSessionScroll.ts`（88 行：贴底/强制滚底/上翻历史锚点与 `ChatSessionScroller`）；后端 units 时间线组装拆到 `chatSessionTimelineModel.ts`（30 行）；新增 `chatSessionScroll.test.ts`（28 行，3 测）与 `chatSessionTimelineModel.test.ts`（29 行，2 测）。`ChatSession` 导出与公开方法签名不变。
+
+### Docs
+
+- 版本钉与 self-hosting/quickstart/demo/roadmap 示例更新到 v0.2.49。
+
+### Verified
+
+- `gofmt -l` clean; `go vet` 0; `go test ./...` all pass; `bun test` all pass (539 pass / 9 skip / 0 fail); `tsc --noEmit` 0; `build:web` OK; `bash -n` clean; `check-docker-config.sh` fail=0; `check-smoke-defaults.sh` PASS; `check-version-pins.sh` PASS (0.2.49); five workflow YAML files valid.
+
 ## [0.2.48] - 2026-12-20
 
 Usability and structure batch: the archived-sessions box now explains its empty state and failed restores become inline retry hints, and the assistant settings modal is split into focused profile/workspace/avatar/search files without changing exports.

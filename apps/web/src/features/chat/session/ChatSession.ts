@@ -50,6 +50,8 @@ import {
   patchUnitsFromFullMessages,
 } from '../ws/timelineUnits'
 import { parseContextUsage, type ContextUsage } from '../contextUsage'
+import { ChatSessionScroller, anchoredScrollTop } from './chatSessionScroll'
+import { timelineFromDisplayUnits } from './chatSessionTimelineModel'
 import {
   parseBashProgressMessage,
   parseToolProgressPayload,
@@ -84,19 +86,12 @@ export type Envelope = Record<string, unknown>
 /** 调度下一次渲染；页面用 requestAnimationFrame，测试可同步执行。 */
 export type RenderScheduler = (fn: () => void) => void
 
-type AutoScrollMode = 'STICKY_BOTTOM' | 'DETACHED' | 'FORCE_ON_SEND'
-
 function str(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
 function rec(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
-}
-
-function isNearBottom(el: HTMLElement | null): boolean {
-  if (!el) return true
-  return el.scrollHeight - (el.scrollTop + el.clientHeight) <= 24
 }
 
 export const EMPTY_TIMELINE: ChatTimelineSnapshot = {
@@ -152,14 +147,7 @@ export class ChatSession {
    */
   private displayUnits: ChatTimelineUnit[] | null = null
 
-  private scrollEl: HTMLElement | null = null
-  private autoScroll: AutoScrollMode = 'STICKY_BOTTOM'
-  private scrollAnchor: {
-    prevHeight: number
-    prevTop: number
-    /** 装不满视口自动上翻时钉在底部，避免高度补偿把最新内容顶出视口。 */
-    pinBottom?: boolean
-  } | null = null
+  private readonly scroller = new ChatSessionScroller()
   private renderScheduled = false
   private disposed = false
 
@@ -210,7 +198,7 @@ export class ChatSession {
     if (opts?.echo !== false) {
       this.pendingEcho = { text: body, sourceAgent: chatWorkspaceFacade.getUserId() }
     }
-    this.autoScroll = 'FORCE_ON_SEND'
+    this.scroller.forceOnSend()
     this.enterRunning('loading_context', '加载上下文')
     this.invalidate()
   }
@@ -220,7 +208,7 @@ export class ChatSession {
     const body = text.trim()
     if (!body) return
     this.pendingEcho = { text: body, sourceAgent: chatWorkspaceFacade.getUserId() }
-    this.autoScroll = 'FORCE_ON_SEND'
+    this.scroller.forceOnSend()
     this.invalidate()
   }
 
@@ -294,16 +282,7 @@ export class ChatSession {
 
   /** 绑定聊天滚动容器：离开底部后不再强制跟随新消息。 */
   bindScroll(el: HTMLElement): () => void {
-    this.scrollEl = el
-    const onScroll = () => {
-      if (this.autoScroll === 'FORCE_ON_SEND') return
-      this.autoScroll = isNearBottom(el) ? 'STICKY_BOTTOM' : 'DETACHED'
-    }
-    el.addEventListener('scroll', onScroll)
-    return () => {
-      el.removeEventListener('scroll', onScroll)
-      if (this.scrollEl === el) this.scrollEl = null
-    }
+    return this.scroller.bind(el)
   }
 
   private detailHydrating = new Set<string>()
@@ -399,14 +378,8 @@ export class ChatSession {
     const generation = this.replayGeneration
     const abort = new AbortController()
     this.olderAbort = abort
-    const el = this.scrollEl
     // 贴底时（含装不满）一律钉住最新；否则按高度差保用户正在看的位置。
-    const pinBottom = opts?.pinBottom === true || isNearBottom(el)
-    const anchor = {
-      prevHeight: el?.scrollHeight || 0,
-      prevTop: el?.scrollTop || 0,
-      pinBottom,
-    }
+    const anchor = this.scroller.captureForOlder(opts?.pinBottom)
     this.replaying = true
     try {
       const page = await fetchSessionReplayPage({
@@ -432,7 +405,7 @@ export class ChatSession {
       }
       this.hasMore = page.hasMore
       this.nextBefore = page.nextBefore
-      this.scrollAnchor = anchor
+      this.scroller.restoreAnchor(anchor)
     } catch (error) {
       if ((error as { name?: string } | null)?.name === 'AbortError') return
       chatNotifyFacade.error(chatActionError('加载更早历史失败', error))
@@ -537,7 +510,7 @@ export class ChatSession {
         this.replaying = false
         this.attached = true
         this.flushQueued()
-        this.autoScroll = 'FORCE_ON_SEND'
+        this.scroller.forceOnSend()
         this.invalidate()
       }
     }
@@ -838,14 +811,13 @@ export class ChatSession {
   private render(): void {
     this.renderScheduled = false
     if (this.disposed) return
-    const forceOnSend = this.autoScroll === 'FORCE_ON_SEND'
-    const stick = this.autoScroll === 'STICKY_BOTTOM' && isNearBottom(this.scrollEl)
+    const { force, stick } = this.scroller.consumeIntent()
     const base = this.transcript.buildTimeline(
       {
         sessionId: this.sessionId,
         pendingUserEcho: this.pendingEcho,
         loading: !this.attached,
-        scrollToBottom: forceOnSend || stick,
+        scrollToBottom: force || stick,
         currentAgent: chatWorkspaceFacade.getUserId(),
         operatedFiles: this.operatedFilesRaw,
       },
@@ -853,9 +825,8 @@ export class ChatSession {
     )
     const timeline =
       this.displayUnits !== null
-        ? this.timelineFromDisplayUnits(base, this.displayUnits)
+        ? timelineFromDisplayUnits(base, this.displayUnits, this.attached)
         : base
-    if (forceOnSend) this.autoScroll = 'STICKY_BOTTOM'
     this.markRecallable(timeline)
     this.snapshot = {
       turn: this.turn,
@@ -868,50 +839,12 @@ export class ChatSession {
       timeline,
     }
     this.onChange(this)
-    const anchor = this.scrollAnchor
-    const el = this.scrollEl
+    const anchor = this.scroller.takeAnchor()
+    const el = this.scroller.element
     if (anchor && el) {
-      this.scrollAnchor = null
       this.schedule(() => {
-        if (anchor.pinBottom) {
-          el.scrollTop = el.scrollHeight
-          return
-        }
-        el.scrollTop = anchor.prevTop + Math.max(0, el.scrollHeight - anchor.prevHeight)
+        el.scrollTop = anchoredScrollTop(anchor, el.scrollHeight)
       })
-    }
-  }
-
-  /** 有后端 units 时直接灌进主 block，保留 pendingEcho / streams。 */
-  private timelineFromDisplayUnits(
-    base: ChatTimelineSnapshot,
-    units: ChatTimelineUnit[],
-  ): ChatTimelineSnapshot {
-    const hasContent =
-      units.length > 0 || !!base.pendingEcho || base.streams.length > 0
-    return {
-      mode: !this.attached
-        ? 'loading'
-        : hasContent
-          ? 'content'
-          : 'placeholder',
-      blocks: units.length
-        ? [
-            {
-              key: 'main:1',
-              runId: 'main',
-              summary: '',
-              preview: '',
-              main: true,
-              scheduled: false,
-              units,
-            },
-          ]
-        : [],
-      pendingEcho: base.pendingEcho,
-      streams: base.streams,
-      scrollToBottom: base.scrollToBottom,
-      revision: base.revision,
     }
   }
 }
