@@ -11,14 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Usability and structure batch: host panel upload/delete failures now explain network problems in Chinese instead of showing raw `Failed to fetch`, and the oversized bot store is split by responsibility.
 
-### Added
+### Usability
 
-- Usability: 宿主面板的上传附件、删除唤醒、删除周期失败时统一用 `hostActionError()` 输出「动作：可操作中文原因」。断网或网关重启时提示「无法连接网关：请确认网关进程在运行、网络可达，然后重试。」，不再把 `上传失败: TypeError: Failed to fetch` 直接丢给用户（4 个新单测；3 处调用点接入）。
+- 宿主面板的上传附件、删除唤醒、删除周期失败时统一用 `hostActionError()` 输出「动作：可操作中文原因」。断网或网关重启时提示「无法连接网关：请确认网关进程在运行、网络可达，然后重试。」，不再把 `上传失败: TypeError: Failed to fetch` 直接丢给用户（4 个新单测；4 处调用点接入：上传 2 处、删除唤醒 1 处、删除周期 1 处，共 3 类动作）。
 
 ### Changed
 
 - Structure: `apps/server/internal/common/store/bots.go` 748 → 436 lines. 插槽工具拆到 `bots_slots.go`（83 行），唤醒/工作钟拆到 `bots_wake.go`（240 行）；`ParseChannelSlots` 与 `EncodeChannelSlots` 重复的清洗规则收敛为 `normalizeChannelSlots`（表驱动测试），54 个导出符号不变。
-- Docs: 版本钉与 self-hosting/quickstart/demo/roadmap 示例更新到 v0.2.43。
+
+### Docs
+
+- 版本钉与 self-hosting/quickstart/demo/roadmap 示例更新到 v0.2.43。
 
 ### Verified
 
