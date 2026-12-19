@@ -17,7 +17,7 @@ Usability and structure batch: model settings failures now explain network/login
 
 ### Changed
 
-- Structure: `apps/web/src/features/plugin-host/AutoAIHostApp.tsx` 1587 → 1386 lines. The `window.autoai*` login/chat/permission/session-env bridges moved to `hostWindowBindings.ts` (309 lines: `installHostWindowBridge`, `installHostPermissionBridge`, `installHostSessionMetaBridge`) with cleanup on unmount; exported component and wire behavior unchanged, guarded by `hostWindowBindings.test.ts` (6 tests).
+- Structure: `apps/web/src/features/plugin-host/AutoAIHostApp.tsx` 1587 → 1381 lines. The `window.autoai*` login/chat/permission/session-env bridges moved to `hostWindowBindings.ts` (309 lines: `installHostWindowBridge`, `installHostPermissionBridge`, `installHostSessionMetaBridge`) with cleanup on unmount; exported component and wire behavior unchanged, guarded by `hostWindowBindings.test.ts` (6 tests).
 - Docs: version pins and self-hosting/quickstart/demo examples move to `v0.2.40`.
 
 ### Verified
