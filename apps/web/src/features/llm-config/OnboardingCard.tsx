@@ -9,6 +9,7 @@ import {
 } from '@/features/plugin-center/runtimeArtifactStatus'
 import { userFacingError } from '@/shared/api'
 import { createTerminalOnlineProbe, type TerminalOnlineProbe } from './onboardingTerminalProbe'
+import { copyCommandHint, probeStoppedHint, probeTimeoutHint, PROBE_REPROBE_LABEL } from './onboardingHints'
 import './model-settings.css'
 
 export const LOCAL_INSTALL_SAFETY_NOTE =
@@ -27,7 +28,8 @@ export function OnboardingCard({ onOpenModelSettings, onCreateAssistant, onDismi
   const [installError, setInstallError] = useState('')
   const [artifactWarning, setArtifactWarning] = useState('')
   const [installCmds, setInstallCmds] = useState<{ label: string; cmd: string }[] | null>(null)
-  const [probeStatus, setProbeStatus] = useState<'idle' | 'probing' | 'online' | 'timeout' | 'stopped'>('idle')
+    const [probeStatus, setProbeStatus] = useState<'idle' | 'probing' | 'online' | 'timeout' | 'stopped'>('idle')
+  const [copyNotice, setCopyNotice] = useState<{ label: string; ok: boolean } | null>(null)
   const probeRef = useRef<TerminalOnlineProbe | null>(null)
   // 模型状态实时：每 5 秒只读刷新，窗口回到前台时立即刷新；
   // 在设置页配好默认模型后，这里无需刷新页面就会变成「已配置，可跳过」。
@@ -104,6 +106,16 @@ export function OnboardingCard({ onOpenModelSettings, onCreateAssistant, onDismi
       setInstallError(userFacingError(err))
     } finally {
       setAddingLocal(false)
+    }
+  }
+
+    const copyInstallCmd = async (label: string, cmd: string) => {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable')
+      await navigator.clipboard.writeText(cmd)
+      setCopyNotice({ label, ok: true })
+    } catch {
+      setCopyNotice({ label, ok: false })
     }
   }
 
@@ -185,17 +197,22 @@ export function OnboardingCard({ onOpenModelSettings, onCreateAssistant, onDismi
             <div className="llm-install-row" key={row.label}>
               <div className="llm-install-head">
                 <span>{row.label}</span>
-                <button
+                                <button
                   type="button"
                   className="pc-btn is-sm"
-                  onClick={() => void navigator.clipboard?.writeText(row.cmd)}
+                  onClick={() => void copyInstallCmd(row.label, row.cmd)}
                 >
                   复制
                 </button>
               </div>
               <pre className="llm-install-cmd">{row.cmd}</pre>
             </div>
-          ))}
+                    ))}
+          {copyNotice ? (
+            <p className={`llm-onboarding-copy ${copyNotice.ok ? 'is-online' : 'is-warn'}`} role="status">
+              {copyCommandHint(copyNotice.label, copyNotice.ok)}
+            </p>
+          ) : null}
           {probeStatus === 'probing' ? (
             <p className="llm-onboarding-probe" role="status">
               正在等待设备上线…（每 3 秒只读检查）
@@ -219,13 +236,13 @@ export function OnboardingCard({ onOpenModelSettings, onCreateAssistant, onDismi
           ) : null}
           {probeStatus === 'timeout' || probeStatus === 'stopped' ? (
             <p className="llm-onboarding-probe is-warn" role="status">
-              {probeStatus === 'timeout' ? '暂未检测到设备上线，请确认安装命令已执行成功' : '已停止检测'}
+                            {probeStatus === 'timeout' ? probeTimeoutHint() : probeStoppedHint()}
               <button
                 type="button"
                 className="pc-btn is-sm is-ghost"
                 onClick={startProbe}
               >
-                重新检测
+                {PROBE_REPROBE_LABEL}
               </button>
             </p>
           ) : null}

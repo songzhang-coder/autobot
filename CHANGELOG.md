@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.39] - 2026-12-20
+
+Onboarding and structure batch: the add-local-machine guide now explains failed online probes and clipboard failures instead of going quiet, and the ACP timeline helpers leave the oversized stdout dispatcher.
+
+### Added
+
+- Usability: when the “添加本机” online probe times out, the guide now lists ordered checks (install command completed, gateway address/port reachable from that machine, latest one-time token used) and keeps the “重新检测” action; stopping the probe explains how to resume or continue to create the assistant (`apps/web/src/features/llm-config/onboardingHints.ts`, 4 unit tests, wired into `OnboardingCard`).
+- Usability: copying an install command now reports success or failure per platform; on failure it tells the user to select the command manually and explains that browsers only allow clipboard writes on HTTPS/localhost.
+
+### Changed
+
+- Structure: `apps/server/internal/channel/stdout_dispatch.go` 788 → 511 lines. ACP transcript/index helpers moved to `acp_transcript.go` (294 lines) and both user-prompt and held-assistant envelopes now share `acpTranscriptItemData`; exported symbols and wire behavior unchanged, guarded by `acp_transcript_test.go` (2 tests).
+- Docs: version pins and self-hosting/quickstart/demo examples move to `v0.2.39`.
+
+### Verified
+
+- `gofmt -l` clean; `go test ./...` all packages pass; `bun test` all pass; `tsc --noEmit` 0; `build:web` OK; `bash -n` clean; `check-docker-config.sh` fail=0; `check-smoke-defaults.sh` PASS; `check-version-pins.sh` PASS (0.2.39); five workflow YAML files valid.
+
 ## [0.2.38] - 2026-12-20
 
 Usability and structure batch: connectivity-test failures now explain what to fix, the assistant settings dialog sheds its duplicated channel/wake slot sections, and safe patch dependency upgrades land.
