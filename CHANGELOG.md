@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.46] - 2026-12-20
+
+Usability and structure batch: session archive and restore now have reachable host UI entry points with actionable error messages and sidebar restore, and the voice realtime upstream file is split into focused event/tool files.
+
+### Usability
+
+- 会话归档/恢复闭环：新增聊天 composer「归档」按钮（`HostSessionArchiveButton`）与左栏「已归档」恢复弹层（`HostArchivedSessionsButton`），真实调用 `sessionListApi.archiveSession/restoreSession`，失败经 `sessionArchiveError` 展示可操作中文；归档项持久化在本地归档列表，恢复成功后移出。新增 `sessionArchiveStore.ts`（122 行）、`hostSessionArchiveModel.ts`（68 行）、`HostSessionArchiveControls.tsx`（143 行）及 8 个单测/组件测试；修正 `sessionListApi.ts` 归档注释与真实入口一致。
+
+### Changed
+
+- Structure: `apps/server/internal/voice/upstream.go` 756 → 485 lines. 事件循环与上游事件处理拆到 `upstream_events.go`（250 行）；工具 schema 与 `realtimeToolsPayload()` 拆到 `upstream_tools.go`（39 行）；新增 `upstream_tools_test.go`（21 行）。5 个导出符号（`Upstream`、`UpstreamCallbacks`、`ImageSession`、`ErrDuplexBusy`、`OpenUpstream`）不变。
+
+### Docs
+
+- 版本钉与 self-hosting/quickstart/demo/roadmap 示例更新到 v0.2.46。
+
+### Verified
+
+- `gofmt -l` clean; `go vet` 0; `go test ./...` all pass; `bun test` all pass; `tsc --noEmit` 0; `build:web` OK; `bash -n` clean; `check-docker-config.sh` fail=0; `check-smoke-defaults.sh` PASS; `check-version-pins.sh` PASS (0.2.46); five workflow YAML files valid.
+
 ## [0.2.45] - 2026-12-20
 
 Usability and structure batch: session archive and restore failures now explain HTTP errors and raw server messages in actionable Chinese, and the compaction engine is split into focused budget/tool-result/restore files.

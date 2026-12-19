@@ -8,6 +8,7 @@ import { HostContextRingButton } from './widgets/HostContextUsage'
 import { HostWakePanel, HostWakeRingButton } from './widgets/HostWakeUsage'
 import { HostLongTasksButton } from './widgets/HostLongTasks'
 import { HostBotEventDetailButton } from './widgets/HostBotEventDetail'
+import { HostSessionArchiveButton } from './widgets/HostSessionArchiveControls'
 import { HostVoiceCallButton, voiceCallTypeId } from './widgets/HostVoiceCall'
 import { sessionDetailTypeId } from './widgets/HostSessionDetailTab'
 import { CONTEXT_USAGE_TAB_TYPE_ID, LONG_TASKS_TAB_TYPE_ID } from './widgets/HostMetaTabs'
@@ -44,6 +45,7 @@ export type HostComposerAreaProps = {
   onOpenVoiceCall: () => void
   onOpenLongTasks: (bot: BotListItem) => void
   onOpenSessionDetail: () => void
+  onSessionArchived?: (sessionId: string) => void
 }
 
 export function HostComposerArea({
@@ -72,6 +74,7 @@ export function HostComposerArea({
   onOpenVoiceCall,
   onOpenLongTasks,
   onOpenSessionDetail,
+  onSessionArchived,
 }: HostComposerAreaProps) {
   const { ownerBot, activeBot, ownerTasks, wakeParts, migratingLocked } = buildComposerMetaState(
     bots,
@@ -135,6 +138,7 @@ export function HostComposerArea({
               active={isBuiltinTabActive(sessionDetailTypeId(sid))}
               onClick={onOpenSessionDetail}
             />
+            <HostSessionArchiveButton sessionId={sid} onArchived={onSessionArchived} />
           </div>
         </div>
         <HostComposer

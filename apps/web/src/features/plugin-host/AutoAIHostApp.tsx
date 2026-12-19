@@ -1112,6 +1112,7 @@ export function AutoAIHostApp() {
         onBotsChange={onBotsChange}
         botEditRef={botEditRef}
         onSessionArchived={handleSessionArchived}
+        onSessionRestored={handleActivateBot}
         onOpenBotSettingsTab={openBotSettingsTab}
         onCloseBotSettingsTab={closeBotSettingsTab}
         onOpenModelSettings={openModelSettings}
@@ -1219,6 +1220,7 @@ export function AutoAIHostApp() {
                               setWakeOpen(false)
                               openSessionDetail(sid, '执行', { toggle: true })
                             }}
+                            onSessionArchived={handleSessionArchived}
                           />
                         ) : null}
                       </div>

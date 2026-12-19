@@ -6,6 +6,7 @@ import type { ContentContext } from '../contentFetch'
 import type { HostChatState } from './HostChat'
 import type { HostBotEditHandle, HostBotsChange, HostBotSettingsOpen } from './HostBotList'
 import { HostSidebarDrawers } from './HostSidebarDrawers'
+import { HostArchivedSessionsButton } from './HostSessionArchiveControls'
 
 export type HostSidebarRailProps = {
   nativeHost: boolean
@@ -16,6 +17,7 @@ export type HostSidebarRailProps = {
   onBotsChange?: (state: HostBotsChange) => void
   botEditRef?: MutableRefObject<HostBotEditHandle | null>
   onSessionArchived?: (sessionId: string) => void
+  onSessionRestored?: (sessionId: string) => void
   onOpenBotSettingsTab?: (info: HostBotSettingsOpen) => void
   onCloseBotSettingsTab?: () => void
   onOpenModelSettings: () => void
@@ -32,6 +34,7 @@ export function HostSidebarRail({
   onBotsChange,
   botEditRef,
   onSessionArchived,
+  onSessionRestored,
   onOpenBotSettingsTab,
   onCloseBotSettingsTab,
   onOpenModelSettings,
@@ -69,6 +72,7 @@ export function HostSidebarRail({
       </div>
       <div className="host-sidebar-foot">
         <div className="host-sidebar-foot-actions">
+          <HostArchivedSessionsButton onRestored={onSessionRestored} />
           <IconButton
             className="host-sidebar-foot-btn"
             label="模型设置"

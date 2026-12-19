@@ -159,7 +159,8 @@ export async function createSession(
 
 /**
  * 归档会话（按 sessionId）：后端只置 archived_at，事件/标题/覆盖全部保留，列表不再返回。
- * 左栏「归档」按钮走这里——不可见但可恢复，不是物理删除。
+ * 宿主聊天 composer 的「归档当前会话」按钮与左栏「已归档」恢复弹层走这里——
+ * 不可见但可恢复，不是物理删除；失败经 sessionArchiveError 转成可操作中文。
  */
 export async function archiveSession(sessionId: string): Promise<void> {
   const sid = String(sessionId || '').trim()
