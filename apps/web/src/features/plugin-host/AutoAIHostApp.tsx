@@ -15,7 +15,6 @@ import { useChatSession } from '@/features/chat/session/hooks'
 import { setCurrentSessionId } from '@/features/workbench/WorkbenchRuntime'
 import { applyHostEnvelope } from './hostEnvelope'
 import { ModelSettingsDialog } from '@/features/llm-config/ModelSettingsDialog'
-import { ModelStatusBanner } from '@/features/llm-config/ModelStatusBanner'
 import { LOCAL_LOGIN_NOTICE_DISMISS_KEY, LocalLoginNotice } from './LocalLoginNotice'
 import { isModelSettingsPath } from '@/features/llm-config/modelSettings'
 import { setOpenPluginViewHandler } from './openPluginView'
@@ -79,24 +78,15 @@ import { BOT_SETTINGS_TAB_TYPE_ID } from './widgets/HostBotSettingsModal'
 import {
   botIdForSession,
   botIdOf,
-  botSessionIdOf,
-  botTasksOf,
   fetchBot,
-  formatBotWakeParts,
   updateBot,
   type BotListItem,
 } from './botListApi'
-import { HostComposer, type HostChatState } from './widgets/HostChat'
-import { HostContextRingButton } from './widgets/HostContextUsage'
-import { HostWakePanel, HostWakeRingButton } from './widgets/HostWakeUsage'
-import { HostLongTasksButton } from './widgets/HostLongTasks'
-import { HostBotEventDetailButton } from './widgets/HostBotEventDetail'
 import {
   SESSION_DETAIL_TAB_TYPE,
   SESSION_DETAIL_TAB_TYPE_ID,
   isSessionDetailTabType,
   sessionDetailTabType,
-  sessionDetailTypeId,
 } from './widgets/HostSessionDetailTab'
 import {
   SESSION_CHANGES_TAB_TYPE,
@@ -108,19 +98,15 @@ import {
   startVoiceCallFor,
 } from './bot-timeline/voiceCallController'
 import {
-  HostVoiceCallButton,
   VOICE_CALL_TAB_TYPE,
   VOICE_CALL_TAB_TYPE_ID,
   isVoiceCallTabType,
   voiceCallTabType,
-  voiceCallTypeId,
 } from './widgets/HostVoiceCall'
 import {
   COMPOSER_META_TAB_TYPES,
   CONTEXT_USAGE_TAB_TYPE,
-  CONTEXT_USAGE_TAB_TYPE_ID,
   LONG_TASKS_TAB_TYPE,
-  LONG_TASKS_TAB_TYPE_ID,
   isComposerMetaTabType,
 } from './widgets/HostMetaTabs'
 import { useWorkspaceGate } from './useWorkspaceGate'
@@ -137,7 +123,6 @@ import {
   type HostPermissionRequest,
 } from './hostPermission'
 import { HostPermissionDialog } from './HostPermissionDialog'
-import { HostFormSlot } from './widgets/HostFormSlot'
 import { DesktopWindowControls } from '@/features/desktop-chrome/DesktopWindowControls'
 import {
   HELP_TAB_TYPE,
@@ -157,7 +142,8 @@ import { HostAuthGate } from './hostAuthGate'
 import { useDismissibleFlag } from './useDismissibleFlag'
 import { HostSidebarRail } from './widgets/HostSidebarRail'
 import { HostPluginPane } from './HostPluginPane'
-import { findSessionOwnerBot, isBotMigratingForSession } from './hostSessionOwner'
+import type { HostChatState } from './widgets/HostChat'
+import { HostComposerArea } from './HostComposerArea'
 
 const BUILTIN_PLUGIN_TAB_TYPES = [
   HELP_TAB_TYPE,
@@ -1393,146 +1379,52 @@ export function AutoAIHostApp() {
                           </div>
                         )}
                         {sid && workspaceReady ? (
-                            <div className="composer-wrap">
-                              <ModelStatusBanner onOpenModelSettings={openModelSettings} />
-                              {(() => {
-                                // P38-B：归属与迁移判定抽到 hostSessionOwner（有单测）。
-                                const ownerBot = findSessionOwnerBot(bots, sid)
-                                const activeBot = assistantSessionIds.includes(sid)
-                                  ? bots.find((row) => botSessionIdOf(row) === sid) || null
-                                  : null
-                                const ownerTasks = botTasksOf(ownerBot)
-                                const wakeParts = formatBotWakeParts(activeBot)
-                                const migratingLocked = isBotMigratingForSession(
-                                  bots,
-                                  migratingBotId,
-                                  sid,
-                                )
-                                return (
-                                  <>
-                                    <HostFormSlot
-                                      leading={
-                                        wakeOpen && activeBot && !migratingLocked ? (
-                                          <HostWakePanel
-                                            parts={
-                                              wakeParts || {
-                                                when: '',
-                                                text: '',
-                                                blocks: [],
-                                                cron: [],
-                                              }
-                                            }
-                                            cancelling={cancellingWake}
-                                            deletingCronId={deletingCronId}
-                                            onCancel={
-                                              wakeParts
-                                                ? () => onCancelWake(activeBot)
-                                                : undefined
-                                            }
-                                            onDeleteCron={
-                                              wakeParts?.cron?.length
-                                                ? (cronId) => onDeleteWakeCron(activeBot, cronId)
-                                                : undefined
-                                            }
-                                            onClose={() => setWakeOpen(false)}
-                                          />
-                                        ) : null
-                                      }
-                                    />
-                                    <div className="host-composer-card">
-                                      <div className="composer-meta">
-                                        <div className="composer-meta-left">
-                                            {assistantSessionIds.includes(sid) &&
-                                            !migratingLocked ? (
-                                              <HostWakeRingButton
-                                                bot={
-                                                  bots.find(
-                                                    (row) => botSessionIdOf(row) === sid,
-                                                  ) || null
-                                                }
-                                                active={wakeOpen}
-                                                onClick={() =>
-                                                  onToggleWake(
-                                                    bots.find(
-                                                      (row) => botSessionIdOf(row) === sid,
-                                                    ) || null,
-                                                  )
-                                                }
-                                              />
-                                            ) : null}
-                                            <HostContextRingButton
-                                              sessionId={sid}
-                                              usage={mainView.contextUsage}
-                                              active={isBuiltinTabActive(CONTEXT_USAGE_TAB_TYPE_ID)}
-                                              onClick={() => {
-                                                setWakeOpen(false)
-                                                openOrToggleBuiltinTab(
-                                                  CONTEXT_USAGE_TAB_TYPE,
-                                                  CONTEXT_USAGE_TAB_TYPE.title,
-                                                )
-                                              }}
-                                            />
-                                            {assistantSessionIds.includes(sid) &&
-                                            !migratingLocked ? (
-                                              <HostVoiceCallButton
-                                                sessionId={sid}
-                                                active={isBuiltinTabActive(voiceCallTypeId(sid))}
-                                                onClick={() => {
-                                                  setWakeOpen(false)
-                                                  openVoiceCall(sid, { toggle: true })
-                                                }}
-                                              />
-                                            ) : null}
-                                            {ownerBot ? (
-                                              <HostLongTasksButton
-                                                tasks={ownerTasks}
-                                                active={isBuiltinTabActive(LONG_TASKS_TAB_TYPE_ID)}
-                                                onClick={() => {
-                                                  setWakeOpen(false)
-                                                  const id = botIdOf(ownerBot)
-                                                  if (id) {
-                                                    void botEditRef.current?.refreshBot(id)
-                                                  }
-                                                  openOrToggleBuiltinTab(
-                                                    LONG_TASKS_TAB_TYPE,
-                                                    LONG_TASKS_TAB_TYPE.title,
-                                                  )
-                                                }}
-                                              />
-                                            ) : null}
-                                            <HostBotEventDetailButton
-                                              snapshot={{
-                                                turn: mainView.turn,
-                                                stage: mainView.stage,
-                                                notice: mainView.notice,
-                                              }}
-                                              active={isBuiltinTabActive(sessionDetailTypeId(sid))}
-                                              onClick={() => {
-                                                setWakeOpen(false)
-                                                openSessionDetail(sid, '执行', { toggle: true })
-                                              }}
-                                            />
-                                        </div>
-                                      </div>
-                                      <HostComposer
-                                        sessionId={sid}
-                                        draft={bucket.draft}
-                                        onDraftChange={(text) => {
-                                          patchBucket(sid, { draft: text })
-                                        }}
-                                        onSend={handleSend}
-                                        inputRef={inputRef}
-                                        lockedReason={
-                                          migratingLocked
-                                            ? '工作环境迁移中，完成后可继续对话'
-                                            : undefined
-                                        }
-                                      />
-                                    </div>
-                                  </>
-                                )
-                              })()}
-                            </div>
+                          <HostComposerArea
+                            sessionId={sid}
+                            bots={bots}
+                            assistantSessionIds={assistantSessionIds}
+                            migratingBotId={migratingBotId}
+                            draft={bucket.draft}
+                            inputRef={inputRef}
+                            contextUsage={mainView.contextUsage}
+                            turn={mainView.turn}
+                            stage={mainView.stage}
+                            notice={mainView.notice}
+                            wakeOpen={wakeOpen}
+                            cancellingWake={cancellingWake}
+                            deletingCronId={deletingCronId}
+                            isBuiltinTabActive={isBuiltinTabActive}
+                            onOpenModelSettings={openModelSettings}
+                            onDraftChange={(text) => patchBucket(sid, { draft: text })}
+                            onSend={handleSend}
+                            onCloseWake={() => setWakeOpen(false)}
+                            onToggleWake={(bot) => onToggleWake(bot)}
+                            onCancelWake={onCancelWake}
+                            onDeleteWakeCron={onDeleteWakeCron}
+                            onOpenContextUsage={() => {
+                              setWakeOpen(false)
+                              openOrToggleBuiltinTab(
+                                CONTEXT_USAGE_TAB_TYPE,
+                                CONTEXT_USAGE_TAB_TYPE.title,
+                              )
+                            }}
+                            onOpenVoiceCall={() => {
+                              setWakeOpen(false)
+                              openVoiceCall(sid, { toggle: true })
+                            }}
+                            onOpenLongTasks={(bot) => {
+                              setWakeOpen(false)
+                              const id = botIdOf(bot)
+                              if (id) {
+                                void botEditRef.current?.refreshBot(id)
+                              }
+                              openOrToggleBuiltinTab(LONG_TASKS_TAB_TYPE, LONG_TASKS_TAB_TYPE.title)
+                            }}
+                            onOpenSessionDetail={() => {
+                              setWakeOpen(false)
+                              openSessionDetail(sid, '执行', { toggle: true })
+                            }}
+                          />
                         ) : null}
                       </div>
                     )

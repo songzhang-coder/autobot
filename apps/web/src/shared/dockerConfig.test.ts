@@ -106,3 +106,13 @@ describe('shouldSkipInstall', () => {
     ).toBe(false)
   })
 })
+
+describe('FAQ Docker 内置 runtime 说明（P39-B）', () => {
+  test('中英文 FAQ 不再声称镜像不含 runtime', () => {
+    const faq = read('docs/faq.md')
+    expect(faq).toContain('镜像内置 runtime')
+    expect(faq).not.toContain('镜像内不内置 runtime 二进制')
+    expect(faq).toContain('bundles the runtime')
+    expect(faq).not.toContain('does not bundle the runtime binary')
+  })
+})

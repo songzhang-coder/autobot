@@ -66,7 +66,7 @@ A：`GET /api/runtime/version?os=linux&arch=x64` 会读取当前制品清单里�
 ### 4. Docker 与一键脚本
 
 **Q：Docker Compose 能直接体验吗？**
-A：可以，但定位是**本机体验**：`docker compose up --build` 会构建 web + 网关镜像并启动 PostgreSQL 17；`docker-compose.yml` 演示用 `WS_LOCAL_LOGIN=1`，**只适合本机体验，不要暴露公网**。镜像内不内置 runtime 二进制，需要按页面提示单独添加本机 runtime。CI 只做 `docker compose config` 静态校验，正式使用前请在自己环境跑一次构建。
+A：可以，但定位是**本机体验**：`docker compose up --build` 会构建 web + 网关镜像并启动 PostgreSQL 17；`docker-compose.yml` 演示用 `WS_LOCAL_LOGIN=1`，**只适合本机体验，不要暴露公网**。镜像内置 runtime（`linux/amd64` 与 `linux/arm64` 对应 `autoai-runtime-linux-x64` / `autoai-runtime-linux-arm64`），`docker run` 后 `/api/runtime/version` 直接返回版本，可在「本机环境」直接新建会话，无需再执行 `bun run build:runtime` 或手工放制品。CI 只做 `docker compose config` 静态校验，正式使用前请在自己环境跑一次构建。
 
 **Q：`scripts/quickstart.sh` 会不会影响机器上已有的服务？**
 A：不会全局 `pkill`/`systemctl stop`。它只管理自己在 `.autobot/` 下记录的进程（本地 PostgreSQL、网关），日志与 PID 都在该目录；已有 `.env` 不会被覆盖。可用 `--dry-run` 先看它会做什么。
@@ -152,7 +152,7 @@ A: `GET /api/runtime/version?os=linux&arch=x64` reads the version from the artif
 ### 4. Docker and quickstart
 
 **Q: Can I use Docker Compose directly?**
-A: Yes, for **local evaluation**: `docker compose up --build` builds web + gateway images and starts PostgreSQL 17. The bundled `docker-compose.yml` enables `WS_LOCAL_LOGIN=1` for demos — **do not expose it publicly**. The image does not bundle the runtime binary; add your local runtime via the onboarding flow. CI validates the file with `docker compose config` only, so do a real build in your own environment before relying on it.
+A: Yes, for **local evaluation**: `docker compose up --build` builds web + gateway images and starts PostgreSQL 17. The bundled `docker-compose.yml` enables `WS_LOCAL_LOGIN=1` for demos — **do not expose it publicly**. The image bundles the runtime for its architecture (`linux/amd64` → `autoai-runtime-linux-x64`, `linux/arm64` → `autoai-runtime-linux-arm64`), so `/api/runtime/version` reports a version right away and you can create sessions in the local environment without running `bun run build:runtime`. CI validates the file with `docker compose config` only, so do a real build in your own environment before relying on it.
 
 **Q: Does `scripts/quickstart.sh` touch my existing services?**
 A: No global `pkill` or `systemctl stop`. It only manages the processes it records under `.autobot/` (local PostgreSQL, gateway); PID files and logs stay there, and an existing `.env` is never overwritten. Use `--dry-run` to preview.

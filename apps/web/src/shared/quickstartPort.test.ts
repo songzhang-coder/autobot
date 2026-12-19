@@ -25,3 +25,11 @@ describe('quickstart 网关端口选择', () => {
     expect(quickstart).toContain('WS_PORT           网关端口（优先于 .env')
   })
 })
+
+describe('quickstart 首次上手提示（P39-B）', () => {
+  test('模型配置优先指向页面设置（热生效，无需重启）', () => {
+    expect(quickstart).toContain('/settings/models')
+    expect(quickstart).toContain('无需重启')
+    expect(quickstart).toContain('LLM_PROVIDER')
+  })
+})

@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.37] - 2026-12-20
+
+Version-pin hygiene and usability batch: a new gate stops release version pins from drifting (the P38 verification caught two stale pins), the first-run guide points at the model settings page, the FAQ now describes the bundled runtime correctly, and the largest web file gets smaller again.
+
+### Added
+
+- Gate: `scripts/check-version-pins.sh` (also wired into `.github/workflows/ci.yml` and `docs/release-checklist.md`). It asserts the `@auto-ai/agent-linux-x64` optional dependency equals `packages/agent-linux-x64/package.json`, all six `package.json` versions agree, `bun.lock` workspace/optional versions agree, Cargo.toml/Cargo.lock `autoai-runtime` agree, `pubspec.yaml` is `X.Y.Z+N`, desk-worker `workerVersion` agrees, `Dockerfile ARG RUNTIME_VERSION` and the compose default agree, and the previous release number only survives in test fixtures.
+- Fix: `packages/agent/package.json` optional dependency and `bun.lock` were left at `0.2.35` (P38 verification FAIL #7); they now track the release version. Stale `Dockerfile`/`docker-compose.yml` defaults (`0.2.26`) are fixed too and covered by the new gate.
+
+### Changed
+
+- Usability: `scripts/quickstart.sh` step 2 now opens `http://127.0.0.1:<port>/settings/models` and says model changes take effect immediately (no gateway restart); editing `.env` is presented as the alternative that does need a restart. Covered by a unit test.
+- Usability: `docs/faq.md` (zh/en) no longer claims the image lacks the runtime binary — it documents the bundled `linux/amd64` + `linux/arm64` runtime and that `/api/runtime/version` answers right after `docker run`. Covered by a unit test.
+- Structure: `apps/web/src/features/plugin-host/AutoAIHostApp.tsx` 1695 → 1587 lines. The chat-column composer (status banner, wake panel, meta ring buttons, input) moved to `HostComposerArea.tsx` (151 lines); the owner/task/wake/migration derivation moved to `hostComposerAreaModel.ts` (39 lines) with `hostComposerAreaModel.test.ts` (4 tests). Exported surface of `AutoAIHostApp.tsx` unchanged (only `AutoAIHostApp`).
+- Deps: `apps/server` `go mod tidy` dropped stale `go.sum` leftovers (`go.yaml.in/yaml/v3 v3.0.5`, `golang.org/x/text v0.43.0`); `go.mod` unchanged, `go build ./...` OK. `bun outdated` is empty.
+- Docs: version pins and self-hosting/quickstart/demo examples move to `v0.2.37`.
+
+### Verified
+
+- `gofmt -l` clean; `go test ./...` all packages pass; `bun test` all pass; `tsc --noEmit` 0; `build:web` OK; `bash -n` clean; `check-docker-config.sh` fail=0; `check-smoke-defaults.sh` PASS; `check-version-pins.sh` PASS; five workflow YAML files valid.
+
 ## [0.2.36] - 2026-12-19
 
 Usability and structure batch: the web client now turns execution-end, workspace and plugin runtime errors into next-step Chinese guidance, login pages explain which sign-in methods are configured, and the largest web file is split by responsibility.

@@ -86,8 +86,11 @@ jobs:
           bash -n scripts/upload-release-assets.sh
           bash -n scripts/verify-release-assets.sh
           bash -n scripts/check-docker-config.sh
+          bash -n scripts/check-version-pins.sh
       - name: Check smoke defaults
         run: bash scripts/check-smoke-defaults.sh
+      - name: Check version pins
+        run: bash scripts/check-version-pins.sh
       - name: Validate docker compose config
         run: docker compose -f docker-compose.yml config >/dev/null
       - name: Check Docker build config pins

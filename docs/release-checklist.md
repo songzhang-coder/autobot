@@ -14,6 +14,7 @@
   - [ ] `bun run build:web` 成功
   - [ ] `cd apps/server && TEST_DATABASE_URL=... go test ./... -count=1` 36 包全过；`go vet ./...`、`gofmt -l .` 干净
   - [ ] `bash -n scripts/smoke.sh`、`bash -n scripts/quickstart.sh`
+  - [ ] `bash scripts/check-version-pins.sh` 通过（package.json / optionalDependency / bun.lock / Cargo / pubspec / desk-worker / Dockerfile+compose 默认版本 / 旧版本号残留）
 - [ ] 提交说明清晰（结构重构 / 文档 / `chore(release): vX.Y.Z` 分开提交），工作树干净
 
 ## 2. 发布
