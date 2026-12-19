@@ -34,6 +34,9 @@ A：API 响应只返回 `hasApiKey` / `hasAuthToken` 布尔值，不回显明文
 **Q：模型连通性怎么测？**
 A：在「模型设置」里保存后可点击测试（`POST /api/llm/providers/{id}/test`，8 秒超时，返回脱敏后的结果）。也可以先用环境变量配置并重启网关验证。
 
+**Q：测试连通性失败了，先改哪里？**
+A：页面会在原始错误下方给出下一步提示：401/403 先核对 API Key 与模型权限；404 检查 Base URL 是否带 `/v1` 以及模型名；超时/域名解析失败检查网络与代理；TLS 证书错误需确认服务商证书或网关信任链。原始错误仍保留在同一行，便于对照服务商文档。
+
 ### 3. 添加本机与 runtime
 
 **Q：为什么新建助手必须选「工作环境」？**
@@ -119,6 +122,9 @@ A: Responses only expose `hasApiKey` / `hasAuthToken` booleans. Secrets are encr
 
 **Q: How do I test connectivity?**
 A: Use the test button in Model settings (`POST /api/llm/providers/{id}/test`, 8s timeout, redacted result), or configure `LLM_*` and restart the gateway.
+
+**Q: The connectivity test failed — what should I check first?**
+A: The page now shows a next-step hint under the raw error: for 401/403 check the API key and model permissions; for 404 check whether the Base URL includes `/v1` and whether the model name is valid; for timeouts/DNS failures check network and proxy; for TLS certificate errors verify the provider certificate or the gateway trust chain. The raw error stays on the same row for cross-checking provider docs.
 
 ### 3. Adding a machine and the runtime
 

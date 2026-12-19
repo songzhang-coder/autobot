@@ -17,6 +17,7 @@ import {
 import { setPluginRequestScope } from '@/features/plugins/contributionHost'
 import type { HostTabType } from '../hostContentTabs'
 import { modelOptionsEmptyText } from '../modelOptionsMessage'
+import { HostBotSlotSection } from './HostBotSlotSection'
 import {
   BotPluginSections,
   type BotPluginTocItem,
@@ -757,97 +758,33 @@ export function HostBotSettingsModal({
             </section>
           ) : null}
 
-          {sectionVisible('channel') ? (
-            <section className="host-bot-settings-section" ref={setAnchor('channel')}>
-              <h2 className="host-bot-settings-heading">channel</h2>
-              <p className="host-bot-settings-desc">
-                选择插件登记的 channel 插槽；入站消息会进本助手，Reply 从对应插槽回发
-              </p>
+          <HostBotSlotSection
+            kind="channel"
+            visible={sectionVisible('channel')}
+            settingVisible={settingVisible('channel')}
+            anchorRef={setAnchor('channel')}
+            category={category}
+            options={channelSlotOptions}
+            loading={channelSlotOptionsLoading}
+            error={channelSlotOptionsError}
+            selected={channelSelected}
+            disabled={saving}
+            onToggle={toggleChannelSlot}
+          />
 
-              {settingVisible('channel') ? (
-                <div className="host-bot-setting">
-                  <div className="host-bot-setting-title">
-                    <span className="host-bot-setting-category">{category}: </span>
-                    channel
-                  </div>
-                  <div className="host-bot-setting-desc">
-                    可多选。同一插槽可被多个助手同时绑定；入站会复制到每一份。
-                  </div>
-                  <div className="host-bot-setting-control host-bot-setting-checks">
-                    {channelSlotOptionsLoading ? (
-                      <div className="host-bot-setting-desc">加载 channel…</div>
-                    ) : channelSlotOptions.length === 0 ? (
-                      <div className="host-bot-setting-desc">
-                        {channelSlotOptionsError ||
-                          '暂无 channel 插槽。插槽由 IM 插件登记；在该助手设置的「商店」页签安装 IM 插件。没有配置插件商店时无法安装 IM 插件'}
-                      </div>
-                    ) : (
-                      channelSlotOptions.map((opt) => (
-                        <Checkbox
-                          key={opt.value}
-                          id={'hostBotEditChannel-' + opt.value}
-                          label={
-                            opt.occupiedBy
-                              ? `${opt.label}（另有：${opt.occupiedBy}）`
-                              : opt.label
-                          }
-                          checked={channelSelected.has(opt.value)}
-                          disabled={saving}
-                          onChange={() => toggleChannelSlot(opt.value)}
-                        />
-                      ))
-                    )}
-                  </div>
-                </div>
-              ) : null}
-            </section>
-          ) : null}
-
-          {sectionVisible('wake') ? (
-            <section className="host-bot-settings-section" ref={setAnchor('wake')}>
-              <h2 className="host-bot-settings-heading">wake</h2>
-              <p className="host-bot-settings-desc">
-                选择插件登记的 wake 插槽；入站只进下次醒来词，不走 channel steer
-              </p>
-
-              {settingVisible('wake') ? (
-                <div className="host-bot-setting">
-                  <div className="host-bot-setting-title">
-                    <span className="host-bot-setting-category">{category}: </span>
-                    wake
-                  </div>
-                  <div className="host-bot-setting-desc">
-                    可多选。同一插槽可被多个助手同时绑定；入站各自追加到醒来词。
-                  </div>
-                  <div className="host-bot-setting-control host-bot-setting-checks">
-                    {wakeSlotOptionsLoading ? (
-                      <div className="host-bot-setting-desc">加载 wake…</div>
-                    ) : wakeSlotOptions.length === 0 ? (
-                      <div className="host-bot-setting-desc">
-                        {wakeSlotOptionsError ||
-                          '暂无 wake 插槽。插槽由 IM 插件登记；在该助手设置的「商店」页签安装 IM 插件。没有配置插件商店时无法安装 IM 插件'}
-                      </div>
-                    ) : (
-                      wakeSlotOptions.map((opt) => (
-                        <Checkbox
-                          key={opt.value}
-                          id={'hostBotEditWake-' + opt.value}
-                          label={
-                            opt.occupiedBy
-                              ? `${opt.label}（另有：${opt.occupiedBy}）`
-                              : opt.label
-                          }
-                          checked={wakeSelected.has(opt.value)}
-                          disabled={saving}
-                          onChange={() => toggleWakeSlot(opt.value)}
-                        />
-                      ))
-                    )}
-                  </div>
-                </div>
-              ) : null}
-            </section>
-          ) : null}
+          <HostBotSlotSection
+            kind="wake"
+            visible={sectionVisible('wake')}
+            settingVisible={settingVisible('wake')}
+            anchorRef={setAnchor('wake')}
+            category={category}
+            options={wakeSlotOptions}
+            loading={wakeSlotOptionsLoading}
+            error={wakeSlotOptionsError}
+            selected={wakeSelected}
+            disabled={saving}
+            onToggle={toggleWakeSlot}
+          />
 
           {sectionVisible('model') ? (
             <section className="host-bot-settings-section" ref={setAnchor('model')}>

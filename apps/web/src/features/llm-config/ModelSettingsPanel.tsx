@@ -26,6 +26,7 @@ import {
   type ProviderForm,
 } from './modelSettings'
 import { EncryptionStatusNote } from './EncryptionStatusNote'
+import { probeResultHint } from './probeResultHint'
 import { ProviderPresets } from './ProviderPresets'
 import './model-settings.css'
 
@@ -375,11 +376,16 @@ function ModelSettingsBody() {
                     <p className="llm-provider-hint">{defaultProviderHint(p, providers.length)}</p>
                   ) : null}
                   {result ? (
-                    <p className={`llm-test-result ${result.ok ? 'is-ok' : 'is-fail'}`}>
-                      测试：{result.ok ? '成功' : '失败'}
-                      {result.status ? ` · HTTP ${result.status}` : ''} · {result.latencyMs}ms
-                      {result.message ? ` · ${result.message}` : ''}
-                    </p>
+                    <>
+                      <p className={`llm-test-result ${result.ok ? 'is-ok' : 'is-fail'}`}>
+                        测试：{result.ok ? '成功' : '失败'}
+                        {result.status ? ` · HTTP ${result.status}` : ''} · {result.latencyMs}ms
+                        {result.message ? ` · ${result.message}` : ''}
+                      </p>
+                      {!result.ok && probeResultHint(result) ? (
+                        <p className="llm-provider-hint">{probeResultHint(result)}</p>
+                      ) : null}
+                    </>
                   ) : null}
                 </div>
                 <div className="llm-provider-actions">

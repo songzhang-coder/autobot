@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.38] - 2026-12-20
+
+Usability and structure batch: connectivity-test failures now explain what to fix, the assistant settings dialog sheds its duplicated channel/wake slot sections, and safe patch dependency upgrades land.
+
+### Added
+
+- Usability: model provider connectivity-test failures now show an actionable next-step hint under the raw provider error — 401/403 → API key and model permissions; 404 → Base URL `/v1` path and model name; 429 → retry/quota; DNS / connection refused / timeout / TLS / model-not-found each get targeted guidance, with a generic Base URL + API key + model checklist fallback (`apps/web/src/features/llm-config/probeResultHint.ts`, 7 unit tests, wired into `ModelSettingsPanel`).
+- Docs: `docs/faq.md` (zh/en) adds “测试连通性失败了，先改哪里” / “The connectivity test failed — what should I check first?”.
+
+### Changed
+
+- Structure: `apps/web/src/features/plugin-host/widgets/HostBotSettingsModal.tsx` 984 → 921 lines. The duplicated channel/wake slot multi-select sections moved to `HostBotSlotSection.tsx` (98 lines, `kind`-driven copy); the modal now keeps two calls, exported surface unchanged. Guarded by `hostBotSlotSection.test.ts` (2 tests).
+- Deps: `apps/web` `marked` `^18.4.1` → `^18.4.2`, `react-router-dom` `7.18.7` → `7.18.8` (patch upgrades, `bun test` + `tsc` green). Vite 8 / `@vitejs/plugin-react` 6 majors and the `@vscode/codicons` prerelease are intentionally not taken in this batch.
+- Docs: version pins and self-hosting/quickstart/demo examples move to `v0.2.38`.
+
+### Verified
+
+- `gofmt -l` clean; `go test ./...` all packages pass; `bun test` all pass; `tsc --noEmit` 0; `build:web` OK; `bash -n` clean; `check-docker-config.sh` fail=0; `check-smoke-defaults.sh` PASS; `check-version-pins.sh` PASS (0.2.38); five workflow YAML files valid.
+
+
 ## [0.2.37] - 2026-12-20
 
 Version-pin hygiene and usability batch: a new gate stops release version pins from drifting (the P38 verification caught two stale pins), the first-run guide points at the model settings page, the FAQ now describes the bundled runtime correctly, and the largest web file gets smaller again.
