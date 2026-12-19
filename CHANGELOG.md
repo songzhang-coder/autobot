@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.35] - 2026-12-19
+
+Usability and structure batch: runtime artifact checks now explain auth failures and old gateways instead of a generic "cannot confirm" message; the terminal view/label helpers are split out with unit tests.
+
+### Added
+
+- Web: `runtimeArtifactReadinessText()` now turns `HTTP 401`/`HTTP 403` into a re-login/permission hint and `HTTP 404` into "gateway is too old for artifact status" guidance that still includes `bun run build:runtime` and the Release fallback. Tests cover both branches.
+
+### Changed
+
+- Structure: `apps/server/internal/desktop/terminals.go` 818 → 732 lines; terminal view/label helpers (`TerminalLabel`, `viewOf`, `clientDisplayLabel`, `isAutoTerminalName`) moved to `terminal_view.go` (92 lines) with `terminal_view_test.go` (88 lines). Behavior unchanged.
+- Docs: version pins and self-hosting/quickstart/demo examples move to `v0.2.35`.
+
+### Verified
+
+- `gofmt -l` clean; `go test ./...` 46 packages (36 ok + 10 no-test, 0 FAIL); `bun test` all pass; `tsc --noEmit` 0; `build:web` OK; `bash -n` clean; `check-docker-config.sh` fail=0; `check-smoke-defaults.sh` PASS; five workflow YAML files valid.
 ## [0.2.34] - 2026-12-19
 
 Hotfix release: the gateway no longer exposes the build-time placeholder `dev` as `gatewayVersion`, so a normal Release deployment stops telling users that the runtime artifact version mismatches the gateway.

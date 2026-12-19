@@ -139,7 +139,20 @@ export function runtimeArtifactReadinessText(
     const text = `runtime 制品已就绪（${name}，${version}），复制命令后可在目标机安装。`
     return { state: 'ready', text: note ? `${text}${note}` : text }
   }
-  if (status.error) {
+    if (status.error) {
+    const code = status.error.trim()
+    if (code === 'HTTP 401' || code === 'HTTP 403') {
+      return {
+        state: 'error',
+        text: `登录状态已失效或无权限（${status.error}）：请重新登录后再添加工作环境；若仍是 403，请让管理员确认当前账号的工作环境权限。`,
+      }
+    }
+    if (code === 'HTTP 404') {
+      return {
+        state: 'error',
+        text: `当前网关不支持 runtime 制品状态查询（${status.error}，可能版本过旧）：请升级网关后重试；临时也可先在网关主机运行 bun run build:runtime（或从 GitHub Release 放置 autoai-runtime-${target.os}-${target.arch} 与同名 .json），再复制安装命令。`,
+      }
+    }
     const offline = /failed to fetch|load failed|networkerror|fetch failed|network request failed|network down/i.test(status.error)
     const text = offline
       ? `无法连接网关：请确认网关进程在运行、网络可达，然后重试查询 ${target.os}/${target.arch} 的 runtime 制品状态（${status.error}）。`

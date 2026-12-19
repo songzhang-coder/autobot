@@ -161,6 +161,29 @@ describe('runtimeArtifactStatus', () => {
     expect(missing.text).not.toContain('token=')
   })
 
+    it('turns runtime check auth failures into a re-login hint', () => {
+    const target = { os: 'linux' as const, arch: 'x64' as const }
+    const out = runtimeArtifactReadinessText(
+      { available: false, version: '', detail: 'HTTP 401', error: 'HTTP 401' },
+      target,
+    )
+    expect(out.state).toBe('error')
+    expect(out.text).toContain('登录状态已失效')
+    expect(out.text).toContain('重新登录')
+  })
+
+  it('explains that HTTP 404 means the gateway is too old for artifact status', () => {
+    const target = { os: 'linux' as const, arch: 'x64' as const }
+    const out = runtimeArtifactReadinessText(
+      { available: false, version: '', detail: 'HTTP 404', error: 'HTTP 404' },
+      target,
+    )
+    expect(out.state).toBe('error')
+    expect(out.text).toContain('当前网关不支持')
+    expect(out.text).toContain('升级')
+    expect(out.text).toContain('build:runtime')
+  })
+
   it('warns when the runtime artifact version differs from the gateway version', () => {
     const stale = runtimeArtifactVersionNotice({
       available: true,
