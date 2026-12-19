@@ -17,6 +17,7 @@ import { LOCAL_LOGIN_NOTICE_DISMISS_KEY, LocalLoginNotice } from './LocalLoginNo
 import { isModelSettingsPath } from '@/features/llm-config/modelSettings'
 import { setOpenPluginViewHandler } from './openPluginView'
 import { redirectToLogin } from '@/shared/loginRedirect'
+import { hostActionError } from './hostActionError'
 import {
   getCurrentAuthUserOrNull,
   getLocalLoginEnabled,
@@ -973,7 +974,7 @@ export function AutoAIHostApp() {
           setWakeOpen(false)
         })
         .catch((error) => {
-          toast.error('删除唤醒失败：' + (error instanceof Error ? error.message : String(error)))
+          toast.error(hostActionError('删除唤醒失败', error))
         })
         .finally(() => setCancellingWake(false))
     },
@@ -993,7 +994,7 @@ export function AutoAIHostApp() {
           onBotUpdated(fresh)
         })
         .catch((error) => {
-          toast.error('删除周期失败：' + (error instanceof Error ? error.message : String(error)))
+          toast.error(hostActionError('删除周期失败', error))
         })
         .finally(() => setDeletingCronId(null))
     },
