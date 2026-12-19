@@ -17,7 +17,7 @@ import (
 	"autoai/agent/internal/linuxhost"
 )
 
-const workerVersion = "0.2.39"
+const workerVersion = "0.2.40"
 
 func main() {
 	gateway := strings.TrimRight(strings.TrimSpace(os.Getenv("AUTOAI_GATEWAY_URL")), "/")

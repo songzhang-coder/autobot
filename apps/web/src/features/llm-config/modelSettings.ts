@@ -65,6 +65,21 @@ function isURL(value: string): boolean {
 }
 
 /** 表单本地校验；服务端仍会返回最终错误。 */
+/**
+ * 模型设置页（加载 / 保存 / 设为默认 / 删除 / 连通性测试）的失败文案：
+ * - 网络不可达：给排查方向，不把英文 Failed to fetch 直接甩给用户；
+ * - 登录过期：提示刷新重新登录；
+ * - 服务端已给出可读 message（含表单校验）：原样保留。
+ */
+export function modelSettingsErrorMessage(err: unknown): string {
+  const message = err instanceof Error ? err.message.trim() : String(err ?? '').trim()
+  if (/未登录|401|unauthorized/i.test(message)) return '登录状态已失效，请刷新页面重新登录'
+  if (/failed to fetch|load failed|networkerror|fetch failed|network request failed/i.test(message)) {
+    return '无法连接网关：请确认网关进程在运行、网络可达，然后重试。'
+  }
+  return message || '请求失败，请稍后重试'
+}
+
 export function validateProviderForm(form: ProviderForm): string {
   if (!form.name.trim()) return '请填写名称'
   if (!LLM_PROTOCOLS.includes(form.protocol as (typeof LLM_PROTOCOLS)[number])) return '请选择有效的协议'

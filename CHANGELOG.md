@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.40] - 2026-12-20
+
+Usability and structure batch: model settings failures now explain network/login problems instead of showing raw fetch errors, and the host window-global bridge moves out of the oversized host app.
+
+### Added
+
+- Usability: Model settings (load / save / set-default / delete / connectivity test) now maps network failures to “无法连接网关：请确认网关进程在运行、网络可达，然后重试。” and expired sessions to “登录状态已失效，请刷新页面重新登录” instead of showing raw `Failed to fetch`; readable server validation messages stay untouched (`modelSettingsErrorMessage`, 4 new unit tests, wired into `ModelSettingsPanel`).
+
+### Changed
+
+- Structure: `apps/web/src/features/plugin-host/AutoAIHostApp.tsx` 1587 → 1386 lines. The `window.autoai*` login/chat/permission/session-env bridges moved to `hostWindowBindings.ts` (309 lines: `installHostWindowBridge`, `installHostPermissionBridge`, `installHostSessionMetaBridge`) with cleanup on unmount; exported component and wire behavior unchanged, guarded by `hostWindowBindings.test.ts` (6 tests).
+- Docs: version pins and self-hosting/quickstart/demo examples move to `v0.2.40`.
+
+### Verified
+
+- `gofmt -l` clean; `go test ./...` all packages pass; `bun test` all pass; `tsc --noEmit` 0; `build:web` OK; `bash -n` clean; `check-docker-config.sh` fail=0; `check-smoke-defaults.sh` PASS; `check-version-pins.sh` PASS (0.2.40); five workflow YAML files valid.
+
 ## [0.2.39] - 2026-12-20
 
 Onboarding and structure batch: the add-local-machine guide now explains failed online probes and clipboard failures instead of going quiet, and the ACP timeline helpers leave the oversized stdout dispatcher.

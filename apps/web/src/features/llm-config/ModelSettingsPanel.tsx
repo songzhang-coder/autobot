@@ -19,6 +19,7 @@ import {
   emptyProviderForm,
   encryptionStatusView,
   providerDeleteView,
+  modelSettingsErrorMessage,
   providerKeyLabel,
   providerMeta,
   statusView,
@@ -29,12 +30,6 @@ import { EncryptionStatusNote } from './EncryptionStatusNote'
 import { probeResultHint } from './probeResultHint'
 import { ProviderPresets } from './ProviderPresets'
 import './model-settings.css'
-
-function humanError(err: unknown): string {
-  const message = err instanceof Error ? err.message : String(err)
-  if (/未登录|401|unauthorized/i.test(message)) return '登录状态已失效，请刷新页面重新登录'
-  return message || '请求失败，请稍后重试'
-}
 
 /** 平台默认模型设置：状态卡 + 服务商 CRUD/默认/连通性测试。 */
 export function ModelSettingsPanel() {
@@ -66,7 +61,7 @@ function ModelSettingsBody() {
       setProviders(list)
       setStatus(nextStatus)
     } catch (err) {
-      setError(humanError(err))
+      setError(modelSettingsErrorMessage(err))
     } finally {
       setLoading(false)
     }
@@ -141,7 +136,7 @@ function ModelSettingsBody() {
       setEditingId('')
       await reload()
     } catch (err) {
-      setError(humanError(err))
+      setError(modelSettingsErrorMessage(err))
     } finally {
       setSaving(false)
     }
@@ -161,7 +156,7 @@ function ModelSettingsBody() {
       setNotice('已切换默认模型，立即生效')
       await reload()
     } catch (err) {
-      setError(humanError(err))
+      setError(modelSettingsErrorMessage(err))
     } finally {
       setBusy('')
     }
@@ -189,7 +184,7 @@ function ModelSettingsBody() {
       setNotice(p.isDefault ? `已删除「${p.name}」，当前没有默认模型` : `已删除「${p.name}」`)
       await reload()
     } catch (err) {
-      setError(humanError(err))
+      setError(modelSettingsErrorMessage(err))
     } finally {
       setBusy('')
     }
@@ -202,7 +197,7 @@ function ModelSettingsBody() {
       const result = await testLLMProvider(p.id)
       setTestResults((prev) => ({ ...prev, [p.id]: result }))
     } catch (err) {
-      setError(humanError(err))
+      setError(modelSettingsErrorMessage(err))
     } finally {
       setBusy('')
     }

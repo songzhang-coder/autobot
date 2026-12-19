@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Codicon, DS_ICON_MD, DS_ICON_SM, EmptyState, IconButton, useToast } from '@/shared/ui'
 import {
-  applyPluginContributionsBody,
   getPluginContributionsSnapshot,
   pluginContributionsHydrated,
   refreshPluginContributions,
@@ -13,18 +12,14 @@ import {
 import { chatSessions } from '@/features/chat/session/chatSessions'
 import { useChatSession } from '@/features/chat/session/hooks'
 import { setCurrentSessionId } from '@/features/workbench/WorkbenchRuntime'
-import { applyHostEnvelope } from './hostEnvelope'
 import { ModelSettingsDialog } from '@/features/llm-config/ModelSettingsDialog'
 import { LOCAL_LOGIN_NOTICE_DISMISS_KEY, LocalLoginNotice } from './LocalLoginNotice'
 import { isModelSettingsPath } from '@/features/llm-config/modelSettings'
 import { setOpenPluginViewHandler } from './openPluginView'
-import { hydrateAuthUser } from '@/shared/auth'
 import { redirectToLogin } from '@/shared/loginRedirect'
 import {
-  clearCurrentAuthUser,
   getCurrentAuthUserOrNull,
   getLocalLoginEnabled,
-  setCurrentAuthUser,
   subscribeCurrentAuthUser,
 } from '@/shared/authRuntime'
 import type { ContentContext } from './contentFetch'
@@ -142,6 +137,11 @@ import { HostAuthGate } from './hostAuthGate'
 import { useDismissibleFlag } from './useDismissibleFlag'
 import { HostSidebarRail } from './widgets/HostSidebarRail'
 import { HostPluginPane } from './HostPluginPane'
+import {
+  installHostPermissionBridge,
+  installHostSessionMetaBridge,
+  installHostWindowBridge,
+} from './hostWindowBindings'
 import type { HostChatState } from './widgets/HostChat'
 import { HostComposerArea } from './HostComposerArea'
 
@@ -152,36 +152,6 @@ const BUILTIN_PLUGIN_TAB_TYPES = [
   VOICE_CALL_TAB_TYPE,
   ...COMPOSER_META_TAB_TYPES,
 ]
-
-/** 助手设置从该助手的头像进入。托盘「设置」打开当前会话所属的那一个。 */
-
-declare global {
-  interface Window {
-    autoaiNeedLogin?: (opened: boolean) => void
-    autoaiReady?: (user: string) => void
-    autoaiLoggedOut?: () => void
-    autoaiOffline?: (message: string) => void
-    autoaiChatState?: (next: HostChatState) => void
-    /** 带 sessionId：该会话回合失败收口；不带：登录 / 连线提示。 */
-    autoaiChatError?: (msg: string, sessionId?: string) => void
-    autoaiChatEnvelope?: (data: unknown) => void
-    /** 会话连接断开：各会话等下一次附着快照。 */
-    autoaiChatDetached?: () => void
-    autoaiRefreshHost?: () => void
-    /** 原生托盘「设置」：打开当前会话所属助手的设置。 */
-    autoaiOpenPluginManager?: () => void
-    autoaiOpenCreateBot?: () => void
-    autoaiPermissionRequest?: (req: HostPermissionRequest) => void
-    autoaiAuthSettled?: () => void
-    /** 桌面 channel.ready / HTTP 刷新：写入 views 等贡献。 */
-    autoaiApplyContributions?: (body: Record<string, unknown>) => void
-    autoaiSessionMetaAttach?: (payload: {
-      sessionId: string
-      env: Record<string, string>
-    }) => void
-    autoaiSessionTitle?: (sessionId: string, title: string) => void
-  }
-}
 
 /** autoai 固定三区宿主：左栏抽屉、中间聊天列（绑 mainSessionId）、右侧插件页签。 */
 export function AutoAIHostApp() {
@@ -249,17 +219,6 @@ export function AutoAIHostApp() {
     getLocalLoginEnabled,
   )
   const loggedIn = !!authUser
-
-  useEffect(() => {
-    window.autoaiAuthSettled = () => setAuthChecked(true)
-    window.autoaiApplyContributions = (body) => {
-      applyPluginContributionsBody(body)
-    }
-    return () => {
-      window.autoaiAuthSettled = undefined
-      window.autoaiApplyContributions = undefined
-    }
-  }, [])
 
   useEffect(() => {
     if (!loggedIn) return
@@ -403,34 +362,15 @@ export function AutoAIHostApp() {
     return bindMainChatSession(layoutIn, sid, botId || undefined)
   }, [])
 
-  useEffect(() => {
-    window.autoaiPermissionRequest = (req) => {
-      const next: HostPermissionRequest = {
-        requestId: String(req.requestId || '').trim(),
-        sessionId: String(req.sessionId || '').trim(),
-        toolName: String(req.toolName || req.title || '').trim(),
-        title: String(req.title || '').trim() || undefined,
-        description: String(req.description || ''),
-        input: req.input,
-        acpRequestId: req.acpRequestId,
-      }
-      if (!next.requestId) return
-      const sid = next.sessionId
-      if (sid) {
-        pendingPermBySessionRef.current[sid] = next
-      }
-      // 仅当前主会话弹窗；后台会话先入队，切回时由 mainSid effect 呈现。
-      const focused = mainSidRef.current.trim()
-      if (sid && focused && sid !== focused) {
-        return
-      }
-      postNative({ type: 'permissionBlocking', blocking: true })
-      setPerm(next)
-    }
-    return () => {
-      window.autoaiPermissionRequest = undefined
-    }
-  }, [toast])
+  useEffect(
+    () =>
+      installHostPermissionBridge({
+        pending: pendingPermBySessionRef,
+        mainSidRef,
+        setPerm,
+      }),
+    [],
+  )
 
   const patchBucket = useCallback((sid: string, patch: Partial<SessionBucket>) => {
     const id = String(sid || '').trim()
@@ -443,150 +383,13 @@ export function AutoAIHostApp() {
 
   useEffect(() => {
     document.getElementById('host-boot-login')?.remove()
-    window.autoaiNeedLogin = (opened) => {
-      clearCurrentAuthUser()
-      window.autoaiAuthSettled?.()
-      if (!isNativeHost()) {
-        redirectToLogin()
-        return
-      }
-      setChat((prev) => ({
-        ...prev,
-        browserLogin: !!opened,
-        loggedIn: false,
-        restoring: false,
-        hasToken: false,
-      }))
-    }
-    window.autoaiOffline = (message) => {
-      window.autoaiAuthSettled?.()
-      setChat((prev) => ({
-        ...prev,
-        loggedIn: false,
-        restoring: false,
-        authMessage: String(message || '').trim(),
-      }))
-    }
-    window.autoaiLoggedOut = () => {
-      clearCurrentAuthUser()
-      window.autoaiAuthSettled?.()
-      setChat((prev) => ({
-        ...prev,
-        loggedIn: false,
-        restoring: false,
-        hasToken: false,
-        user: '',
-        userName: '',
-      }))
-    }
-    // 桌面：Rust on_ready 已确认身份，立刻写入并结束「进入工作台」；再异步拉 /api/auth/me 补全显示名。
-    window.autoaiReady = (user) => {
-      const uid = String(user || '').trim()
-      if (isNativeHost() && uid) {
-        setCurrentAuthUser({ id: uid, user: uid, name: uid })
-        window.autoaiAuthSettled?.()
-        setChat((prev) => ({
-          ...prev,
-          loggedIn: true,
-          restoring: false,
-          browserLogin: false,
-          hasToken: true,
-          authMessage: '',
-          user: uid,
-          userName: uid,
-        }))
-        void hydrateAuthUser().then((me) => {
-          if (!me) return
-          const ident = authIdentity(me)
-          setChat((prev) => ({
-            ...prev,
-            user: ident.id,
-            userName: ident.name || prev.userName,
-          }))
-        })
-        return
-      }
-      void hydrateAuthUser()
-        .then((me) => {
-          window.autoaiAuthSettled?.()
-          if (!me) {
-            redirectToLogin()
-            return
-          }
-          const ident = authIdentity(me)
-          setChat((prev) => ({
-            ...prev,
-            loggedIn: true,
-            restoring: false,
-            browserLogin: false,
-            hasToken: true,
-            authMessage: '',
-            user: ident.id,
-            userName: ident.name || prev.userName,
-          }))
-        })
-        .catch(() => {
-          window.autoaiAuthSettled?.()
-          redirectToLogin()
-        })
-    }
-    window.autoaiChatState = (incoming) => {
-      const incomingSid = String(incoming?.sessionId || '').trim()
-      setChat((prev) => {
-        const next = { ...prev, ...(incoming || {}) }
-        if (incoming && Object.prototype.hasOwnProperty.call(incoming, 'loggedIn') && !incoming.loggedIn) {
-          clearCurrentAuthUser()
-        }
-        next.loggedIn = !!getCurrentAuthUserOrNull()
-        const incomingAuth = String(incoming?.authMessage || '').trim()
-        if (!incomingAuth && !next.loggedIn && prev.authMessage) {
-          next.authMessage = prev.authMessage
-        }
-        next.bindTabKey = undefined
-        return next
-      })
-      if (incomingSid) {
-        // 主会话 sid：落到 mainSessionId，并按所属助手换架。
-        setLayout((prev) => {
-          const next = syncActiveShelf(bindMainWithBot(prev, incomingSid))
-          if (next === prev) return prev
-          persistLayout(next)
-          return next
-        })
-      }
-    }
-    window.autoaiChatError = (msg, sessionId) => {
-      const text = String(msg || '出错了')
-      const sid = String(sessionId || '').trim()
-      if (sid) {
-        chatSessions.get(sid)?.fail(text)
-        return
-      }
-      setChat((prev) =>
-        getCurrentAuthUserOrNull() ? prev : { ...prev, authMessage: text },
-      )
-    }
-    window.autoaiChatEnvelope = (data) => {
-      applyHostEnvelope(data)
-    }
-    window.autoaiChatDetached = () => {
-      chatSessions.detachAll()
-    }
-    window.autoaiRefreshHost = () => {
-      void refreshPluginContributions(true)
-    }
-    postNative({ type: 'chatReady' })
-    return () => {
-      window.autoaiNeedLogin = undefined
-      window.autoaiReady = undefined
-      window.autoaiLoggedOut = undefined
-      window.autoaiOffline = undefined
-      window.autoaiChatState = undefined
-      window.autoaiChatError = undefined
-      window.autoaiChatEnvelope = undefined
-      window.autoaiChatDetached = undefined
-      window.autoaiRefreshHost = undefined
-    }
+    return installHostWindowBridge({
+      setChat,
+      setLayout,
+      setAuthChecked,
+      bindMainWithBot,
+      persistLayout,
+    })
   }, [bindMainWithBot, persistLayout])
 
   // layout 按 user 恢复，只在 user 变化时首次恢复。
@@ -708,23 +511,14 @@ export function AutoAIHostApp() {
     [],
   )
 
-  useEffect(() => {
-    window.autoaiSessionMetaAttach = ({ sessionId, env }) => {
-      const sid = String(sessionId || '').trim()
-      if (!sid) return
-      setBuckets((prevBuckets) => {
-        const cur = prevBuckets[sid] || emptyBucket()
-        return {
-          ...prevBuckets,
-          [sid]: { ...cur, env: mergeFetchedSessionEnv(cur.env, env) },
-        }
-      })
-      setEnvReadyBySession((prev) => (prev[sid] ? prev : { ...prev, [sid]: true }))
-    }
-    return () => {
-      window.autoaiSessionMetaAttach = undefined
-    }
-  }, [])
+  useEffect(
+    () =>
+      installHostSessionMetaBridge({
+        setBuckets,
+        setEnvReadyBySession,
+      }),
+    [],
+  )
 
   // 服务端写会话环境（插件动作、turn.started、其它窗口）后广播变更，bucket 跟随。
   useEffect(
