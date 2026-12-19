@@ -47,12 +47,25 @@ type Module struct {
 	buildVersion string
 }
 
-// SetBuildVersion 注入网关构建版本（空值忽略）；`/api/runtime/version` 会带回 gatewayVersion。
+// SetBuildVersion 注入网关构建版本（空值/占位值忽略）；`/api/runtime/version` 会带回 gatewayVersion。
+// CI 发布的 server 资产未注入 -X main.version，读到的会是 "dev" 一类占位值，不能当作网关版本，
+// 否则前端会对所有正式部署误报「runtime 制品与网关版本不一致」。
 func (m *Module) SetBuildVersion(v string) {
 	if m == nil {
 		return
 	}
-	m.buildVersion = strings.TrimSpace(v)
+	m.buildVersion = normalizeBuildVersion(v)
+}
+
+// normalizeBuildVersion 去空白、去 v/V 前缀；占位值（dev/unknown/0.0.0-dev 等）返回空串。
+func normalizeBuildVersion(v string) string {
+	v = strings.TrimSpace(v)
+	v = strings.TrimPrefix(strings.TrimPrefix(v, "v"), "V")
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "", "dev", "unknown", "0.0.0-dev", "0.0.0":
+		return ""
+	}
+	return v
 }
 
 // NewModule 构造 runtime HTTP 模块；ensurer 为 nil 时直接用 mgr.Ensure（单测）。
