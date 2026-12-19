@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.34] - 2026-12-19
+
+Hotfix release: the gateway no longer exposes the build-time placeholder `dev` as `gatewayVersion`, so a normal Release deployment stops telling users that the runtime artifact version mismatches the gateway.
+
+### Fixed
+
+- Gateway: `desktop.Module.SetBuildVersion()` now runs values through `normalizeBuildVersion()` — trims whitespace, drops a leading `v`/`V`, and treats placeholder values (`dev`, `unknown`, `0.0.0-dev`, `0.0.0`, case-insensitive) as empty. CI-built server assets do not inject `-X main.version`, so their binary version is `dev`; exposing that value made `GET /api/runtime/version` return `gatewayVersion: "dev"` and made `runtimeArtifactVersionNotice()` warn about a runtime/gateway mismatch on every Release deployment. Such builds now omit `gatewayVersion` entirely.
+- Tests: `TestSetBuildVersionIgnoresPlaceholderAndStripsVPrefix` covers `dev`/`DEV`/`unknown`/`0.0.0-dev` collapsing to empty, `v0.2.33` → `0.2.33`, whitespace trimming, and the `/api/runtime/version` response of a `dev` build containing no `gatewayVersion`.
+
+### Changed
+
+- Docs: version pins and self-hosting/quickstart/demo examples move to `v0.2.34`.
+
+### Verified
+
+- `gofmt -l` clean; `go test ./...` 46 packages (36 ok + 10 no-test, 0 FAIL); `bun test` 450 pass / 9 skip / 0 fail; `tsc --noEmit` 0; `build:web` OK; `bash -n` clean; `check-docker-config.sh` fail=0; `check-smoke-defaults.sh` PASS; five workflow YAML files valid.
 ## [0.2.33] - 2026-12-19
 
 Usability, structure and dependency batch: the gateway now reports its own build version on `/api/runtime/version`, so the web UI can warn when an installed runtime artifact is older than the gateway; the channel host-RPC file is split into a tested session/push module; and a patch-level YAML dependency bump.
