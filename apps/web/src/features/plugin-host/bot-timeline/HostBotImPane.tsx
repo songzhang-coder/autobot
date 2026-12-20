@@ -21,6 +21,7 @@ import { renderTranscriptMarkdown } from '@/features/chat/ws/ChatTranscriptMarku
 import { EmptyState, LoadingState } from '@/shared/ui'
 import { workspaceOps } from '../workspaceBridge'
 import { fetchBotImPage } from './botImApi'
+import { botImFailureText } from './botImFailureText'
 import {
   appendBotImLive,
   subscribeBotImLive,
@@ -111,7 +112,7 @@ function useWorkspaceMediaUrl(sessionId: string, path: string, mimeHint: string)
       })
       .catch((e) => {
         if (!alive) return
-        setErr(e instanceof Error ? e.message : String(e))
+        setErr(botImFailureText('media', e))
       })
     return () => {
       alive = false
@@ -265,7 +266,7 @@ export function HostBotImPane({
       })
       .catch((err) => {
         if (ac.signal.aborted || my !== gen.current) return
-        setError(err instanceof Error ? err.message : String(err))
+        setError(botImFailureText('history', err))
         setHistoryReady(true)
       })
       .finally(() => {

@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.65] - 2026-12-21
+
+Usability and structure batch: assistant settings option lists (workspace, model, channel, wake, bot list) and bot IM history/attachment load failures now explain the cause and next step in Chinese, and the voice bridge client-control normalization moved out of `voice/hub.go` without changing exported behavior.
+
+### Usability
+
+- 助手设置里的工作环境 / 模型服务商 / channel 插槽 / wake 插槽 / 助手列表加载失败不再把后端英文原文直接塞进下拉空态或 toast：新增 `botOptionFailureText()`（`apps/web/src/features/plugin-host/widgets/botOptionFailureText.ts`，59 行），区分 401 登录失效（重新登录）、403 无权限（联系管理员）、404 接口不存在（网关可能过旧）、429 频繁（稍等）、请求超时、网络不可达、5xx 服务暂时不可用，以及模型列表的两个已知空态（缺 llm 插件 / 无会话可借终端 → 网关默认模型说明），其他错误保留原文并给排查入口；`HostBotList.tsx` 四处选项加载与助手列表刷新 toast 接入。
+- 助手本尊 IM 面板的历史消息与附件读取失败不再只显示原始错误：新增 `botImFailureText()`（`apps/web/src/features/plugin-host/bot-timeline/botImFailureText.ts`，46 行），区分登录失效、无会话权限、404（历史会话不存在 / 附件被移动或删除）、超时、网络不可达、5xx；`HostBotImPane.tsx` 历史加载与附件 Blob 读取两处接入。
+- 新增 `botOptionFailureText.test.ts`（5 测 / 19 断言）与 `botImFailureText.test.ts`（5 测 / 11 断言），均先红后绿；`bun x tsc --noEmit` 通过。
+
+### Changed
+
+- Structure: `apps/server/internal/voice/hub.go` 636 → 222 行，拆出 `bridge.go`（438 行）：单会话语音媒体桥（`Bridge` 类型、客户端/上游生命周期、控制帧、handoff、关闭）独立成文件；新增未导出 `normalizeVoiceControlType()` 归一化 `voice.barge_in` / `voice.commit` / `voice.close` 双别名；包内导出符号集合不变（33 = 33，diff 0），新增 `bridge_control_test.go`（26 行，`TestNormalizeVoiceControlType`），`gofmt` / `go vet` / `go test ./internal/voice` 全绿。
+
+### Docs
+
+- 版本钉与 quickstart / self-hosting / demo / roadmap 示例、README 中英最新动态更新到 v0.2.65（21 个版本钉文件，`pubspec.yaml` 为 `0.2.65+59`）。
+
 ## [0.2.64] - 2026-12-20
 
 Usability and structure batch: assistant pause/resume, delete and workspace-migration failures now explain the cause and next step in Chinese, bot runtime-sync helpers moved out of `bot_serve.go` without changing exported behavior, and the v0.2.63 CHANGELOG line-count typo (`workspace_cwd.go` baseline 650, not 652) is corrected.

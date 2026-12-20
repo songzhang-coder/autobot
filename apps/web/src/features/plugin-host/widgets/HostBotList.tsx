@@ -32,6 +32,7 @@ import { useToast } from '@/shared/ui'
 import type { HostTerminalRow } from '../hostTerminalsApi'
 import { HostBotListBody } from './HostBotListBody'
 import { botActionFailureText } from './botActionFailureText'
+import { botOptionFailureText } from './botOptionFailureText'
 import {
   botCreatePayload,
   botFormForItem,
@@ -229,7 +230,7 @@ export function useHostBotList({
     } catch (error) {
       setTerminalsById({})
       setWorkspaceOptions([])
-      setWorkspaceOptionsError(String(error instanceof Error ? error.message : error))
+      setWorkspaceOptionsError(botOptionFailureText('workspace', error))
       return []
     } finally {
       setWorkspaceOptionsLoading(false)
@@ -249,7 +250,7 @@ export function useHostBotList({
       .catch((error) => {
         if (!cancelled) {
           toast.error(
-            '加载助手失败: ' + String(error instanceof Error ? error.message : error),
+            botOptionFailureText('bots', error),
           )
         }
       })
@@ -367,7 +368,7 @@ export function useHostBotList({
       setEditModelProviderId((prev) => (prev && !valid.has(prev) ? '' : prev))
     } catch (error) {
       setModelOptions([])
-      setModelOptionsError(String(error instanceof Error ? error.message : error))
+      setModelOptionsError(botOptionFailureText('model', error))
     } finally {
       setModelOptionsLoading(false)
     }
@@ -385,7 +386,7 @@ export function useHostBotList({
         setEditChannelSlots((prev) => prev.filter((id) => valid.has(id)))
       } catch (error) {
         setChannelSlotOptions([])
-        setChannelSlotOptionsError(String(error instanceof Error ? error.message : error))
+        setChannelSlotOptionsError(botOptionFailureText('channel', error))
       } finally {
         setChannelSlotOptionsLoading(false)
       }
@@ -404,7 +405,7 @@ export function useHostBotList({
         setEditWakeSlots((prev) => prev.filter((id) => valid.has(id)))
       } catch (error) {
         setWakeSlotOptions([])
-        setWakeSlotOptionsError(String(error instanceof Error ? error.message : error))
+        setWakeSlotOptionsError(botOptionFailureText('wake', error))
       } finally {
         setWakeSlotOptionsLoading(false)
       }
