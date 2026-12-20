@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { postNative } from '../native'
 import { hostActionError } from '../hostActionError'
+import { sessionCreateErrorText } from '../sessionCreateErrorText'
 import { useHostSlashMenu } from '../useHostSlashMenu'
 import { HostSlashMenu } from './HostSlashMenu'
 import { ComposerAttachMenu } from '@/features/chat/ComposerAttachMenu'
@@ -219,9 +220,14 @@ export function HostComposer({
               appNotifyController.error('请先选择工作环境并创建会话')
               return
             }
-            sid = String((await onEnsureSession(draft.trim() || undefined)) || '').trim()
+                        try {
+              sid = String((await onEnsureSession(draft.trim() || undefined)) || '').trim()
+            } catch (error) {
+              appNotifyController.error(sessionCreateErrorText(error))
+              return
+            }
             if (!sid) {
-              appNotifyController.error('创建会话失败')
+              appNotifyController.error(sessionCreateErrorText())
               return
             }
             sessionIdRef.current = sid

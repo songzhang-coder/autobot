@@ -7,26 +7,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.53] - 2026-12-20
+
+Usability and structure batch: creating a chat session now explains what to fix when it fails, and the transcript parser moved into two focused companion modules.
+
+### Usability
+
+- 新建会话失败不再只说「创建会话失败」：新增 `sessionCreateErrorText()`（`apps/web/src/features/plugin-host/sessionCreateErrorText.ts`，44 行），按已知原因给出中文下一步——登录过期（重新登录）/ 无权限 / 同名会话已存在 / 网关过旧（升级网关后重试）/ 超时 / 无法连接网关（确认网关进程与网络）/ 设备离线（「添加本机」里确认设备在线）；拿不到会话 ID 时提示先选工作环境；已是中文的消息保留原文。`HostChat.tsx` 的 `onEnsureSession` 失败分支与空会话 ID 分支统一走该函数（此前会被当成上传失败）。
+- 新增 `sessionCreateErrorText.test.ts`（3 测、15 expect，先红后绿）。
+
+### Changed
+
+- Structure: `apps/web/src/features/chat/ws/ChatTranscriptParse.ts` 495 → 317 行；消息内容块读取抽到 `chatTranscriptBlocks.ts`（45 行），工具摘要/配对与下一轮预览抽到 `ChatTranscriptPreview.ts`（159 行）。原公开导出（`getMessageContentBlocks` / `buildToolPairMap` / `toolInputSummary` / `ToolPairMap` / `ContentBlock` 等）在两个新模块继续导出并由 `ChatTranscriptParse` 重导出，调用方与行为不变。新增 `ChatTranscriptPreview.test.ts`（8 测、94 expect 含参数化，先红后绿）。
+
+### Docs
+
+- 版本钉与 self-hosting/quickstart/demo/roadmap 示例更新到 v0.2.53（`git diff --numstat` 实测：47 处替换 / 21 个版本钉文件）；README 中英最新动态更新到 v0.2.53（仅 Release 链接，不改动社区 issues）。
+- 修正 P54 文档口径差异：`chatStreamErrorText.ts` 43 行、`ChatTranscriptStore.ts` 422 行、版本钉 diff 22 个文件 / 51 处新增 / 47 处删除、`bash -n` 实测 32 个 `.sh`。
+
+### Verified
+
+- `gofmt -l` clean; `go vet` 0; `go test ./...` 36 ok / 10 no test files / 0 fail; `bun test` PASS（实测计数见发布报告）; `tsc --noEmit` 0; `build:web` OK; `bash -n` 全部 `.sh` clean; `check-docker-config.sh` fail=0; `check-smoke-defaults.sh` PASS; `check-version-pins.sh` PASS (0.2.53); five workflow YAML files valid.
+
 ## [0.2.52] - 2026-12-20
 
 Usability and structure batch: chat (WebSocket) error frames now map to actionable Chinese next steps, and the transcript timeline builder moved into a tested companion module.
 
 ### Usability
 
-- 聊天通道错误帧不再直接显示英文原文：新增 `chatStreamErrorText()`（`apps/web/src/features/plugin-host/chatStreamErrorText.ts`），把 `{error:true,message}` 里的 `session not found` / `session is not attached` / `linux host unavailable` / `unauthenticated` / `forbidden` / `plugin action runtime is not configured` / 超时 / 网络错误映射为中文原因与下一步，未知消息保留原文并补排查建议；`webHostRuntime.ts` 错误帧统一走该函数。
+- 聊天通道错误帧不再直接显示英文原文：新增 `chatStreamErrorText()`（`apps/web/src/features/plugin-host/chatStreamErrorText.ts`，43 行），把 `{error:true,message}` 里的 `session not found` / `session is not attached` / `linux host unavailable` / `unauthenticated` / `forbidden` / `plugin action runtime is not configured` / 超时 / 网络错误映射为中文原因与下一步，未知消息保留原文并补排查建议；`webHostRuntime.ts` 错误帧统一走该函数。
 - 新增 `chatStreamErrorText.test.ts`（2 测、14 expect，先红后绿）。
 
 ### Changed
 
-- Structure: `apps/web/src/features/chat/ws/ChatTranscriptStore.ts` 527 → 423 行；时间线展示 Agent 解析、事件比较与 main 时间线分块移到 `ChatTranscriptTimeline.ts`（162 行），新增纯函数 `resolveTranscriptDisplayAgent` / `compareTranscriptTimelineEvents` / `groupMainTimelineBlocks` / `buildMainTimelineBlocks`；`TranscriptTimelineEvent` 仍从原模块 re-export，行为与导出/签名不变。新增 `ChatTranscriptTimeline.test.ts`（3 测、16 expect，先红后绿）。
+- Structure: `apps/web/src/features/chat/ws/ChatTranscriptStore.ts` 527 → 422 行；时间线展示 Agent 解析、事件比较与 main 时间线分块移到 `ChatTranscriptTimeline.ts`（162 行），新增纯函数 `resolveTranscriptDisplayAgent` / `compareTranscriptTimelineEvents` / `groupMainTimelineBlocks` / `buildMainTimelineBlocks`；`TranscriptTimelineEvent` 仍从原模块 re-export，行为与导出/签名不变。新增 `ChatTranscriptTimeline.test.ts`（3 测、16 expect，先红后绿）。
 
 ### Docs
 
-- 版本钉与 self-hosting/quickstart/demo/roadmap 示例更新到 v0.2.52；README 中英最新动态更新到 v0.2.52（仅 Release 链接，不改动社区 issues）。
+- 版本钉与 self-hosting/quickstart/demo/roadmap 示例更新到 v0.2.52（实测 diff 口径：22 个文件 / 51 处新增 / 47 处删除，其中 21 个版本钉文件 + CHANGELOG.md）；README 中英最新动态更新到 v0.2.52（仅 Release 链接，不改动社区 issues）。
 
 ### Verified
 
-- `gofmt -l` clean; `go vet` 0; `go test ./...` 36 ok / 10 no test files / 0 fail; `bun test` 551 pass / 9 skip / 0 fail (560 tests / 97 files / 1729 expect); `tsc --noEmit` 0; `build:web` OK; `bash -n` 18 files clean; `check-docker-config.sh` fail=0; `check-smoke-defaults.sh` PASS; `check-version-pins.sh` PASS (0.2.52); five workflow YAML files valid.
+- `gofmt -l` clean; `go vet` 0; `go test ./...` 36 ok / 10 no test files / 0 fail; `bun test` 551 pass / 9 skip / 0 fail (560 tests / 97 files / 1729 expect); `tsc --noEmit` 0; `build:web` OK; `bash -n` 32 files clean（`git ls-files '*.sh'` 实测）; `check-docker-config.sh` fail=0; `check-smoke-defaults.sh` PASS; `check-version-pins.sh` PASS (0.2.52); five workflow YAML files valid.
 
 ## [0.2.51] - 2026-12-20
 
