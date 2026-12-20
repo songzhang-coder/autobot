@@ -23,7 +23,7 @@ func TestSyncCursorMemoryRulesWritesAlwaysApply(t *testing.T) {
 - 回复要短
 
 ## 项目 进行中 / 待办
-- 1001
+- 台账条目-勿注入-九十九
 
 ## 每日早报
 - 旧闻
@@ -57,7 +57,8 @@ func TestSyncCursorMemoryRulesWritesAlwaysApply(t *testing.T) {
 			t.Fatalf("missing %q:\n%s", keep, text)
 		}
 	}
-	for _, drop := range []string{"1001", "每日早报", "旧闻"} {
+	// 待办/归档标记用中文串：t.TempDir() 的随机后缀曾出现 "1001"，与数字标记撞车导致偶发失败（2026-12-20 P56 CI）。
+	for _, drop := range []string{"台账条目-勿注入-九十九", "每日早报", "旧闻"} {
 		if strings.Contains(text, drop) {
 			t.Fatalf("working/archive leaked into rules: %q\n%s", drop, text)
 		}
