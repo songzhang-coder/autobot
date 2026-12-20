@@ -16,6 +16,7 @@ import {
 } from '@/features/chat/contextUsage'
 import { parseApiResponse } from '@/shared/api'
 import { sessionApiUrl } from '@/shared/sessionApiUrl'
+import { contextUsageFailureText } from './contextUsageFailureText'
 import { HostMetaTabShell } from './HostMetaTabs'
 
 const conversationColor = 'rgb(248,113,113)'
@@ -241,9 +242,9 @@ export function HostContextPanel({ sessionId, usage }: HostContextPanelProps) {
     setError('')
     try {
       setDetail(await fetchContextDetail(sid))
-    } catch (err) {
+        } catch (err) {
       setDetail(null)
-      setError(String(err instanceof Error ? err.message : err))
+      setError(contextUsageFailureText(err))
     } finally {
       setLoading(false)
     }

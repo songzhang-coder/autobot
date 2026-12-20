@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.63] - 2026-12-20
+
+Usability, contributor and structure batch: merged external contribution PR #18 adding `--json` output to `scripts/smoke.sh` (documented with copy-paste examples), context-usage panel load failures now explain the cause and next step in Chinese, and workspace cwd search helpers moved out of `workspace_cwd.go` without changing exported behavior.
+
+### Added
+
+- `scripts/smoke.sh --json`（PR #18，外部贡献者 @chenxiaokeng666-prog，squash 合入 `fb653f1`）：stdout 只输出单个 JSON（`ok/pass/fail/skip/checks`），错误走 stderr，退出码语义不变；`scripts/check-smoke-defaults.sh` 新增 `--json` 结构与计数校验、以及默认文本模式未受影响的回归断言。
+
+### Usability
+
+- 「上下文用量」面板加载失败不再直接展示后端原始错误：新增 `contextUsageFailureText()`（`apps/web/src/features/plugin-host/widgets/contextUsageFailureText.ts`，29 行），区分 401 登录失效（重新登录）、403 无权限（确认会话归属与账号）、404 会话已不存在（重新打开会话）、网络不可达/超时、5xx 服务暂时不可用，其他错误保留原文并给排查入口；`HostContextUsage.tsx` catch 接入。
+- 新增 `contextUsageFailureText.test.ts`（4 测 / 10 断言，先红后绿）；`bun x tsc --noEmit` 通过。
+- `docs/self-hosting.md` / `docs/self-hosting.en.md` 补 `smoke.sh --json` 可复制示例（`scripts/smoke.sh --deploy-dir /opt/autoai-deploy --json | jq -e '.ok and .fail == 0'`）与字段/退出码说明。
+
+### Changed
+
+- Structure: `apps/server/internal/runtimepkg/workspace_cwd.go` 652 → 529 行，拆出 `workspace_cwd_search.go`（133 行）：工作目录文件名/内容搜索（`handleWorkspaceCwdSearch`、`filenameGlobPattern`、`cwdNameMatches`、`cwdContentMatches` 等）独立成文件；包内导出符号集合不变（19 = 19，缺失 0），新增 `workspace_cwd_search_test.go`（`TestFilenameGlobPatternEscapesGlobAndNonASCII`），`gofmt` / `go vet` / `go test ./internal/runtimepkg` 全绿。
+
+### Docs
+
+- 版本钉与 quickstart / self-hosting / demo / roadmap 示例、README 中英最新动态更新到 v0.2.63（21 个版本钉文件，`pubspec.yaml` 为 `0.2.63+57`）。
+
 ## [0.2.62] - 2026-12-20
 
 Usability, test-stability and structure batch: plugin collection-list edits and the assistant workspace "add local / add cloud desktop" failures now explain the cause and next step in Chinese, a time-bomb test fixture was switched to relative time, and plugin-git sync/seed state moved out of `installed.go`.
