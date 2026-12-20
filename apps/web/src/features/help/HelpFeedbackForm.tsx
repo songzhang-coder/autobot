@@ -6,6 +6,7 @@ import {
   type FeedbackCategory,
   type FeedbackItem,
 } from './helpApi'
+import { feedbackFailureText } from './feedbackFailureText'
 
 const CATEGORY_OPTIONS: { value: FeedbackCategory; label: string }[] = [
   { value: 'bug', label: '问题 / Bug' },
@@ -24,12 +25,15 @@ export function HelpFeedbackForm() {
   const [body, setBody] = useState('')
   const [saving, setSaving] = useState(false)
   const [recent, setRecent] = useState<FeedbackItem[]>([])
+  const [recentError, setRecentError] = useState('')
 
   const reloadRecent = useCallback(async () => {
     try {
       setRecent(await fetchMyFeedback())
-    } catch {
-      /* 列表失败不影响提交 */
+      setRecentError('')
+    } catch (err) {
+      // 列表失败不影响提交，但要把原因和下一步显示出来，避免「最近提交」空白无解释。
+      setRecentError(feedbackFailureText('list', err))
     }
   }, [])
 
@@ -53,7 +57,7 @@ export function HelpFeedbackForm() {
       toast.success('已提交反馈')
       await reloadRecent()
     } catch (err) {
-      toast.error('提交失败：' + (err instanceof Error ? err.message : String(err)))
+      toast.error(feedbackFailureText('submit', err))
     } finally {
       setSaving(false)
     }
@@ -101,6 +105,14 @@ export function HelpFeedbackForm() {
           </Button>
         </div>
       </div>
+      {recentError ? (
+        <div className="host-help-feedback-recent-error" role="alert">
+          <span>{recentError}</span>
+          <Button variant="ghost" onClick={() => void reloadRecent()}>
+            重试
+          </Button>
+        </div>
+      ) : null}
       {recent.length ? (
         <div className="host-help-feedback-recent">
           <h3>最近提交</h3>

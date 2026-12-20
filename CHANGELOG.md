@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.57] - 2026-12-20
+
+Usability and structure batch: feedback submit and recent-list failures now explain the cause and next step in Chinese, and assistant path helpers moved out of the kernel env file.
+
+### Usability
+
+- 「帮助 → 提交反馈」失败不再只弹英文原文：新增 `feedbackFailureText()`（`apps/web/src/features/help/feedbackFailureText.ts`，60 行），把 401（登录失效；已填写的标题和正文保留在页面上）/ 403（提交/查看权限，联系部署管理员）/ 404（网关不提供反馈接口，检查或升级部署）/ 429（提交过于频繁）/ 400/422（标题或正文不符合要求，按 200 / 20000 字上限精简）/ 网络（无法连接网关）/ 5xx（反馈服务暂时不可用，稍后重试并查网关日志 feedback 报错）翻成中文原因 + 下一步；未知错误保留原文并给排查入口。
+- 「最近提交」列表加载失败不再静默吞掉：`HelpFeedbackForm.tsx` 显示 `feedbackFailureText('list', …)` 提示并提供「重试」按钮；提交 catch 同样接入该模块。
+- 新增 `feedbackFailureText.test.ts`（5 测、41 次断言，先红后绿）。
+
+### Changed
+
+- Structure: `apps/server/internal/kernel/env.go` 638 → 564 行。助手路径与平台布尔键（`MemoryTemplate`、`MemoryRel`、`BotSkillsRel`、`BotAgentsRel`、`AssistantCWD`、`MemoryPath`、`BotIDFromMemoryPath`、`EnvFlag`）拆到 `env_paths.go`（101 行），新增 `normalizeBotID()` / `botWorkspaceRel()` 两个纯函数统一 id 归一化（空串、`.`/`..`、含 `/` 或 `\` 一律视为非法）。导出符号集合不变（26 = 26，缺失 0）。新增 `env_paths_test.go`（4 测，先红后绿）。
+
+### Docs
+
+- 版本钉与 quickstart / self-hosting / demo / roadmap 示例、README 中英最新动态更新到 v0.2.57（21 个版本钉文件，`pubspec.yaml` 为 `0.2.57+51`）。
+- 修正上一批报告口径：发布说明实测 **2384 字符 / 3726 字节**（原写 `2384 B`，单位有误，内容一致性结论不变）；pkg100v 验收日志自本批起固定输出 `SUMMARY failures=0 …` 汇总行。
+
 ## [0.2.56] - 2026-12-20
 
 Usability and structure batch: merge/close merge-request failures now explain what to do next, agent loop text/usage helpers moved into their own file, and the open-source/compliance audit was rerun.
