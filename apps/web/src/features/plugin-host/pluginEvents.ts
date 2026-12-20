@@ -10,6 +10,7 @@ import { requestChoice } from '@/shared/ui'
 import { getCurrentSessionId } from '@/features/workbench/WorkbenchRuntime'
 import { appNotifyController } from '@/features/workbench/AppNotifyController'
 import { normalizeOpenUrl } from './openUrl'
+import { pluginEventErrorText } from './pluginEventErrorText'
 
 type Candidate = { plugin: string; action: string; title?: string }
 
@@ -112,7 +113,8 @@ export async function emitEvent(
 /** 界面点击触发的事件：失败原因直接提示给用户。 */
 export function emitFromUi<E extends KnownEvent>(event: E, payload: KnownEvents[E]['payload']): void {
   emitEvent(event, payload).catch((err: unknown) => {
-    appNotifyController.error(err instanceof Error ? err.message : String(err))
+    // P56-A：事件发不出去时给中文原因与下一步，不再把英文原文丢给用户。
+    appNotifyController.error(pluginEventErrorText(event, err))
   })
 }
 
@@ -121,5 +123,6 @@ export function notifyEventFailed(data: Record<string, unknown>): void {
   const plugin = String(data.plugin || '')
   const event = String(data.event || '')
   const error = String(data.error || '')
-  appNotifyController.error(`插件 ${plugin} 处理 ${event} 失败：${error}`)
+  // P56-A：后台订阅者处理失败时同样给中文原因与下一步（带上插件名便于定位）。
+  appNotifyController.error(`插件 ${plugin} ${pluginEventErrorText(event, error)}`)
 }

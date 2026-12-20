@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.54] - 2026-12-20
+
+Usability and structure batch: plugin events that fail now explain what to do next, and the desktop terminal store was split into focused files.
+
+### Usability
+
+- 插件事件失败不再只弹英文原文：新增 `pluginEventErrorText()`（`apps/web/src/features/plugin-host/pluginEventErrorText.ts`，77 行），把「没有插件处理该事件 / 登录过期 / 无权限 / 与进行中的同名操作冲突 / 网关超时 / 连不上网关 / 目标插件已被卸载」等映射成中文原因与下一步（安装或启用插件、重新登录、确认网关进程与网络、稍后重试、查看网关日志）；未知英文原因保留原文并补排查建议，已是中文的消息原样返回。`emitFromUi()`（界面点击触发）与 `notifyEventFailed()`（后台订阅者失败）两条路径统一接入（`pluginEvents.ts` 2 处）。
+- 新增 `pluginEventErrorText.test.ts`（5 测、17 expect，先红后绿）。
+
+### Changed
+
+- Structure: `apps/server/internal/desktop/terminals.go` 732 → 483 lines. 终端持久化（`terminalsFile` / `terminalStore` / load / save / 旧云终端行清理）与行查找/删除拆到 `terminal_store.go`（97 行，新增 `findTerminalIndex` / `removeTerminalAt`，`RenameTerminal` 与 `DeleteTerminal` 共用）；改名/删除/解绑与平台托管判定、令牌吊销拆到 `terminal_admin.go`（175 行）。导出方法签名不变，包内导出符号缺失 0（新增 2 个未导出助手）。新增 `terminal_store_test.go`（3 测，先红后绿）。
+- 版本钉与 self-hosting/quickstart/demo/roadmap 示例更新到 v0.2.54（21 个版本钉文件 / 47 处）；README 中英最新动态更新到 v0.2.54（仅 Release 链接，不改动社区 issues）。
+- 修正上一批报告口径：`autobot-p55-report.md` 的导出集合实测应为 17 → 19（新增 `ChatMessage` 与 `extractToolPreviewFromEvent`，缺失 0）。
+
 ## [0.2.53] - 2026-12-20
 
 Usability and structure batch: creating a chat session now explains what to fix when it fails, and the transcript parser moved into two focused companion modules.

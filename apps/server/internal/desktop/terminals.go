@@ -2,12 +2,9 @@ package desktop
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -49,72 +46,6 @@ type TerminalView struct {
 	Version         string   `json:"version,omitempty"`
 	LatestVersion   string   `json:"latestVersion,omitempty"`
 	UpdateAvailable bool     `json:"updateAvailable,omitempty"`
-}
-
-type terminalsFile struct {
-	Terminals []TerminalRecord `json:"terminals"`
-}
-
-// terminalStore 按用户把已知终端落到 agents 根下 JSON。
-type terminalStore struct {
-	agentsRoot string
-	mu         sync.Mutex
-}
-
-func newTerminalStore(agentsRoot string) *terminalStore {
-	return &terminalStore{agentsRoot: strings.TrimSpace(agentsRoot)}
-}
-
-func (s *terminalStore) load(userID string) ([]TerminalRecord, error) {
-	raw, err := ReadStateFile(s.agentsRoot, userID, "terminals.json")
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
-		}
-		return nil, err
-	}
-	var file terminalsFile
-	if err := json.Unmarshal(raw, &file); err != nil {
-		return nil, err
-	}
-	out := make([]TerminalRecord, 0, len(file.Terminals))
-	for _, row := range file.Terminals {
-		id := strings.TrimSpace(row.ID)
-		if id == "" {
-			continue
-		}
-		kind := strings.TrimSpace(row.Kind)
-		row.ID = id
-		row.Kind = kind
-		row.DisplayName = strings.TrimSpace(row.DisplayName)
-		row.Hostname = strings.TrimSpace(row.Hostname)
-		row.OS = strings.TrimSpace(row.OS)
-		row.WorkspaceRoot = strings.TrimSpace(row.WorkspaceRoot)
-		row.ProvisionedBy = strings.TrimSpace(row.ProvisionedBy)
-		row.PlatformFlavor = strings.TrimSpace(row.PlatformFlavor)
-		out = append(out, row)
-	}
-	return out, nil
-}
-
-func (s *terminalStore) save(userID string, rows []TerminalRecord) error {
-	raw, err := json.MarshalIndent(terminalsFile{Terminals: rows}, "", "  ")
-	if err != nil {
-		return err
-	}
-	return WriteStateFile(s.agentsRoot, userID, "terminals.json", raw, 0o644)
-}
-
-// stripLegacyCloudLocked 去掉旧 cloud/docker 终端行与 enroll-* 占位行。
-func stripLegacyCloudLocked(rows []TerminalRecord) []TerminalRecord {
-	out := make([]TerminalRecord, 0, len(rows))
-	for _, row := range rows {
-		if row.Kind == "cloud" || row.ID == "docker" || IsEnrollDeviceID(row.ID) {
-			continue
-		}
-		out = append(out, row)
-	}
-	return out
 }
 
 // RememberClientTerminal 执行端上线时 upsert 已知终端（保留用户改过的 displayName）。
@@ -354,158 +285,6 @@ func (m *Manager) ListTerminals(userID string) ([]TerminalView, error) {
 	return out, nil
 }
 
-// RenameTerminal 修改终端展示名。
-func (m *Manager) RenameTerminal(userID, terminalID, displayName string) (TerminalView, error) {
-	if m == nil || m.terminals == nil {
-		return TerminalView{}, errors.New("terminal store unavailable")
-	}
-	userID = strings.TrimSpace(userID)
-	terminalID = strings.TrimSpace(terminalID)
-	displayName = strings.TrimSpace(displayName)
-	if err := ValidateUser(userID); err != nil {
-		return TerminalView{}, err
-	}
-	if terminalID == "" {
-		return TerminalView{}, errors.New("terminal id is required")
-	}
-	if displayName == "" {
-		return TerminalView{}, errors.New("displayName is required")
-	}
-	m.terminals.mu.Lock()
-	defer m.terminals.mu.Unlock()
-	rows, err := m.terminals.load(userID)
-	if err != nil {
-		return TerminalView{}, err
-	}
-	rows = stripLegacyCloudLocked(rows)
-	idx := -1
-	for i := range rows {
-		if rows[i].ID == terminalID {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		return TerminalView{}, errTerminalNotFound
-	}
-	rows[idx].DisplayName = displayName
-	if err := m.terminals.save(userID, rows); err != nil {
-		return TerminalView{}, err
-	}
-	var live *DeviceInfo
-	if m.devices != nil {
-		if d, ok := m.devices.Get(terminalID); ok && d.UserID == userID {
-			cp := d
-			live = &cp
-		}
-	}
-	return m.viewOf(rows[idx], live), nil
-}
-
-// DeleteTerminal 从终端列表删除（用户机与平台云桌面同一套解绑入口）。
-func (m *Manager) DeleteTerminal(userID, terminalID string) error {
-	if m == nil || m.terminals == nil {
-		return errors.New("terminal store unavailable")
-	}
-	userID = strings.TrimSpace(userID)
-	terminalID = strings.TrimSpace(terminalID)
-	if err := ValidateUser(userID); err != nil {
-		return err
-	}
-	if terminalID == "" {
-		return errors.New("terminal id is required")
-	}
-	m.terminals.mu.Lock()
-	defer m.terminals.mu.Unlock()
-	rows, err := m.terminals.load(userID)
-	if err != nil {
-		return err
-	}
-	rows = stripLegacyCloudLocked(rows)
-	idx := -1
-	for i := range rows {
-		if rows[i].ID == terminalID {
-			idx = i
-			break
-		}
-	}
-	if idx < 0 {
-		return errTerminalNotFound
-	}
-	rows = append(rows[:idx], rows[idx+1:]...)
-	return m.terminals.save(userID, rows)
-}
-
-// UnbindUserTerminal 解绑：立刻从终端列表删除。
-// 用户机在线：推自卸载 → 吊销令牌 → 踢线；离线：PendingUninstall，再次上线再卸。
-// 平台云桌面：吊销令牌、踢线，并回调拆除容器（与用户机同一「解绑」语义）。
-func (m *Manager) UnbindUserTerminal(userID, terminalID string) error {
-	userID = strings.TrimSpace(userID)
-	terminalID = strings.TrimSpace(terminalID)
-	platform := m.isPlatformManagedTerminal(userID, terminalID)
-	online := m.devices != nil
-	if online {
-		_, online = m.devices.Get(terminalID)
-	}
-	if err := m.DeleteTerminal(userID, terminalID); err != nil {
-		return err
-	}
-	if platform {
-		if m.devices != nil {
-			m.devices.Kick(terminalID)
-		}
-		_ = m.revokeUserDeviceTokenOnly(userID, terminalID)
-		_ = m.clearPlatformLinuxArtifacts(userID, terminalID)
-		if m.platformUnbind != nil {
-			m.platformUnbind(userID, terminalID)
-		}
-		_ = m.writeDesktopSeed(userID, desktopSeedDone)
-		return nil
-	}
-	if online {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		_, _ = m.devices.BeginRPC(ctx, terminalID, map[string]any{
-			"type": "runtime.self_uninstall",
-		}, 20*time.Second)
-		cancel()
-		if err := m.revokeUserDeviceTokenOnly(userID, terminalID); err != nil {
-			return err
-		}
-		m.devices.Kick(terminalID)
-		return nil
-	}
-	return m.markPendingUninstall(userID, terminalID)
-}
-
-// isPlatformManagedTerminal 终端是否对应平台托管设备（云桌面）。
-func (m *Manager) isPlatformManagedTerminal(userID, terminalID string) bool {
-	if m == nil {
-		return false
-	}
-	userID = strings.TrimSpace(userID)
-	terminalID = strings.TrimSpace(terminalID)
-	if m.userDevices != nil {
-		if rec, err := m.GetUserDevice(userID, terminalID); err == nil && rec.ManagedByPlatform {
-			return true
-		}
-	}
-	if m.terminals == nil {
-		return false
-	}
-	m.terminals.mu.Lock()
-	defer m.terminals.mu.Unlock()
-	rows, err := m.terminals.load(userID)
-	if err != nil {
-		return false
-	}
-	for _, row := range rows {
-		if row.ID == terminalID && row.ProvisionedBy == TerminalProvisionedByPlatform {
-			return true
-		}
-	}
-	return false
-}
-
 // clearPlatformLinuxArtifacts 清掉指定平台设备及其同品类未 claim 票，便于该品类下次新建。
 func (m *Manager) clearPlatformLinuxArtifacts(userID, deviceID string) error {
 	if m == nil || m.userDevices == nil {
@@ -614,34 +393,6 @@ func (m *Manager) DeliverPendingUninstall(userID, deviceID string) {
 	if m.devices != nil {
 		m.devices.Kick(deviceID)
 	}
-}
-
-// revokeUserDeviceTokenOnly 只吊销令牌，不删终端（终端已由 Unbind 删除）。
-func (m *Manager) revokeUserDeviceTokenOnly(userID, deviceID string) error {
-	if m == nil || m.userDevices == nil {
-		return nil
-	}
-	userID = strings.TrimSpace(userID)
-	deviceID = strings.TrimSpace(deviceID)
-	m.userDevices.mu.Lock()
-	defer m.userDevices.mu.Unlock()
-	devices, tickets, err := m.userDevices.loadAll(userID)
-	if err != nil {
-		return err
-	}
-	next := make([]UserDeviceRecord, 0, len(devices))
-	found := false
-	for _, row := range devices {
-		if row.DeviceID == deviceID {
-			found = true
-			continue
-		}
-		next = append(next, row)
-	}
-	if !found {
-		return nil
-	}
-	return m.userDevices.saveAll(userID, next, tickets)
 }
 
 // OnlineTerminals 用户当前在线且具备工作空间能力的终端（插件订阅的按终端事件投递目标）。
