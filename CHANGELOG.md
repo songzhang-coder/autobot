@@ -23,7 +23,7 @@ Usability, contributor and structure batch: merged external contribution PR #18 
 
 ### Changed
 
-- Structure: `apps/server/internal/runtimepkg/workspace_cwd.go` 652 → 529 行，拆出 `workspace_cwd_search.go`（133 行）：工作目录文件名/内容搜索（`handleWorkspaceCwdSearch`、`filenameGlobPattern`、`cwdNameMatches`、`cwdContentMatches` 等）独立成文件；包内导出符号集合不变（19 = 19，缺失 0），新增 `workspace_cwd_search_test.go`（`TestFilenameGlobPatternEscapesGlobAndNonASCII`），`gofmt` / `go vet` / `go test ./internal/runtimepkg` 全绿。
+- Structure: `apps/server/internal/runtimepkg/workspace_cwd.go` 650 → 529 行，拆出 `workspace_cwd_search.go`（133 行）：工作目录文件名/内容搜索（`handleWorkspaceCwdSearch`、`filenameGlobPattern`、`cwdNameMatches`、`cwdContentMatches` 等）独立成文件；包内导出符号集合不变（19 = 19，缺失 0），新增 `workspace_cwd_search_test.go`（`TestFilenameGlobPatternEscapesGlobAndNonASCII`），`gofmt` / `go vet` / `go test ./internal/runtimepkg` 全绿。
 
 ### Docs
 
