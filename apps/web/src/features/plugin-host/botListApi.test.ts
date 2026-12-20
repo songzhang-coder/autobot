@@ -137,11 +137,14 @@ describe('formatWakeAt', () => {
 })
 
 describe('formatBotWakeParts', () => {
+  // 相对当前时间的未来时刻：写死绝对时间会在该时刻过后变成「已过期」，测试随即变红（时间炸弹）。
+  const futureIso = (minutesAhead = 45) => new Date(Date.now() + minutesAhead * 60_000).toISOString()
+
   it('shows the scheduled wake text and time', () => {
     const parts = formatBotWakeParts({
       id: 'b1',
       title: '助手',
-      nextWakeAt: '2026-12-20T09:37:23Z',
+            nextWakeAt: futureIso(),
       wakeText: '巡检IM',
     })
     expect(parts?.text).toBe('巡检IM')
@@ -152,7 +155,7 @@ describe('formatBotWakeParts', () => {
     const parts = formatBotWakeParts({
       id: 'b1',
       title: '助手',
-      nextWakeAt: '2026-12-20T09:37:23Z',
+            nextWakeAt: futureIso(),
       wakeText: '巡检IM',
     })
     expect(parts?.text).toBe('巡检IM')
@@ -181,7 +184,7 @@ describe('formatBotWakeParts', () => {
     const parts = formatBotWakeParts({
       id: 'b1',
       title: '助手',
-      nextWakeAt: '2026-12-20T09:37:23Z',
+            nextWakeAt: futureIso(),
       wakeText: '早报\n飞书提醒',
       wakeBlocks: { assistant: '早报', feishu: '飞书提醒' },
     })

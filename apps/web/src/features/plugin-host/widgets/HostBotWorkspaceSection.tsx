@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import { Combobox } from '@/shared/ui'
 import { createCloudTerminal, createLocalTerminal } from '@/features/plugin-center/plugin-sdk'
+import { hostWorkspaceAddFailureText } from './hostWorkspaceAddFailureText'
 import {
   detectRuntimePlatform,
   fetchRuntimeArtifactStatus,
@@ -67,8 +68,8 @@ export function HostBotWorkspaceSection({
         { label: 'macOS', cmd: res.installCmds.mac },
         { label: 'Linux', cmd: res.installCmds.linux },
       ])
-    } catch (err) {
-      setAddEnvError(err instanceof Error ? err.message : String(err))
+        } catch (err) {
+      setAddEnvError(hostWorkspaceAddFailureText('local', err))
     } finally {
       setAddingEnv(false)
     }
@@ -80,7 +81,7 @@ export function HostBotWorkspaceSection({
       await createCloudTerminal('ubuntu')
       await onRefreshWorkspaces?.()
     } catch (err) {
-      setAddEnvError(err instanceof Error ? err.message : String(err))
+      setAddEnvError(hostWorkspaceAddFailureText('cloud', err))
     } finally {
       setAddingEnv(false)
     }

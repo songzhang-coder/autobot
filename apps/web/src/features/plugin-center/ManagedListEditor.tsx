@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { patchEnv, readEnv, type BotScope, type SchemaProp } from './api'
 import { useConfirm } from './ConfirmDialog'
 import { Linkify } from './Linkify'
+import { managedListFailureText } from './managedListFailureText'
 import { Modal } from './Modal'
 import { toast } from './plugin-sdk'
 
@@ -164,7 +165,10 @@ export function ManagedListEditor({ namespace, scope, category, fieldKey, title,
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [editing, setEditing] = useState<{ index: number | null; draft: Draft } | null>(null)
-  const closeEditor = useCallback(() => setEditing(null), [])
+    const closeEditor = useCallback(() => {
+    setEditing(null)
+    setError('')
+  }, [])
   const labels = useMemo(() => displayLabels(items, prop), [items, prop])
 
   /** 从用户级环境读取集合数组。 */
@@ -172,9 +176,9 @@ export function ManagedListEditor({ namespace, scope, category, fieldKey, title,
     setError('')
     try {
       const env = await readEnv(namespace, scope)
-      setItems(Array.isArray(env[fieldKey]) ? (env[fieldKey] as Row[]) : [])
+            setItems(Array.isArray(env[fieldKey]) ? (env[fieldKey] as Row[]) : [])
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(managedListFailureText('load', err))
     } finally {
       setLoading(false)
     }
@@ -197,13 +201,15 @@ export function ManagedListEditor({ namespace, scope, category, fieldKey, title,
     setError('')
     try {
       const existing = editing.index != null ? items[editing.index] : undefined
-      const row = draftToRow(editing.draft, fields, existing)
+            const row = draftToRow(editing.draft, fields, existing)
       for (const key of requiredKeys) {
         const f = fields.find((item) => item.key === key)
         if (f && !fieldVisible(f.schema, editing.draft)) continue
         const v = row[key]
         if (v == null || (typeof v === 'string' && !v.trim())) {
-          throw new Error(`${f?.schema.title || key} 为必填项`)
+          // 必填校验是用户输入问题，不套用网络/权限类失败指引。
+          setError(`${f?.schema.title || key} 为必填项`)
+          return
         }
       }
       const next = [...items]
@@ -213,7 +219,7 @@ export function ManagedListEditor({ namespace, scope, category, fieldKey, title,
       setEditing(null)
       toast('已保存', 'success')
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(managedListFailureText('save', err))
     } finally {
       setBusy(false)
     }
@@ -231,9 +237,9 @@ export function ManagedListEditor({ namespace, scope, category, fieldKey, title,
     setBusy(true)
     setError('')
     try {
-      await persist(items.filter((_, i) => i !== index))
+            await persist(items.filter((_, i) => i !== index))
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(managedListFailureText('delete', err))
     } finally {
       setBusy(false)
     }
@@ -289,10 +295,15 @@ export function ManagedListEditor({ namespace, scope, category, fieldKey, title,
           添加项
         </button>
       </div>
-      {error && !editing ? (
-        <p className="pc-setting-error" role="alert">
-          {error}
-        </p>
+            {error && !editing ? (
+        <div className="pc-setting-error-row">
+          <p className="pc-setting-error" role="alert">
+            {error}
+          </p>
+          <button type="button" className="pc-btn is-sm" disabled={busy || loading} onClick={() => void load()}>
+            重试加载
+          </button>
+        </div>
       ) : null}
       {editing ? (
         <Modal

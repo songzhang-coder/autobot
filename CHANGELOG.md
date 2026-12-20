@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.62] - 2026-12-20
+
+Usability, test-stability and structure batch: plugin collection-list edits and the assistant workspace "add local / add cloud desktop" failures now explain the cause and next step in Chinese, a time-bomb test fixture was switched to relative time, and plugin-git sync/seed state moved out of `installed.go`.
+
+### Fixed
+
+- Web tests: `apps/web/src/features/plugin-host/botListApi.test.ts` 的 `formatBotWakeParts` 用例不再写死绝对未来时刻（`nextWakeAt`），改为相对当前时间的 `futureIso()`（默认 +45 分钟），避免该时刻过后测试自动变红。
+
+### Usability
+
+- 插件设置里的 managed-list 集合编辑器（`ManagedListEditor.tsx`）加载 / 保存 / 删除失败不再直接显示后端原文：新增 `managedListFailureText()`（`apps/web/src/features/plugin-center/managedListFailureText.ts`），按动作给出「加载条目失败：」「保存条目失败：」「删除条目失败：」前缀，并区分 401 登录失效、403 无权限、404 网关缺少接口（升级网关或重新部署）、409 数据冲突（刷新后重试）、429 过于频繁、网络不可达、5xx 暂时不可用、系统权限不足；加载失败块新增「重试加载」按钮，必填项校验仍按用户输入提示、不套用失败指引。
+- 助手设置的「工作环境」里「添加本机」/「新建 Ubuntu 云桌面」失败不再只显示后端原文：新增 `hostWorkspaceAddFailureText()`（`apps/web/src/features/plugin-host/widgets/hostWorkspaceAddFailureText.ts`），按添加类型给出「添加本机失败：」「添加云桌面失败：」前缀，并区分 401/403/404/超时/网络/5xx/权限与兜底；`HostBotWorkspaceSection.tsx` 两处 catch 接入。
+- 新增 `managedListFailureText.test.ts`（6 测 / 21 断言）与 `hostWorkspaceAddFailureText.test.ts`（5 测 / 16 断言），先红后绿；`bun x tsc --noEmit` 通过。
+
+### Changed
+
+- Structure: `apps/server/internal/plugingit/installed.go` 652 → 493 行，拆出 `installed_sync_state.go`（167 行）：`syncSet`（对齐集合指纹与失败重试）、`seedSet`（初始安装状态）及 `syncFingerprintPath` / `readSyncFingerprint` / `writeSyncFingerprint` 独立成文件；包内导出符号集合不变（85 = 85，缺失 0），`gofmt` / `go vet` / `go test ./internal/plugingit` 全绿。
+
+### Docs
+
+- 版本钉与 quickstart / self-hosting / demo / roadmap 示例、README 中英最新动态更新到 v0.2.62（21 个版本钉文件，`pubspec.yaml` 为 `0.2.62+56`）。
+
 ## [0.2.61] - 2026-12-20
 
 Usability and structure batch: plugin-center workspace loading and assistant setting-item save/action/QR-poll/assistant-list failures now explain the cause and next step in Chinese with a retry action, and the assistant sleep staging helpers moved out of `life.go` without changing exported behavior.
