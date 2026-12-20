@@ -65,7 +65,19 @@ func TestResolveProvisionerDefaultsLocalSiteAndPublishHost(t *testing.T) {
 	if prov.NodeID() != LocalNodeID {
 		t.Fatalf("prov node = %q, want local", prov.NodeID())
 	}
-	if st.Site == "" || st.PublishHost == "" {
-		t.Fatalf("local state must fill site/publishHost, got %+v", st)
+	// sitePublishHost 依赖环境变量（CI 里为空），断言默认值与本地供给器口径一致，而非写死非空。
+	if st.Site != defaultSite() {
+		t.Fatalf("local state site = %q, want %q", st.Site, defaultSite())
+	}
+	if st.PublishHost != host.local.PublishHost() {
+		t.Fatalf("local state publishHost = %q, want %q", st.PublishHost, host.local.PublishHost())
+	}
+	// 已有 publishHost 必须保留，不被本地默认值覆盖。
+	_, kept, err := host.resolveProvisioner(context.Background(), "u1", desktop.PlatformFlavorUbuntu, hostStateFile{NodeID: LocalNodeID, PublishHost: "10.0.0.9:8765"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kept.PublishHost != "10.0.0.9:8765" {
+		t.Fatalf("existing publishHost must be kept, got %q", kept.PublishHost)
 	}
 }
