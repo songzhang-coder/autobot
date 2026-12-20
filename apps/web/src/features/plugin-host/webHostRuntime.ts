@@ -19,6 +19,7 @@ import { setHostPermissionSender } from './hostPermission'
 import { dispatchPluginActionProgress, dispatchPluginActionResult, rejectPendingPluginActions } from './pluginFetch'
 import { setGatewayFrameSender } from './gatewayFrame'
 import { applyHostEnvelope } from './hostEnvelope'
+import { chatStreamErrorText } from './chatStreamErrorText'
 import { chatSessions } from '@/features/chat/session/chatSessions'
 import { notifyEventFailed } from './pluginEvents'
 import { nativeBridgeMessage, registerWebNativeHandler, type NativePayload, isNativeHost } from './native'
@@ -400,7 +401,7 @@ class WebHostRuntime {
     if (obj.error === true) {
       const errSid = this.envelopeSessionId(obj, payload)
       if (!errSid || this.isForeignSession(obj, payload)) return
-      pushChatError(trim(obj.message) || '会话错误', errSid)
+      pushChatError(chatStreamErrorText(trim(obj.message) || '会话错误'), errSid)
       return
     }
     if (type === 'channel.ready') {

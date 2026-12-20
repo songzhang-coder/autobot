@@ -12,7 +12,7 @@
 
 <p align="center">简体中文 · <a href="README.en.md">English</a> · <a href="docs/quickstart.md">5 分钟上手</a> · <a href="docs/roadmap.md">路线图</a> · <a href="docs/faq.md">FAQ</a> · <a href="docs/self-hosting.md">自托管</a></p>
 
-> **最新动态**：autobot v0.2.51 已发布（[Release v0.2.51](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.51)）
+> **最新动态**：autobot v0.2.52 已发布（[Release v0.2.52](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.52)）
 
 ![autobot 工作台](docs/images/workbench-empty.png)
 

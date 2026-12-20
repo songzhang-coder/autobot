@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.52] - 2026-12-20
+
+Usability and structure batch: chat (WebSocket) error frames now map to actionable Chinese next steps, and the transcript timeline builder moved into a tested companion module.
+
+### Usability
+
+- 聊天通道错误帧不再直接显示英文原文：新增 `chatStreamErrorText()`（`apps/web/src/features/plugin-host/chatStreamErrorText.ts`），把 `{error:true,message}` 里的 `session not found` / `session is not attached` / `linux host unavailable` / `unauthenticated` / `forbidden` / `plugin action runtime is not configured` / 超时 / 网络错误映射为中文原因与下一步，未知消息保留原文并补排查建议；`webHostRuntime.ts` 错误帧统一走该函数。
+- 新增 `chatStreamErrorText.test.ts`（2 测、14 expect，先红后绿）。
+
+### Changed
+
+- Structure: `apps/web/src/features/chat/ws/ChatTranscriptStore.ts` 527 → 423 行；时间线展示 Agent 解析、事件比较与 main 时间线分块移到 `ChatTranscriptTimeline.ts`（162 行），新增纯函数 `resolveTranscriptDisplayAgent` / `compareTranscriptTimelineEvents` / `groupMainTimelineBlocks` / `buildMainTimelineBlocks`；`TranscriptTimelineEvent` 仍从原模块 re-export，行为与导出/签名不变。新增 `ChatTranscriptTimeline.test.ts`（3 测、16 expect，先红后绿）。
+
+### Docs
+
+- 版本钉与 self-hosting/quickstart/demo/roadmap 示例更新到 v0.2.52；README 中英最新动态更新到 v0.2.52（仅 Release 链接，不改动社区 issues）。
+
+### Verified
+
+- `gofmt -l` clean; `go vet` 0; `go test ./...` 36 ok / 10 no test files / 0 fail; `bun test` 551 pass / 9 skip / 0 fail (560 tests / 97 files / 1729 expect); `tsc --noEmit` 0; `build:web` OK; `bash -n` 18 files clean; `check-docker-config.sh` fail=0; `check-smoke-defaults.sh` PASS; `check-version-pins.sh` PASS (0.2.52); five workflow YAML files valid.
+
 ## [0.2.51] - 2026-12-20
 
 Usability and structure batch: workspace (remote-control) failures now explain the next action in Chinese, and `agentloop/session.go` keeps its permission bookkeeping in a tested companion file.

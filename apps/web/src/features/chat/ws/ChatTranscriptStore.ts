@@ -15,6 +15,13 @@ import {
   type ChatTranscriptSnapshotRuntime,
 } from './ChatTranscriptSnapshot'
 import { buildOperatedPathIndex } from './operatedFilePaths'
+import {
+  buildMainTimelineBlocks,
+  resolveTranscriptDisplayAgent,
+  type TranscriptTimelineBlockRaw,
+} from './ChatTranscriptTimeline'
+
+export type { TranscriptTimelineEvent } from './ChatTranscriptTimeline'
 
 /** conversation.delta 落盘的单条 run 消息。 */
 export type TranscriptRunMessage = {
@@ -71,29 +78,6 @@ type ChatTranscriptState = {
   eventClock: number
 }
 
-/** 时间线排序用的中间事件。 */
-export type TranscriptTimelineEvent = {
-  ts: string
-  arrivalSeq: number
-  fallbackOrder: number
-  runId: string
-  sourceAgent: string
-  scheduledTrigger: boolean
-  kind: 'conversation' | 'source'
-  payload: TranscriptRunMessage | TranscriptSourceAgentMessage
-  /** main run buffer 下标；直播 overlay 与槽位对齐。 */
-  bufferIndex?: number
-}
-
-/** 按 run / main segment 归并后的块。 */
-type TranscriptTimelineBlockRaw = {
-  runId: string
-  sourceAgent: string
-  items: TranscriptTimelineEvent[]
-  isMainSegment: boolean
-  segmentSeq: number
-}
-
 /** 本地用户回显（发送后、服务端 delta 到达前）。 */
 type TranscriptPendingEcho = {
   text: string
@@ -136,10 +120,7 @@ export class ChatTranscriptStore {
     sourceAgent: string,
     currentAgent: string,
   ): string {
-    const named = typeof sourceAgent === 'string' ? sourceAgent.trim() : ''
-    if (named) return named
-    if (runId === 'main') return currentAgent
-    return 'unknown-agent'
+    return resolveTranscriptDisplayAgent(runId, sourceAgent, currentAgent)
   }
 
   /** 取（必要时新建）指定 run 的消息缓冲；空/非法 runId 归一到 main。 */
@@ -316,102 +297,16 @@ export class ChatTranscriptStore {
     this.state.eventClock = 0
   }
 
-  /** 从 state 展平、排序、按 main 时间线分块。 */
+  /** 从 state 展平、排序、按 main 时间线分块（纯函数实现见 ChatTranscriptTimeline）。 */
   private buildTimelineBlocks(
     currentAgent: string,
   ): TranscriptTimelineBlockRaw[] {
-    const timelineItems: TranscriptTimelineEvent[] = []
-    let timelineFallbackOrder = 0
-    for (const [runId, runItems] of this.state.messagesByRun.entries()) {
-      if (runId !== 'main') continue
-      const live = this.state.streamByRun.get(runId)
-      const end = Math.max(runItems.length, live ? live.index + 1 : 0)
-      for (let i = 0; i < end; i++) {
-        const item = runItems[i]
-        const hasMessage = !!(item && item.message)
-        const streamOnly =
-          !hasMessage && live && live.index === i && live.text.trim() !== ''
-        if (!hasMessage && !streamOnly) continue
-        const payload: TranscriptRunMessage =
-          hasMessage && item
-            ? item
-            : {
-                message: {
-                  type: 'assistant',
-                  message: { role: 'assistant', content: [{ type: 'text', text: '' }] },
-                },
-                sourceAgent: this.resolveRunDisplayAgent(runId, '', currentAgent),
-                scheduledTrigger: false,
-                ts: '',
-                arrivalSeq: Number.MAX_SAFE_INTEGER,
-              }
-        timelineItems.push({
-          ts: typeof payload.ts === 'string' && payload.ts ? payload.ts : '',
-          arrivalSeq: Number.isInteger(payload.arrivalSeq)
-            ? payload.arrivalSeq
-            : Number.MAX_SAFE_INTEGER,
-          fallbackOrder: timelineFallbackOrder++,
-          runId: runId,
-          sourceAgent: this.resolveRunDisplayAgent(
-            runId,
-            payload.sourceAgent,
-            currentAgent,
-          ),
-          scheduledTrigger: payload.scheduledTrigger === true,
-          kind: 'conversation',
-          payload,
-          bufferIndex: i,
-        })
-      }
-    }
-    for (let i = 0; i < this.state.sourceAgentMessages.length; i++) {
-      const item = this.state.sourceAgentMessages[i]
-      if (!item || typeof item !== 'object') continue
-      const rid = typeof item.runId === 'string' && item.runId ? item.runId : 'main'
-      if (rid !== 'main') continue
-      timelineItems.push({
-        ts: typeof item.ts === 'string' && item.ts ? item.ts : '',
-        arrivalSeq: Number.isInteger(item.arrivalSeq)
-          ? item.arrivalSeq
-          : Number.MAX_SAFE_INTEGER,
-        fallbackOrder: timelineFallbackOrder++,
-        runId: 'main',
-        sourceAgent: this.resolveRunDisplayAgent('main', item.source, currentAgent),
-        scheduledTrigger: item.scheduledTrigger === true,
-        kind: 'source',
-        payload: item,
-      })
-    }
-    timelineItems.sort((a, b) => {
-      const ta = Date.parse(a.ts || '')
-      const tb = Date.parse(b.ts || '')
-      const hasTa = Number.isFinite(ta)
-      const hasTb = Number.isFinite(tb)
-      if (hasTa && hasTb && ta !== tb) return ta - tb
-      if (a.arrivalSeq !== b.arrivalSeq) return a.arrivalSeq - b.arrivalSeq
-      return a.fallbackOrder - b.fallbackOrder
+    return buildMainTimelineBlocks({
+      messagesByRun: this.state.messagesByRun,
+      streamByRun: this.state.streamByRun,
+      sourceAgentMessages: this.state.sourceAgentMessages,
+      currentAgent,
     })
-
-    const timelineBlocks: TranscriptTimelineBlockRaw[] = []
-    let mainSegmentSeq = 0
-    for (let i = 0; i < timelineItems.length; i++) {
-      const ev = timelineItems[i]
-      const prev = timelineBlocks.length
-        ? timelineBlocks[timelineBlocks.length - 1]
-        : null
-      if (prev && prev.isMainSegment) {
-        prev.items.push(ev)
-        continue
-      }
-      timelineBlocks.push({
-        runId: 'main',
-        sourceAgent: ev.sourceAgent,
-        items: [ev],
-        isMainSegment: true,
-        segmentSeq: ++mainSegmentSeq,
-      })
-    }
-    return timelineBlocks
   }
 
   /** 编排 timeline 快照：空态 / 内容态。 */
