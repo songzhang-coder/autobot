@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.59] - 2026-12-20
+
+Usability and structure batch: the desk fleet panel now explains load failures in Chinese with a retry action instead of silently showing an empty list, and host state-file handling moved into its own module without changing exported behavior.
+
+### Usability
+
+- 云桌物理机机群面板加载失败不再静默成「暂无远程 Worker」：新增 `deskFleetLoadErrorText()`（`apps/web/src/features/plugin-center/deskFleetLoadErrorText.ts`），区分 404 网关版本过旧（升级到 v0.2.59+ 后重试）、401/403 需重新登录或管理员权限、429 请求过于频繁、5xx 查网关日志、网络不可达与未知错误保留原文；`DeskFleetPanel` 错误块带「重试」按钮，成功刷新后自动清除。
+- 新增 `deskFleetLoadErrorText.test.ts`（5 测、19 次断言，先红后绿）。
+
+### Changed
+
+- Structure: `apps/server/internal/linuxhost/host.go` 661 → 618 行，拆出 `host_state.go`（55 行）：读/写用户品类云桌状态文件与 `StateOf` 独立；新增 `normalizeHostStateFile()` 统一裁剪 `DeviceID`/`NodeID`/`Site`/`PublishHost` 首尾空白。包内导出符号集合不变（61 = 61，缺失 0），新增 `host_state_test.go`（2 测，先红后绿）。
+
+### Docs
+
+- 版本钉与 quickstart / self-hosting / demo / roadmap 示例、README 中英最新动态更新到 v0.2.59（21 个版本钉文件，`pubspec.yaml` 为 `0.2.59+53`）。
+
 ## [0.2.58] - 2026-12-20
 
 Usability and structure batch: assistant plugin page load/delist failures now explain cause and next step in Chinese with a retry action, and browser CDP session/access helpers moved out of `browser_desktop.go`.

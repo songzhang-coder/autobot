@@ -12,7 +12,7 @@
 
 <p align="center"><a href="README.md">简体中文</a> · English · <a href="docs/quickstart.en.md">5-minute quickstart</a> · <a href="docs/roadmap.md">Roadmap</a> · <a href="docs/faq.md">FAQ</a> · <a href="docs/self-hosting.en.md">Self-hosting</a></p>
 
-> **Latest**: autobot v0.2.58 is out ([Release v0.2.58](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.58))
+> **Latest**: autobot v0.2.59 is out ([Release v0.2.59](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.59))
 
 ![autobot workbench](docs/images/workbench-empty.png)
 
