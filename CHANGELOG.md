@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.56] - 2026-12-20
+
+Usability and structure batch: merge/close merge-request failures now explain what to do next, agent loop text/usage helpers moved into their own file, and the open-source/compliance audit was rerun.
+
+### Usability
+
+- 「合并请求」页的「合并 / 关闭」失败不再只弹英文原文：新增 `mergeRequestActionFailureText()`（`apps/web/src/features/plugin-center/mergeRequestActionFailureText.ts`，49 行），把 401（登录失效，重新登录）/ 403（合并仅维护者可做、关闭需维护者或提交人）/ 404（可能已被合并、关闭或删除，刷新列表）/ 405 与冲突（让提交人先解决冲突）/ 网络（无法连接插件群组服务）/ 5xx（暂时不可用，稍后重试并查网关日志）翻成中文原因 + 下一步；未知错误保留原文并给排查入口。`MergeRequestsView.tsx` 的 `merge()` / `close()` catch 已接入。
+- 新增 `mergeRequestActionFailureText.test.ts`（3 测、23 expect，先红后绿）。
+
+### Changed
+
+- Structure: `apps/server/internal/agentloop/loop.go` 702 → 600 行。纯文本 / 用量辅助函数（`envelopeWithoutImages`、`failedReasonText`、`isMaxTokensStop`、`assistantFinalText`、`firstNonEmpty`、`intFromUsage`）拆到 `loop_support.go`（113 行），并新增 `normalizeStopReason()` 统一 stopReason 判定；主循环与 Session 状态仍留在 `loop.go`。导出符号集合不变（52 = 52，缺失 0）。新增 `loop_support_test.go`（6 测，先红后绿）。
+
+### Docs
+
+- 版本钉与 quickstart / self-hosting / demo / roadmap 示例、README 中英最新动态更新到 v0.2.56；README 中英相对链接 91 个（含图片）0 缺失。
+- 修正 `autobot-p57-report.md` 与 `autobot-p57-docker-report.md`：README 链接口径（审计 83 vs 独立解析 91，均 0 缺失）、Dependabot/traffic 403 归属 `c-audit.txt`、测试密钥字面量脱敏为 `<32 字符测试密钥>`。
+
 ## [0.2.55] - 2026-12-20
 
 Usability, structure and open-source hygiene batch: plugin install/update/remove failures now say what to fix, the runner stream reader moved into its own file, and the repo gained a CODEOWNERS file.

@@ -161,41 +161,6 @@ func (s *Session) emitUserText(text string, images ...ImageBlob) error {
 	return s.emitDelta("message_added", "normal", s.takeIndex(), envelopeWithoutImages(user))
 }
 
-func envelopeWithoutImages(m Message) map[string]any {
-	env := m.envelopeMap()
-	msg, _ := env["message"].(map[string]any)
-	if msg == nil {
-		return env
-	}
-	raw, _ := msg["content"].([]any)
-	if len(raw) == 0 {
-		return env
-	}
-	content := make([]any, 0, len(raw))
-	for _, item := range raw {
-		row, ok := item.(map[string]any)
-		if !ok {
-			content = append(content, item)
-			continue
-		}
-		if typ, _ := row["type"].(string); typ == "text" {
-			cp := map[string]any{}
-			for k, v := range row {
-				if k == "images" {
-					continue
-				}
-				cp[k] = v
-			}
-			content = append(content, cp)
-			continue
-		}
-		content = append(content, row)
-	}
-	msg["content"] = content
-	env["message"] = msg
-	return env
-}
-
 // persistSealedToolResults 找出悬空 tool_use，插入错误 tool_result，并写成 conversation.delta。
 func (s *Session) persistSealedToolResults(reason string) error {
 	oldUUID := map[string]struct{}{}
@@ -241,30 +206,6 @@ func (s *Session) emitVisibleError(text string) error {
 	env := msg.envelopeMap()
 	env["subtype"] = "error"
 	return s.emitDelta("message_added", "normal", s.takeIndex(), env)
-}
-
-func failedReasonText(reason, resultText string) string {
-	if text := strings.TrimSpace(resultText); text != "" {
-		return text
-	}
-	switch strings.TrimSpace(reason) {
-	// 原因码不能直接给用户看；文案与 apps/web sessionErrorText 保持一致，前端按文本去重。
-	case "model_error":
-		return "模型调用失败，请检查模型服务商配置与网络连通性后重试"
-	case "empty_output":
-		return "模型没有返回内容，请重试或换一个模型"
-	case "prompt_too_long":
-		return "上下文过长，请压缩会话或缩短输入后再试"
-	case "rate_limited":
-		return "模型请求过于频繁，请稍后再试"
-	case "max_turns":
-		return "已达最大工具轮次，未给出最终结论"
-	default:
-		if strings.TrimSpace(reason) == "" {
-			return "任务失败"
-		}
-		return reason
-	}
 }
 
 func (s *Session) finishFailedTurn(reason, resultText string) {
@@ -379,36 +320,6 @@ func (s *Session) hasPendingSteers() bool {
 
 // awaitingAnswerText 是提问后本轮结束、等待用户作答时的终态文本。
 const awaitingAnswerText = "已向用户提问，等待作答。"
-
-func isMaxTokensStop(stop string) bool {
-	switch strings.ToLower(strings.TrimSpace(stop)) {
-	case "max_tokens", "max_output_tokens", "length":
-		return true
-	default:
-		return false
-	}
-}
-
-func assistantFinalText(messages []Message) string {
-	for i := len(messages) - 1; i >= 0; i-- {
-		if messages[i].Message.Role != "assistant" {
-			continue
-		}
-		if text := strings.TrimSpace(messages[i].text()); text != "" {
-			return text
-		}
-	}
-	return ""
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if strings.TrimSpace(v) != "" {
-			return v
-		}
-	}
-	return ""
-}
 
 type pendingTool struct {
 	id        string
@@ -686,17 +597,4 @@ func (s *Session) flushTimingSegment(apiMs, toolMs int) {
 		}
 	}
 	s.addDurationMs(apiMs, toolMs)
-}
-
-func intFromUsage(v any) int {
-	switch n := v.(type) {
-	case int:
-		return n
-	case int64:
-		return int(n)
-	case float64:
-		return int(n)
-	default:
-		return 0
-	}
 }

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { closeMergeRequest, mergeMergeRequest, type MergeRequestItem } from './api'
+import { mergeRequestActionFailureText } from './mergeRequestActionFailureText'
 import { useConfirm } from './ConfirmDialog'
 import { matchQuery } from './pluginRules'
 import { emit, pluginsChanged, toast } from './plugin-sdk'
@@ -17,8 +18,6 @@ type MergeRequestsViewProps = {
   items: MergeRequestItem[]
   onChanged: () => Promise<void>
 }
-
-const errText = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
 function timeLabel(iso: string): string {
   const t = new Date(iso)
@@ -50,7 +49,7 @@ export function MergeRequestsView({ filter, searching, maintainer, username, ite
       pluginsChanged()
       toast(`已合并 ${keyOf(item)}`, 'success')
       await onChanged()
-    } catch (err) { toast('合并失败：' + errText(err), 'error') }
+    } catch (err) { toast(mergeRequestActionFailureText('merge', err), 'error') }
     finally { setPending(null) }
   }
 
@@ -62,7 +61,7 @@ export function MergeRequestsView({ filter, searching, maintainer, username, ite
       await closeMergeRequest(item)
       toast(`已关闭 ${keyOf(item)}`, 'success')
       await onChanged()
-    } catch (err) { toast('关闭失败：' + errText(err), 'error') }
+    } catch (err) { toast(mergeRequestActionFailureText('close', err), 'error') }
     finally { setPending(null) }
   }
 

@@ -3,14 +3,14 @@
 > 本文件是面向贡献者与分发者的**许可类型摘要**（只列项目名/包名与许可证类型），不是逐包全文清单，也不构成法律意见。
 > 完整汇总与合规自查结论见 [licenses/third-party-inventory.md](licenses/third-party-inventory.md)，重新扫描命令见 [licenses/README.md](licenses/README.md)，仓库根声明见 [NOTICE](../NOTICE)。
 
-统计基线：`v0.2.20` 之后（`fa42774`，2026-12-19 复扫）。
+统计基线：`v0.2.20` 之后（`fa42774`，2026-12-20 P58 复扫：Go 间接依赖增至 6 项、Bun 直接依赖版本更新到当前锁文件）。
 
 ## 结论一览
 
 | 生态 | 清单来源 | 包数 | 许可类型 | 强 copyleft |
 |---|---|---:|---|---|
 | Rust（runtime） | `apps/runtime/Cargo.lock` | 370（含本项目 1 个） | MIT / Apache-2.0 / BSD-2/3-Clause / ISC / Zlib / Unlicense / Unicode-3.0 / CDLA-Permissive-2.0 等宽松许可 | 无（`r-efi` 为 `MIT OR Apache-2.0 OR LGPL-2.1-or-later` 三选一，按 MIT/Apache-2.0 分支使用） |
-| Go（网关） | `apps/server/go.mod` | 6 直接 + 4 间接 | BSD-3-Clause / BSD-2-Clause / MIT / Apache-2.0 | 无 |
+| Go（网关） | `apps/server/go.mod` | 6 直接 + 6 间接 | BSD-3-Clause / BSD-2-Clause / MIT / Apache-2.0 | 无 |
 | Web / Bun | 根 `package.json`、`apps/web/package.json`、`bun.lock` | 直接依赖 14；安装树 111 个包 | MIT（93）/ ISC（12）/ Apache-2.0（3）/ BSD-3-Clause（1）/ CC-BY-4.0（2） | 无 |
 | Flutter 移动端 | `apps/mobile/pubspec.lock` | 60 条（hosted 56 + SDK 4） | BSD-3-Clause（50）/ MIT（3）/ Apache-2.0（3） | 无 |
 
@@ -42,8 +42,10 @@
 | `golang.org/x/sync` | v0.25.0 | BSD-3-Clause |
 | `github.com/jackc/pgpassfile` | v1.0.0 | MIT |
 | `github.com/jackc/pgservicefile` | v0.0.0-20240606120523-5a60cdf6a761 | MIT |
-| `github.com/jackc/puddle/v2` | v2.2.3 | MIT |
-| `golang.org/x/text` | v0.43.0 | BSD-3-Clause |
+| `github.com/jackc/puddle/v2` | v2.2.4 | MIT |
+| `github.com/stretchr/testify` | v1.12.1 | MIT |
+| `go.yaml.in/yaml/v3` | v3.0.6 | MIT 或 Apache-2.0（双许可，按需选择） |
+| `golang.org/x/text` | v0.45.0 | BSD-3-Clause |
 
 ## Web / Bun
 
@@ -53,15 +55,16 @@
 |---|---|---|
 | `@vscode/codicons` | 0.0.45 | CC-BY-4.0（图标/字体；代码 MIT）— 需保留署名 |
 | `caniuse-lite`（传递/构建期） | — | CC-BY-4.0 — 需保留署名 |
-| `marked` | 18.4.1 | MIT |
+| `marked` | 18.4.2 | MIT |
 | `qrcode` | 1.5.4 | MIT |
 | `react` / `react-dom` | 19.3.1 | MIT |
-| `react-router-dom` | 7.18.7 | MIT |
+| `react-router-dom` | 7.18.8 | MIT |
 | `@types/qrcode` | 1.5.6 | MIT |
 | `@types/react` | 19.3.4 | MIT |
 | `@types/react-dom` | 19.3.0 | MIT |
+| `@types/bun`（根） | 1.5.0 | MIT |
 | `@vitejs/plugin-react` | 4.7.0 | MIT |
-| `typescript`（web 与根） | 7.0.2 | Apache-2.0 |
+| `typescript`（web 与根） | 7.1.2 | Apache-2.0 |
 | `vite` | 6.4.3 | MIT |
 | `@types/bun` | 1.4.5 | MIT |
 

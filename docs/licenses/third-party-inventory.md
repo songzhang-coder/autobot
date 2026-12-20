@@ -2,7 +2,7 @@
 
 > **非法律意见声明**：本文件是工程侧对依赖清单的自动化汇总与初步分类，**不构成法律意见**，也不能替代针对具体分发方式（源码、二进制、镜像、移动端安装包）或司法辖区的专业法律意见。已完成工程合规自查结论，见文末「合规自查结论与分发义务」及仓库根 `NOTICE`；如有具体专利、出口或再分发疑问，请咨询专业律师。
 
-- 基线：`fa42774e9a0c6c5d4d3ee155846ef651d1587307`（`fa42774`，v0.2.20 之后），2026-12-19 复扫更新（Cargo.lock：`apple-cf` 0.12.0、`cpal` 0.18.2、`screencapturekit` 12.0.2；Bun：TypeScript 7.0.2、react-router-dom 7.18.7；Go 与 Flutter 依赖无变化）。
+- 基线：`fa42774e9a0c6c5d4d3ee155846ef651d1587307`（`fa42774`，v0.2.20 之后），2026-12-20 P58 复扫更新（Go 间接依赖新增 `testify`、`go.yaml.in/yaml/v3` 并更新版本；Bun 直接依赖版本对齐当前 `bun.lock`）（Cargo.lock：`apple-cf` 0.12.0、`cpal` 0.18.2、`screencapturekit` 12.0.2；Bun：TypeScript 7.0.2、react-router-dom 7.18.7；Go 与 Flutter 依赖无变化）。
 - 范围：`apps/runtime/Cargo.lock`（Rust）、`apps/server/go.mod` / `go.sum`（Go）、`apps/web/package.json` 与根 `package.json` / `bun.lock`（Bun/JS）、`apps/mobile/pubspec.yaml` / `pubspec.lock`（Flutter 移动端）。
 - 不在本表范围：构建机工具链与 SDK 本身（Go/Bun/Rust/Flutter SDK/Android SDK/Gradle 等；Flutter SDK/引擎声明见 Flutter 章节提示）、用户自行安装的 Cursor CLI 等专有二进制。
 - 本文件只保留汇总结论；自动生成的逐包全文（HTML/CSV）体积较大，不提交到仓库，按 [README.md](README.md) 的命令在本地重现。
@@ -12,7 +12,7 @@
 | 生态 | 清单位置 | 包数 | 许可结论 |
 |---|---|---:|---|
 | Rust（runtime） | `apps/runtime/Cargo.lock` | 370（含本项目 `autoai-runtime` 1 个） | 其余 369 个全部为宽松许可（MIT / Apache-2.0 / BSD / ISC / Zlib / Unlicense / Unicode-3.0 / CDLA-Permissive-2.0）；无 GPL / AGPL / SSPL。`r-efi` 提供 `MIT OR Apache-2.0 OR LGPL-2.1-or-later` 三选一，可按非 LGPL 分支使用。`openh264` / `openh264-sys2` 为 BSD-2-Clause，产物已静态包含从源码编译的 OpenH264；H.264/AVC 专利不随 BSD 授予，专利/分发结论见「合规自查结论与分发义务」。`jpeg-encoder` 含 IJG 条款需保留致谢（已入 `NOTICE`）。 |
-| Go（网关） | `apps/server/go.mod` | 6 直接 + 4 间接 | 全部宽松：BSD-3-Clause / BSD-2-Clause / MIT / Apache-2.0，无 copyleft。 |
+| Go（网关） | `apps/server/go.mod` | 6 直接 + 6 间接 | 全部宽松：BSD-3-Clause / BSD-2-Clause / MIT / Apache-2.0，无 copyleft。 |
 | Web / Bun | 根 `package.json`、`apps/web/package.json`、`bun.lock` | 直接依赖 14（含工作区根 devDependencies）；本地安装树 111 个包 | 全部为 MIT / ISC / Apache-2.0 / BSD-3-Clause / CC-BY-4.0；无 GPL / AGPL。`@vscode/codicons` 与 `caniuse-lite` 为 CC-BY-4.0，**需保留署名**（已写入仓库根 `NOTICE`）。 |
 | Flutter 移动端 | `apps/mobile/pubspec.yaml` / `pubspec.lock` | 60 条：hosted 包 56 + SDK 包 4 | 56 个 hosted 包全部宽松：BSD-3-Clause 50 / MIT 3 / Apache-2.0 3；无 MPL/LGPL/GPL 等限制性许可、无未知许可。SDK 包来自 Flutter SDK（`source: sdk`）；发布 APK/IPA 仍需保留 Flutter 引擎/SDK 与构建工具（Android NDK/Gradle/AGP/Kotlin）的声明。 |
 
@@ -119,8 +119,10 @@
 |---|---|---|
 | `github.com/jackc/pgpassfile` | v1.0.0 | MIT |
 | `github.com/jackc/pgservicefile` | v0.0.0-20240606120523-5a60cdf6a761 | MIT |
-| `github.com/jackc/puddle/v2` | v2.2.3 | MIT |
-| `golang.org/x/text` | v0.43.0 | BSD-3-Clause |
+| `github.com/jackc/puddle/v2` | v2.2.4 | MIT |
+| `github.com/stretchr/testify` | v1.12.1 | MIT |
+| `go.yaml.in/yaml/v3` | v3.0.6 | MIT 或 Apache-2.0（双许可） |
+| `golang.org/x/text` | v0.45.0 | BSD-3-Clause |
 
 ## Web / Bun
 
@@ -130,19 +132,19 @@
 |---|---|---|---|
 
 | `@vscode/codicons` | 0.0.45 | web 生产依赖 | CC-BY-4.0（图标/字体资源；代码部分 MIT） |
-| `marked` | 18.4.1 | web 生产依赖 | MIT |
+| `marked` | 18.4.2 | web 生产依赖 | MIT |
 | `qrcode` | 1.5.4 | web 生产依赖 | MIT |
 | `react` | 19.3.1 | web 生产依赖 | MIT |
 | `react-dom` | 19.3.1 | web 生产依赖 | MIT |
-| `react-router-dom` | 7.18.7 | web 生产依赖 | MIT |
+| `react-router-dom` | 7.18.8 | web 生产依赖 | MIT |
 | `@types/qrcode` | 1.5.6 | web 开发依赖 | MIT |
 | `@types/react` | 19.3.4 | web 开发依赖 | MIT |
 | `@types/react-dom` | 19.3.0 | web 开发依赖 | MIT |
 | `@vitejs/plugin-react` | 4.7.0 | web 开发依赖 | MIT |
-| `typescript` | 7.0.2 | web 开发依赖 | Apache-2.0 |
+| `typescript` | 7.1.2 | web 开发依赖 | Apache-2.0 |
 | `vite` | 6.4.3 | web 开发依赖 | MIT |
-| `@types/bun` | 1.4.5 | 根开发依赖 | MIT |
-| `typescript` | 7.0.2 | 根开发依赖 | Apache-2.0 |
+| `@types/bun` | 1.5.0 | 根开发依赖 | MIT |
+| `typescript` | 7.1.2 | 根开发依赖 | Apache-2.0 |
 
 ### 传递依赖（本地安装树统计）
 
