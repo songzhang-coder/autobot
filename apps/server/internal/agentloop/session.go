@@ -371,10 +371,7 @@ func (s *Session) AbortHard() {
 	}
 	s.mu.Lock()
 	sessionID := s.sessionID
-	pendingIDs := make([]string, 0, len(s.pendingPermData))
-	for id := range s.pendingPermData {
-		pendingIDs = append(pendingIDs, id)
-	}
+	pendingIDs := pendingPermissionIDs(s.pendingPermData)
 	s.mu.Unlock()
 	for _, id := range pendingIDs {
 		s.clearPendingPermission(id)
@@ -487,88 +484,6 @@ func (s *Session) takeEndTurnAfterTools() bool {
 	end := s.endTurnAfterTools
 	s.endTurnAfterTools = false
 	return end
-}
-
-// RespondPermission 写入权限应答。
-func (s *Session) RespondPermission(resp perm.Response) bool {
-	if s == nil || s.broker == nil {
-		return false
-	}
-	ok := s.broker.Respond(resp)
-	if ok {
-		s.clearPendingPermission(resp.RequestID)
-	}
-	return ok
-}
-
-// ReplayPendingPermissions 把仍挂起的 Ask/工具权限再推一次 permission.request。
-// 业务逻辑：浏览器切走时 listen 丢事件；切回附着后重放，恢复弹窗，避免死等。
-func (s *Session) ReplayPendingPermissions(emit func(map[string]any) error) {
-	if s == nil || emit == nil {
-		return
-	}
-	s.mu.Lock()
-	pending := make([]map[string]any, 0, len(s.pendingPermData))
-	for _, data := range s.pendingPermData {
-		if len(data) == 0 {
-			continue
-		}
-		cp := make(map[string]any, len(data))
-		for k, v := range data {
-			cp[k] = v
-		}
-		pending = append(pending, cp)
-	}
-	s.mu.Unlock()
-	for _, data := range pending {
-		_ = emit(data)
-	}
-}
-
-func (s *Session) rememberPendingPermission(data map[string]any) {
-	if s == nil || data == nil {
-		return
-	}
-	id, _ := data["requestId"].(string)
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return
-	}
-	cp := make(map[string]any, len(data))
-	for k, v := range data {
-		cp[k] = v
-	}
-	s.mu.Lock()
-	if s.pendingPermData == nil {
-		s.pendingPermData = map[string]map[string]any{}
-	}
-	s.pendingPermData[id] = cp
-	s.mu.Unlock()
-}
-
-func (s *Session) clearPendingPermission(requestID string) {
-	id := strings.TrimSpace(requestID)
-	if s == nil || id == "" {
-		return
-	}
-	s.mu.Lock()
-	delete(s.pendingPermData, id)
-	s.mu.Unlock()
-}
-
-// RespondPermissionMap 从控制面 JSON 字段写入权限应答。
-func (s *Session) RespondPermissionMap(params map[string]any) bool {
-	if params == nil {
-		return false
-	}
-	input, _ := params["updatedInput"].(map[string]any)
-	id, _ := params["requestId"].(string)
-	behavior, _ := params["behavior"].(string)
-	return s.RespondPermission(perm.Response{
-		RequestID:    strings.TrimSpace(id),
-		Behavior:     strings.TrimSpace(behavior),
-		UpdatedInput: input,
-	})
 }
 
 // MergeRuntimeEnv 把会话环境的增量写进已生效的运行时，并重建系统提示。

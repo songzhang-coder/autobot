@@ -27,6 +27,7 @@ import {
   type InstallCmds,
   type TerminalRow,
 } from './workspaceManagerModel'
+import { workspaceFailureText } from './workspaceFailureText'
 import {
   detectRuntimePlatform,
   fetchRuntimeArtifactStatus,
@@ -98,7 +99,7 @@ export function WorkspaceManager({ category, title, description }: WorkspaceMana
     try {
       await openRemoteTerminal(row.id, row.displayName)
     } catch (err) {
-      toast(err instanceof Error ? err.message : String(err), 'error')
+      toast(workspaceFailureText('打开远控', err), 'error')
     }
   }
 
@@ -116,7 +117,7 @@ export function WorkspaceManager({ category, title, description }: WorkspaceMana
       await refresh()
       if (!force) await openRemote(row)
     } catch (err) {
-      toast(err instanceof Error ? err.message : String(err), 'error')
+      toast(workspaceFailureText('启用桌面', err), 'error')
     } finally {
       setBusy(false)
     }
@@ -140,7 +141,7 @@ export function WorkspaceManager({ category, title, description }: WorkspaceMana
       )
       await refresh()
     } catch (err) {
-      toast(err instanceof Error ? err.message : String(err), 'error')
+      toast(workspaceFailureText('更新 runtime', err), 'error')
     } finally {
       setBusy(false)
     }
@@ -163,7 +164,7 @@ export function WorkspaceManager({ category, title, description }: WorkspaceMana
       toast('已解绑工作环境', 'success')
       await refresh()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(workspaceFailureText('解绑', err))
       void refresh().catch(() => undefined)
     } finally {
       setBusy(false)
@@ -187,7 +188,7 @@ export function WorkspaceManager({ category, title, description }: WorkspaceMana
       setRenameValue('')
       await refresh()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(workspaceFailureText('改名', err))
     } finally {
       setBusy(false)
     }
@@ -209,7 +210,7 @@ export function WorkspaceManager({ category, title, description }: WorkspaceMana
       const res = await createLocalTerminal()
       setInstallCmds(res.installCmds)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(workspaceFailureText('添加本机', err))
     } finally {
       setBusy(false)
     }
@@ -225,7 +226,7 @@ export function WorkspaceManager({ category, title, description }: WorkspaceMana
       toast('Ubuntu 云桌面已就绪', 'success')
       await refresh()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(workspaceFailureText('添加云桌面', err))
       void refresh().catch(() => undefined)
     } finally {
       setBusy(false)

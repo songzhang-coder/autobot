@@ -1,7 +1,7 @@
 name: autoai_mobile
 description: AutoAI Flutter client — bot main session chat + local remote-control runtime.
 publish_to: "none"
-version: 0.2.50+44
+version: 0.2.51+45
 
 environment:
   sdk: ">=3.3.0 <4.0.0"

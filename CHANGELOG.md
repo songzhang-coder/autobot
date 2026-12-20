@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.51] - 2026-12-20
+
+Usability and structure batch: workspace (remote-control) failures now explain the next action in Chinese, and `agentloop/session.go` keeps its permission bookkeeping in a tested companion file.
+
+### Usability
+
+- 远控设置里的工作环境操作失败不再直接弹后端原文：新增 `workspaceFailureText(action, error)`（`apps/web/src/features/plugin-center/workspaceFailureText.ts`），覆盖「设备离线 / 设备已不在账号下 / 登录失效 / 无权限 / 系统权限不足 / 无法连接网关」并给出下一步；打开远控、启用桌面、更新 runtime、解绑、改名、添加本机、添加云桌面 7 处接线（toast 与行内错误一致）。
+- 新增 `workspaceFailureText.test.ts`（2 测、12 expect，先红后绿）。
+
+### Changed
+
+- Structure: `apps/server/internal/agentloop/session.go` 770 → 685 行；权限挂起载荷的拷贝/排序/ID 枚举与权限应答处理移到 `session_permission.go`（127 行），新增纯函数 `clonePermissionData` / `pendingPermissionSnapshot` / `pendingPermissionIDs`（重放顺序按 requestId 稳定）。新增 `session_permission_test.go`（2 测，先红后绿）。导出方法与签名不变。
+
+### Docs
+
+- 版本钉与 self-hosting/quickstart/demo/roadmap 示例更新到 v0.2.51；README 中英最新动态更新到 v0.2.51（仅 Release 链接，不改动社区 issues）。
+
+### Verified
+
+- `gofmt -l` clean; `go vet` 0; `go test ./...` 36 ok / 10 no test files / 0 fail; `bun test` 546 pass / 9 skip / 0 fail (555 tests / 95 files / 1699 expect); `tsc --noEmit` 0; `build:web` OK (10.11s); `bash -n` 18 files clean; `check-docker-config.sh` fail=0; `check-smoke-defaults.sh` PASS; `check-version-pins.sh` PASS (0.2.51); five workflow YAML files valid.
+
 ## [0.2.50] - 2026-12-20
 
 Usability and structure batch: plugin page failures now explain the next Git/settings action in Chinese with a settings retry button, and the assistant rail is split into a list body plus tested form/list models.
