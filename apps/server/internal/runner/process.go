@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"os"
 	"strings"
 	"sync"
 	"time"
@@ -541,131 +540,6 @@ func (p *Process) settlePromptID(fallback any) any {
 		return cur
 	}
 	return fallback
-}
-
-// consumeACPFrame 处理一行 ACP stdout。done=true 表示已收到当前结算 id 的最终 response。
-func (p *Process) consumeACPFrame(
-	line []byte,
-	id any,
-	onEvent func(Event) error,
-	events []Event,
-) (done bool, out []Event, err error) {
-	out = events
-	var msg map[string]any
-	if err := json.Unmarshal(line, &msg); err != nil {
-		return false, out, nil
-	}
-	if method, ok := msg["method"].(string); ok {
-		params, ok := msg["params"].(map[string]any)
-		if !ok {
-			params = map[string]any{}
-		}
-		switch method {
-		case "session/update":
-			event := Event{Type: "acp.update", Data: params}
-			out = append(out, event)
-			if onEvent != nil {
-				if err := onEvent(event); err != nil {
-					return false, out, err
-				}
-			}
-			return false, out, nil
-		default:
-			// permission / cursor 扩展方法。
-			more, err := p.cursor.HandleAgentMethod(p, method, msg, params, onEvent)
-			out = append(out, more...)
-			return false, out, err
-		}
-	}
-	if msgID, ok := msg["id"]; ok {
-		if !sameJSONID(msgID, p.settlePromptID(id)) {
-			return false, out, nil
-		}
-		if errObj, ok := msg["error"].(map[string]any); ok {
-			message, _ := errObj["message"].(string)
-			if strings.TrimSpace(message) == "" {
-				message = "runner returned ACP error"
-			}
-			event := Event{Type: "runner.error", Error: message, Data: map[string]any{}}
-			out = append(out, event)
-			if onEvent != nil {
-				if err := onEvent(event); err != nil {
-					return false, out, err
-				}
-			}
-			return true, out, errors.New(message)
-		} else if result, ok := msg["result"].(map[string]any); ok {
-			event := Event{Type: "acp.response", Data: result}
-			out = append(out, event)
-			if onEvent != nil {
-				if err := onEvent(event); err != nil {
-					return false, out, err
-				}
-			}
-			if stop, _ := result["stopReason"].(string); strings.EqualFold(strings.TrimSpace(stop), "error") {
-				return true, out, errors.New("stopReason: error")
-			}
-		}
-		out = append(out, Event{Type: "runner.done", Data: map[string]any{}})
-		return true, out, nil
-	}
-	return false, out, nil
-}
-
-// scanNext 在独立 goroutine 中读取一行，保证 context 超时能打断等待响应的主循环。
-func (p *Process) scanNext(out chan<- scanResult) {
-	if !p.out.Scan() {
-		if err := p.out.Err(); err != nil {
-			out <- scanResult{err: err}
-			return
-		}
-		out <- scanResult{err: io.EOF}
-		return
-	}
-	out <- scanResult{line: append([]byte(nil), p.out.Bytes()...)}
-}
-
-func (p *Process) runnerFailureError(readErr error) error {
-	p.exitMu.RLock()
-	exited := p.exited
-	exitErr := p.exitErr
-	p.exitMu.RUnlock()
-
-	var err error
-	switch {
-	case readErr != nil:
-		err = normalizeRunnerReadError(readErr, exited, exitErr)
-	case exited:
-		err = formatRunnerExitError(exitErr)
-	default:
-		err = errors.New("session runner 已异常退出")
-	}
-	if p.log != nil {
-		detail := err.Error()
-		if readErr != nil && !errors.Is(readErr, io.EOF) {
-			detail = fmt.Sprintf("%s (read: %v)", detail, readErr)
-		}
-		p.log.write("failure", detail)
-	}
-	return err
-}
-
-func (p *Process) readStderr(reader io.Reader) {
-	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(make([]byte, 0, 16*1024), 1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimRight(scanner.Text(), "\r\n")
-		if strings.TrimSpace(line) == "" {
-			continue
-		}
-		if p.log != nil {
-			p.log.write("stderr", line)
-		}
-		_, _ = io.WriteString(os.Stderr, line+"\n")
-	}
-	if err := scanner.Err(); err != nil && p.log != nil {
-		p.log.write("stderr", fmt.Sprintf("read error: %v", err))
-	}
 }
 
 // killProcess 结束无响应 runner，释放 stdout 读取阻塞，下一次会话消息会新建子进程。

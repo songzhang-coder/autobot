@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.55] - 2026-12-20
+
+Usability, structure and open-source hygiene batch: plugin install/update/remove failures now say what to fix, the runner stream reader moved into its own file, and the repo gained a CODEOWNERS file.
+
+### Usability
+
+- 插件卡片「安装 / 更新 / 删除」失败不再只弹「操作失败：<原始英文>」：新增 `pluginActionFailureText()`（`apps/web/src/features/plugin-center/pluginActionFailureText.ts`，54 行），把商店 404（插件不存在）/ 409（已在当前助手安装）/ 登录失效 / 无权限 / 拉取插件仓库失败（DNS、连接拒绝、超时）/ 磁盘写入失败 / 网关 5xx / 无法连接网关等映射成中文「原因 + 下一步」（刷新商店、改点更新、重新登录、找管理员开权限、检查网关网络与 DNS、清理磁盘、查看网关日志）；未知错误保留原文并给排查入口。`usePluginActions()` 的 catch 统一接入（原 `userFacingError` 通用映射不再用于该路径）。
+- 新增 `pluginActionFailureText.test.ts`（3 测、20 expect，先红后绿）。
+
+### Changed
+
+- Structure: `apps/server/internal/runner/process.go` 752 → 626 行。runner 子进程 stdout 的 ACP 帧解析、stderr 透传与读取失败归类拆到 `process_stream.go`（154 行），并把 stopReason / error message 判定收敛为 `acpStopReasonIsError()` 与 `acpErrorMessage()` 两个可单测的小函数；进程生命周期、写帧与 Close/kill 仍在 `process.go`。导出符号集合不变（20 = 20，缺失 0）。新增 `process_stream_test.go`（2 测，先红后绿）。
+
+### Docs
+
+- Open-source hygiene: 新增 `.github/CODEOWNERS`（默认评审人 `@songzhang-coder`）；`LICENSE` / `NOTICE` / `SECURITY.md` / `CONTRIBUTING.md` / `CODE_OF_CONDUCT.md` / issue 模板 / PR 模板 / `CHANGELOG` / third-party notices 审计均存在，README 中英相对链接 83 个 0 缺失。
+- 版本钉与 self-hosting/quickstart/demo/roadmap 示例更新到 v0.2.55；README 中英最新动态更新到 v0.2.55（仅 Release 链接，不改动社区 issues）。
+- 修正上一批报告口径：`autobot-p56-report.md` 补「P57 E1 修正」（pins 绿灯 17 条 PASS 行 / 门禁自报 18、新增助手仅 `findTerminalIndex` 与 `removeTerminalAt`、11:45–11:52 CI 排查新增的 3 个 `/tmp/p56-*` 已清理）。
+
 ## [0.2.54] - 2026-12-20
 
 Usability and structure batch: plugin events that fail now explain what to do next, and the desktop terminal store was split into focused files.
