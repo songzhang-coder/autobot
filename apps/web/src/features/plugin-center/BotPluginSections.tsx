@@ -17,6 +17,7 @@ import { MergeRequestsView } from './MergeRequestsView'
 import { MyPluginsView } from './MyPluginsView'
 import { PluginCard } from './PluginCard'
 import { toast } from './plugin-sdk'
+import { pluginSectionFailureText } from './pluginSectionFailureText'
 import { matchQuery } from './pluginRules'
 import { filterSections, PluginSectionBody, toSections } from './SettingsView'
 import { usePluginActions } from './usePluginActions'
@@ -100,14 +101,12 @@ function BotPluginSectionsBody({
       const failed = [settings, local, store, requests].find((r) => r.status === 'rejected')
       setError(
         failed && failed.status === 'rejected'
-          ? failed.reason instanceof Error
-            ? failed.reason.message
-            : String(failed.reason)
+          ? pluginSectionFailureText('load', failed.reason)
           : '',
       )
       setStoreUnavailable(store.status === 'rejected' || requests.status === 'rejected')
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(pluginSectionFailureText('load', err))
     }
   }, [onPending, scope])
 
@@ -155,7 +154,7 @@ function BotPluginSectionsBody({
       toast(`已下架「${row.displayName || row.name}」`, 'success')
       await reload()
     } catch (err) {
-      toast('下架失败：' + (err instanceof Error ? err.message : String(err)), 'error')
+      toast(pluginSectionFailureText('delist', err), 'error')
     } finally {
       setDelistId('')
     }
@@ -164,9 +163,12 @@ function BotPluginSectionsBody({
   return (
     <>
       {error ? (
-        <p className="pc-error" role="alert">
-          {error}
-        </p>
+        <div className="pc-error" role="alert">
+          <p>{error}</p>
+          <button type="button" onClick={() => void reload()}>
+            重试加载
+          </button>
+        </div>
       ) : null}
       {pane === 'plugins' && !query.trim() && !sections.length && !error ? (
         <p className="pc-empty">这个助手还没有可配置的插件</p>

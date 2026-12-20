@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.58] - 2026-12-20
+
+Usability and structure batch: assistant plugin page load/delist failures now explain cause and next step in Chinese with a retry action, and browser CDP session/access helpers moved out of `browser_desktop.go`.
+
+### Usability
+
+- 助手「插件」页加载失败不再只显示后端原文：新增 `pluginSectionFailureText()`（`apps/web/src/features/plugin-center/pluginSectionFailureText.ts`），覆盖 401 登录失效（重新登录）/ 403 无权限（确认是否该助手维护者，联系管理员授权）/ 404 插件或仓库已不存在（刷新列表）/ 409 或已归档（刷新列表确认最新状态）/ 网络不可达（确认网络与网关后重试）/ 5xx 服务暂时不可用（稍后重试并查网关日志）；未知错误保留原文并给排查入口。
+- 下架插件失败提示接入同一映射；加载失败的提示块新增「重试加载」按钮。
+- 新增 `pluginSectionFailureText.test.ts`（4 测、15 次断言，先红后绿）。
+
+### Changed
+
+- Structure: `apps/server/internal/agentloop/tools/browser_desktop.go` 721 → 530 行，拆出 `browser_desktop_session.go`（214 行）：CDP 会话注册表、`cdpAccessFor()` 与浏览器会话键/清理逻辑独立成模块。
+- 新增 `normalizeBrowserSessionID()` / `browserSessionPrefix()` 纯函数统一会话 id 归一化；包内导出符号集合不变（75 = 75，缺失 0），新增 `browser_desktop_session_test.go`（2 测，先红后绿）。
+
+### Docs
+
+- 版本钉与 quickstart / self-hosting / demo / roadmap 示例、README 中英最新动态更新到 v0.2.58（21 个版本钉文件，`pubspec.yaml` 为 `0.2.58+52`）。
+
 ## [0.2.57] - 2026-12-20
 
 Usability and structure batch: feedback submit and recent-list failures now explain the cause and next step in Chinese, and assistant path helpers moved out of the kernel env file.
