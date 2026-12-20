@@ -3,6 +3,7 @@ import { fetchBots, patchEnv, type BotOption, type BotScope } from './api'
 import { useConfirm } from './ConfirmDialog'
 import { Linkify } from './Linkify'
 import { QrBox } from './QrBox'
+import { settingItemFailureText } from './settingItemFailureText'
 import { runAction as runPluginAction, toast } from './plugin-sdk'
 import type { FieldAction } from './api'
 import type { ScalarField } from './schemaFields'
@@ -80,7 +81,7 @@ export function SettingItem({ namespace, scope, category, field, initialValue, o
       setState('saved')
     } catch (err) {
       setState('idle')
-      setError(err instanceof Error ? err.message : String(err))
+      setError(settingItemFailureText('save', err))
     }
   }
 
@@ -138,11 +139,11 @@ export function SettingItem({ namespace, scope, category, field, initialValue, o
           return
         }
         if (error) {
-          setError(error)
+          setError(settingItemFailureText('poll', error))
           return
         }
       } catch (err) {
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err))
+        if (!cancelled) setError(settingItemFailureText('poll', err))
         return
       }
       handle = window.setTimeout(() => void tick(), POLL_DELAY)
@@ -184,7 +185,7 @@ export function SettingItem({ namespace, scope, category, field, initialValue, o
       toast(`${label}成功`, 'success')
       onActionDone()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(settingItemFailureText('action', err))
     } finally {
       setRunning(false)
     }
@@ -318,7 +319,7 @@ function BotSelect({ value, onPick }: { value: string; onPick: (next: string) =>
         if (!cancelled) setBots(rows.filter((row) => String(row.id || '').trim()))
       })
       .catch((err: unknown) => {
-        if (!cancelled) setLoadError(err instanceof Error ? err.message : String(err))
+        if (!cancelled) setLoadError(settingItemFailureText('loadBots', err))
       })
     return () => {
       cancelled = true

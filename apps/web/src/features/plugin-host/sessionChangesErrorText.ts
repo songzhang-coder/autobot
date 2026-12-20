@@ -21,7 +21,7 @@ export function sessionChangesErrorText(error: unknown): string {
   const prefix = '加载会话变更失败：'
 
   if (/HTTP 404|not found|does not exist|会话不存在|资源不存在/i.test(raw)) {
-    return `${prefix}会话不存在或网关未提供变更接口（${raw}）。请确认网关已升级到 v0.2.60 或更高版本、且会话仍在列表中，然后点「重试」。`
+    return `${prefix}会话不存在或网关未提供变更接口（${raw}）。请确认网关已升级到支持该接口的较新版本、且会话仍在列表中，然后点「重试」。`
   }
   if (/HTTP 401|unauthorized|invalid token|未登录|登录.*(过期|失效)/i.test(raw)) {
     return `${prefix}登录状态已失效（${raw}）。请刷新页面重新登录后再点「重试」。`

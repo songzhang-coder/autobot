@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.61] - 2026-12-20
+
+Usability and structure batch: plugin-center workspace loading and assistant setting-item save/action/QR-poll/assistant-list failures now explain the cause and next step in Chinese with a retry action, and the assistant sleep staging helpers moved out of `life.go` without changing exported behavior.
+
+### Usability
+
+- 插件中心「工作环境」加载失败不再静默成空列表：新增 `workspaceLoadFailureText()`（`apps/web/src/features/plugin-center/workspaceLoadFailureText.ts`，30 行），区分 401 登录失效（重新登录）、403 无权限（确认账号是否被移除或联系管理员授权）、404 网关缺少接口（先升级网关或重新部署）、网络不可达（确认网关进程与网络后重试）、5xx 服务暂时不可用（稍后重试并查网关日志），其他错误保留原文并给排查入口；`WorkspaceManager.tsx` 新增 `loadError`/`reloadNonce` 状态，失败块（`role="alert"`）带「重试加载」按钮，重试成功后自动清除，加载中空态不再与错误叠加。
+- 助手「设置项」保存 / 执行动作 / 刷新二维码状态 / 加载助手列表失败不再只显示后端原文：新增 `settingItemFailureText()`（`apps/web/src/features/plugin-center/settingItemFailureText.ts`，51 行），按动作给出「保存设置失败：」「执行操作失败：」「刷新二维码状态失败：」「加载助手列表失败：」前缀，并区分 401 登录失效、403 无权限（确认是否该助手维护者 / 联系管理员授权）、404 插件或设置项已不存在（刷新页面或重开设置）、429 操作过于频繁、网络不可达、5xx 服务暂时不可用、系统权限不足；未知错误保留原文并给排查入口。`SettingItem.tsx` 5 处 catch 全部接入。
+- 新增 `workspaceLoadFailureText.test.ts`（4 测）与 `settingItemFailureText.test.ts`（5 测），共 9 个用例 / 42 次断言，先红后绿；`bun x tsc --noEmit` 通过。
+
+### Changed
+
+- Structure: `apps/server/internal/bots/life.go` 661 → 545 行，拆出 `life_sleep.go`（133 行）：`pendingSleep` 暂存结构、`Sleep` / `StageSleep` / `NextPark` / `ClearStagedSleep` 等暂存 sleep 相关逻辑独立成模块；`CommitSleep` 改为调用具名助手 `takePendingSleep()` 取出并删除暂存项（调用方仍持 `sleepMu`）。包内导出符号集合不变（133 = 133，缺失 0），新增 `life_sleep_test.go`（`TestTakePendingSleep`：命中取出并删除 / 缺失返回 ok=false / nil map 返回 ok=false），`gofmt` / `go vet` / `go test ./internal/bots` 全绿。
+
+### Docs
+
+- 版本钉与 quickstart / self-hosting / demo / roadmap 示例、README 中英最新动态更新到 v0.2.61（21 个版本钉文件，`pubspec.yaml` 为 `0.2.61+55`）；`helpDocsErrorText` 与 `sessionChangesErrorText` 的 404 文案不再写死旧版本号（改为「支持该接口的较新版本」）。
+
 ## [0.2.60] - 2026-12-20
 
 Usability and structure batch: session-change and help panels now explain load failures in Chinese with a retry action, and session runtime helpers moved out of `session.go` without changing exported behavior.

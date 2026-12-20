@@ -22,7 +22,7 @@ export function helpDocsErrorText(error: unknown): string {
   const prefix = '加载已装插件用法失败：'
 
   if (/HTTP 404|not found|does not exist|资源不存在/i.test(raw)) {
-    return `${prefix}当前网关不提供插件文档接口（${raw}）。请确认网关已升级到 v0.2.60 或更高版本，然后点「重试」；${PLATFORM_DOCS_NOTE}`
+    return `${prefix}当前网关不提供插件文档接口（${raw}）。请确认网关已升级到支持该接口的较新版本，然后点「重试」；${PLATFORM_DOCS_NOTE}`
   }
   if (/HTTP 401|unauthorized|invalid token|未登录|登录.*(过期|失效)/i.test(raw)) {
     return `${prefix}登录状态已失效（${raw}）。请刷新页面重新登录后点「重试」；${PLATFORM_DOCS_NOTE}`

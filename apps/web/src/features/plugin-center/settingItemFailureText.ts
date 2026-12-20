@@ -1,0 +1,51 @@
+/**
+ * 助手设置项保存/动作/二维码轮询/助手列表加载失败的中文指引（P63-A）。
+ * 过去这些路径直接把后端英文原文塞进 error 区域；这里按动作与错误特征给出
+ * 「失败原因 + 下一步」，并保留原始信息便于排查。
+ */
+export type SettingItemFailureAction = 'save' | 'action' | 'poll' | 'loadBots'
+
+function rawText(error: unknown): string {
+  if (error instanceof Error && error.message.trim()) return error.message.trim()
+  return String(error || '').trim()
+}
+
+function actionPrefix(action: SettingItemFailureAction): string {
+  switch (action) {
+    case 'save':
+      return '保存设置失败：'
+    case 'action':
+      return '执行操作失败：'
+    case 'poll':
+      return '刷新二维码状态失败：'
+    default:
+      return '加载助手列表失败：'
+  }
+}
+
+export function settingItemFailureText(action: SettingItemFailureAction, error: unknown): string {
+  const raw = rawText(error)
+  const prefix = actionPrefix(action)
+  if (/HTTP 401|unauthorized|invalid token|session expired/i.test(raw)) {
+    return `${prefix}登录状态已失效（${raw}）。请重新登录后再试。`
+  }
+  if (/HTTP 403|forbidden/i.test(raw)) {
+    return `${prefix}当前账号没有权限（${raw}）。请确认你是该助手的维护者；无权限请联系管理员授权后重试。`
+  }
+  if (/HTTP 404|not found|no such|could not find/i.test(raw)) {
+    return `${prefix}插件或设置项已不存在（${raw}）。请刷新页面或重新打开助手设置后再试。`
+  }
+  if (/HTTP 429|too many requests|rate limit/i.test(raw)) {
+    return `${prefix}操作过于频繁（${raw}）。请稍等片刻后重试。`
+  }
+  if (/failed to fetch|load failed|networkerror|fetch failed|network request failed|network down|timeout|timed out/i.test(raw)) {
+        return `${prefix}无法连接网关（${raw}）。请确认网络可达与网关可用后重试。`
+  }
+  if (/HTTP 5\d\d|bad gateway|service unavailable|internal server error/i.test(raw)) {
+    return `${prefix}服务暂时不可用（${raw}）。请稍后重试；若持续失败请查看网关日志。`
+  }
+  if (/permission denied|operation not permitted|access denied/i.test(raw)) {
+    return `${prefix}系统权限不足（${raw}）。请确认当前账号可执行该操作后重试。`
+  }
+  return `${prefix}${raw || '未知错误'}。请稍后重试；若持续失败请查看网关日志。`
+}

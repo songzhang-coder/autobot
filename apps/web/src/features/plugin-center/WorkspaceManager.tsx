@@ -28,6 +28,7 @@ import {
   type TerminalRow,
 } from './workspaceManagerModel'
 import { workspaceFailureText } from './workspaceFailureText'
+import { workspaceLoadFailureText } from './workspaceLoadFailureText'
 import {
   detectRuntimePlatform,
   fetchRuntimeArtifactStatus,
@@ -46,8 +47,10 @@ export function WorkspaceManager({ category, title, description }: WorkspaceMana
   const [rows, setRows] = useState<TerminalRow[]>([])
   const [seeding, setSeeding] = useState(false)
   const [loading, setLoading] = useState(true)
-  const [busy, setBusy] = useState(false)
+    const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [loadError, setLoadError] = useState('')
+  const [reloadNonce, setReloadNonce] = useState(0)
   const [menuId, setMenuId] = useState('')
   const [renameId, setRenameId] = useState('')
   const [renameValue, setRenameValue] = useState('')
@@ -67,12 +70,16 @@ export function WorkspaceManager({ category, title, description }: WorkspaceMana
     setRows((res.terminals || []).map((row) => toTerminalRow(row as Record<string, unknown>)))
   }, [])
 
-  useEffect(() => {
+    useEffect(() => {
     let cancelled = false
     setLoading(true)
+    setLoadError('')
     void refresh()
+      .then(() => {
+        if (!cancelled) setLoadError('')
+      })
       .catch((err: unknown) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : String(err))
+        if (!cancelled) setLoadError(workspaceLoadFailureText(err))
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -80,7 +87,7 @@ export function WorkspaceManager({ category, title, description }: WorkspaceMana
     return () => {
       cancelled = true
     }
-  }, [refresh])
+  }, [refresh, reloadNonce])
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -284,11 +291,26 @@ export function WorkspaceManager({ category, title, description }: WorkspaceMana
             </div>
           ) : null}
         </div>
+                {loadError ? (
+          <div className="pc-setting-error-row">
+            <p className="pc-setting-error" role="alert">
+              {loadError}
+            </p>
+            <button
+              type="button"
+              className="pc-btn is-sm"
+              disabled={loading}
+              onClick={() => setReloadNonce((n) => n + 1)}
+            >
+              {loading ? '重试中…' : '重试加载'}
+            </button>
+          </div>
+        ) : null}
         {loading && !rows.length ? <p className="pc-setting-hint">加载中…</p> : null}
         {seeding && !rows.length ? (
           <p className="pc-setting-hint">正在准备云桌面…首次登录会自动创建一台。</p>
         ) : null}
-        {!loading && !rows.length && !seeding ? (
+                {!loading && !loadError && !rows.length && !seeding ? (
           <p className="pc-setting-hint">还没有工作环境。点「添加环境」新建云桌面或添加本机，再去新建助手时选择。</p>
         ) : null}
         {rows.length ? (
