@@ -31,6 +31,7 @@ import { fetchHostTerminals } from '../hostTerminalsApi'
 import { useToast } from '@/shared/ui'
 import type { HostTerminalRow } from '../hostTerminalsApi'
 import { HostBotListBody } from './HostBotListBody'
+import { botActionFailureText } from './botActionFailureText'
 import {
   botCreatePayload,
   botFormForItem,
@@ -540,7 +541,7 @@ export function useHostBotList({
         const bot = await updateBot(id, { status: botPaused(item) ? 'running' : 'paused' })
         replaceBot(bot)
       } catch (error) {
-        toast.error('更新失败: ' + String(error instanceof Error ? error.message : error))
+        toast.error(botActionFailureText('toggle', error))
       } finally {
         setBusyId('')
       }
@@ -559,7 +560,7 @@ export function useHostBotList({
         await deleteBot(id)
         toast.success('已删除助手')
       } catch (error) {
-        toast.error('删除失败: ' + String(error instanceof Error ? error.message : error))
+        toast.error(botActionFailureText('delete', error))
         void refresh().catch(() => undefined)
         setBusyId('')
         return
@@ -682,7 +683,7 @@ export function useHostBotList({
       )
     } catch (error) {
       if (existing) replaceBot({ ...existing, migrating: false })
-      toast.error('迁移失败: ' + String(error instanceof Error ? error.message : error))
+      toast.error(botActionFailureText('migrate', error))
     } finally {
       setMigrating(false)
     }

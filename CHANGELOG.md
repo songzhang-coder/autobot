@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.64] - 2026-12-20
+
+Usability and structure batch: assistant pause/resume, delete and workspace-migration failures now explain the cause and next step in Chinese, bot runtime-sync helpers moved out of `bot_serve.go` without changing exported behavior, and the v0.2.63 CHANGELOG line-count typo (`workspace_cwd.go` baseline 650, not 652) is corrected.
+
+### Usability
+
+- 助手列表的暂停/恢复、删除、迁移工作区失败不再只拼接后端原始错误：新增 `botActionFailureText()`（`apps/web/src/features/plugin-host/widgets/botActionFailureText.ts`，58 行），区分 401 登录失效（重新登录）、403 无权限（确认维护权限 / 管理员）、404 助手不存在（刷新列表）、工作区不可用（重新选择工作区）、409 冲突（刷新）、助手忙碌（稍后重试）、429 频繁（稍等）、网络不可达/超时、5xx 服务暂时不可用，其他错误保留原文并给排查入口；`HostBotList.tsx` 的 `togglePause` / `removeBot` / `migrateWorkspace` 三处 catch 接入。
+- 新增 `botActionFailureText.test.ts`（5 测 / 23 断言，先红后绿）；`bun x tsc --noEmit` 通过。
+
+### Changed
+
+- Structure: `apps/server/internal/channel/bot_serve.go` 647 → 445 行，拆出 `bot_runtime_sync.go`（212 行）：bot 运行时常驻刷新（`SyncBotRuntime`、`kickBotRuntimeSync`、`runBotRuntimeSync`、`syncBotServeRuntime`、`rememberBotBundle`、`cachedBotBundle`、`noteUserSpoke`、`patchBotServeEnv` 等）独立成文件；包内导出符号集合不变（108 = 108，缺失 0），新增 `bot_runtime_sync_test.go`（22 行，`TestBotRuntimeNeedsFullSyncEmptyAndUnrelated`），`gofmt` / `go vet` / `go test ./internal/channel` 全绿。
+
+### Docs
+
+- 修正 v0.2.63 CHANGELOG 中 `workspace_cwd.go` 基线行数笔误（650 → 529，原写 652）；版本钉与 quickstart / self-hosting / demo / roadmap 示例、README 中英最新动态更新到 v0.2.64（21 个版本钉文件，`pubspec.yaml` 为 `0.2.64+58`）。
+
 ## [0.2.63] - 2026-12-20
 
 Usability, contributor and structure batch: merged external contribution PR #18 adding `--json` output to `scripts/smoke.sh` (documented with copy-paste examples), context-usage panel load failures now explain the cause and next step in Chinese, and workspace cwd search helpers moved out of `workspace_cwd.go` without changing exported behavior.
