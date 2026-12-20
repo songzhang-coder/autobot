@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.68] - 2026-12-21
+
+Usability and structure batch: embedded plugin pages and workbench file/folder opening now explain failures in Chinese with a next step, and the desktop terminal handlers moved out of `desktop/module.go` without changing exported behavior.
+
+### Usability
+
+- 插件内容页（embed）iframe 加载失败不再只显示「插件页面加载失败：{英文原文}」：新增 `pluginFrameLoadFailureText()`（`apps/web/src/features/plugin-host/widgets/pluginFrameLoadFailureText.ts`，35 行），区分 401 登录失效（重新登录后刷新页面）、403 无权限（确认插件已启用并联系管理员）、404 入口或插件不存在（刷新页面或从插件商店重装）、请求超时、无法连接网关、5xx 服务暂时不可用，兜底保留原始细节并提示重试；`PluginEmbedHost.tsx` 接入（307 行），错误空态支持点击重试（重新拉取插件页面地址）。
+- 聊天里打开文件 / 定位目录失败不再直接弹 `error.message`：新增 `workbenchFileOpenFailureText()`（`apps/web/src/features/workbench/workbenchFileOpenFailureText.ts`，40 行），按 `open` / `reveal` 区分文件或目录不存在（刷新文件列表/文件树后重试）、登录失效、无权限、超时、网关不可达与 5xx；`ChatRepoFacade.ts` 两处接入（69 行），其中「文件不存在」仍保留警告级别提示。
+- 新增 `pluginFrameLoadFailureText.test.ts`（3 测 / 11 断言）与 `workbenchFileOpenFailureText.test.ts`（3 测 / 12 断言），均先红后绿；`bun x tsc --noEmit` 通过；相关目录复跑 319 测 / 58 文件通过。
+
+### Changed
+
+- Structure: `apps/server/internal/desktop/module.go` 551 → 329 行，拆出 `module_terminals.go`（233 行）：终端列表/新建（`handleTerminals`、`handleCreateTerminal`）、按 ID 改名/解绑/自更新（`handleTerminalByID`）、`listTerminalMaps`、`terminalToMap`、`OnUserReady`、`seedPlatformDesktop` 独立成文件；包内非测试导出符号集合不变（292 = 292，diff 0），新增 `module_terminals_test.go`（68 行，4 个测试），`gofmt` / `go vet` / `go test ./internal/desktop/...` 全绿，并在 `env -i` 下复跑通过。
+
+### Docs
+
+- 版本钉与 quickstart / self-hosting / demo / roadmap 示例、README 中英最新动态更新到 v0.2.68（21 个版本钉文件，`pubspec.yaml` 为 `0.2.68+62`）。
+
 ## [0.2.67] - 2026-12-21
 
 Usability and structure batch: the assistant bot timeline first-screen load and avatar image picking now explain the cause and next step in Chinese, and the session replay/view helpers moved out of `session/module.go` without changing exported behavior.

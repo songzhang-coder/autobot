@@ -2,6 +2,8 @@ import { httpOriginForApi } from '@/shared/api'
 import { openFileInThisWindow, revealFolderInThisWindow } from '@/features/plugin-host/filesNavigateUi'
 import { getCurrentSessionId, getCurrentWorkspaceUserId } from './WorkbenchRuntime'
 import { appNotifyController } from './AppNotifyController'
+import { workbenchFileOpenFailureText } from './workbenchFileOpenFailureText'
+
 
 type ChatRepoFacade = {
   buildUrl: (kind: string, params?: Record<string, unknown>) => string
@@ -37,10 +39,11 @@ function cwdApiUrl(kind: string, params?: Record<string, unknown>): string {
 async function openFileAt(path: string, line?: number): Promise<void> {
   try {
     await openFileInThisWindow(path, line)
-  } catch (err) {
+    } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    if (msg.includes('文件不存在')) appNotifyController.warn(msg)
-    else appNotifyController.error(msg)
+    const text = workbenchFileOpenFailureText('open', err)
+    if (msg.includes('文件不存在')) appNotifyController.warn(text)
+    else appNotifyController.error(text)
   }
 }
 
@@ -48,7 +51,7 @@ async function openFolderAt(dir: string): Promise<void> {
   try {
     await revealFolderInThisWindow(dir)
   } catch (err) {
-    appNotifyController.error(err instanceof Error ? err.message : String(err))
+    appNotifyController.error(workbenchFileOpenFailureText('reveal', err))
   }
 }
 

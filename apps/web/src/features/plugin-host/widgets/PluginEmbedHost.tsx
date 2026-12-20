@@ -20,6 +20,8 @@ import { PluginStreamRelay } from '../pluginBridge'
 import { serveHostRequest, type HostSession } from '../hostRpc'
 import { HOST_HANDLERS } from '../hostHandlers'
 import { contextSync } from '../pluginEmbedEnv'
+import { pluginFrameLoadFailureText } from './pluginFrameLoadFailureText'
+
 
 function filesNavigatePush(nav: FilesNavigate): { file?: string; line?: number; dir?: string } {
   if (nav.kind === 'open') {
@@ -111,8 +113,9 @@ export function PluginEmbedHost({
   const toast = useToast()
   const entry = String(view.content?.entry || '').trim()
   const terminal = tabTerminal(ctx)
-  const [frame, setFrame] = useState<PluginFrame | null>(null)
+    const [frame, setFrame] = useState<PluginFrame | null>(null)
   const [frameError, setFrameError] = useState('')
+  const [frameReload, setFrameReload] = useState(0)
   const pluginOrigin = frame?.origin || ''
   /** 首次换到签名页用的终端；全局页签切会话后沿用，避免 iframe 重载。 */
   const loadTerminalRef = useRef('')
@@ -136,13 +139,13 @@ export function PluginEmbedHost({
       .then((next) => {
         if (!cancelled) setFrame(next)
       })
-      .catch((err: unknown) => {
-        if (!cancelled) setFrameError(err instanceof Error ? err.message : String(err))
+            .catch((err: unknown) => {
+        if (!cancelled) setFrameError(pluginFrameLoadFailureText(err))
       })
     return () => {
       cancelled = true
     }
-  }, [view.pluginId, entry, terminal, frame])
+  }, [view.pluginId, entry, terminal, frame, frameReload])
 
   /** 只向插件源投递：iframe 被导航到别处时消息不会泄露。 */
   const postToPlugin = (msg: unknown, transfer?: Transferable[]) => {
@@ -261,8 +264,19 @@ export function PluginEmbedHost({
   if (!entry || !view.pluginId) {
     return <EmptyState>embed 缺少 content.entry 或 pluginId</EmptyState>
   }
-  if (frameError) {
-    return <EmptyState>插件页面加载失败：{frameError}</EmptyState>
+    if (frameError) {
+    return (
+      <EmptyState
+        variant="error"
+        onClick={() => {
+          setFrameError('')
+          setFrame(null)
+          setFrameReload((n) => n + 1)
+        }}
+      >
+        {frameError}（点击重试）
+      </EmptyState>
+    )
   }
   if (!frame) {
     return <EmptyState>插件页面加载中…</EmptyState>
