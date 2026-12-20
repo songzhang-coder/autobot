@@ -7,6 +7,7 @@ import { useChatSession } from '@/features/chat/session/hooks'
 import { formatWakeAt, type BotTask } from '../botListApi'
 import { pinHostChatSession, unpinHostChatSession } from '../hostChatBind'
 import { postNative } from '../native'
+import { botTimelineDetailErrorText } from './botTimelineDetailErrorText'
 import { HostBotChildDetail } from './HostBotChildDetail'
 import { HostBotEntryDetail } from './HostBotEntryDetail'
 import { loadBotRoundUnits } from './loadBotRoundUnits'
@@ -243,7 +244,7 @@ export function HostBotTimeline({
       })
       .catch((err) => {
         if (abort.signal.aborted) return
-        setDetailError(err instanceof Error ? err.message : String(err))
+        setDetailError(botTimelineDetailErrorText(err))
         setDetailLoading(false)
       })
     return () => abort.abort()

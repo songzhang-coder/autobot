@@ -3,6 +3,7 @@
  */
 import { useEffect, useMemo, useState } from 'react'
 import { runPluginAction } from '../pluginFetch'
+import { botTaskFormFailureText } from './botTaskFormFailureText'
 
 export type BotFormQuestion = {
   question?: string
@@ -139,7 +140,7 @@ export function HostBotImForm({ sessionId, callId, title, questions, onDone }: H
       setDone(true)
       onDone?.()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      setError(botTaskFormFailureText(e))
     } finally {
       setBusy(false)
     }

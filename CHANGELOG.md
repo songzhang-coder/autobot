@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.66] - 2026-12-21
+
+Usability and structure batch: bot timeline entry detail and task form submission failures now explain the cause and next step in Chinese, Linux host publish-port allocation and provisioner selection moved out of `linuxhost/host.go` without changing exported behavior, and the third-party license summary no longer lists a stale duplicate `@types/bun` row.
+
+### Usability
+
+- 助手本尊时间线里「加载时间线条目详情」失败不再直接显示原始错误：新增 `botTimelineDetailErrorText()`（`apps/web/src/features/plugin-host/bot-timeline/botTimelineDetailErrorText.ts`，38 行），区分 401 登录失效（重新登录）、403 无权限（确认会话归属）、404 条目已归档/清理（关闭后刷新时间线）、429 频繁（稍等）、超时、网络不可达、5xx 服务暂时不可用，其他错误保留原文并提示查看网关日志；`HostBotTimeline.tsx` 详情加载失败处接入。
+- 助手时间线里的问答表单「提交回答」失败不再只显示原始错误：新增 `botTaskFormFailureText()`（`apps/web/src/features/plugin-host/bot-timeline/botTaskFormFailureText.ts`，41 行），除上述分类外另区分 404 会话或提问已不存在（关闭面板重新打开会话）与 409 已被回答/已过期（刷新会话查看最新状态），兜底文案提示可重试「提交」或点击「跳过」；`HostBotImForm.tsx` 提交失败处接入。
+- 新增 `botTimelineDetailErrorText.test.ts`（3 测 / 13 断言）与 `botTaskFormFailureText.test.ts`（3 测 / 13 断言），均先红后绿；`bun x tsc --noEmit` 通过。
+
+### Changed
+
+- Structure: `apps/server/internal/linuxhost/host.go` 618 → 483 行，拆出 `host_provision.go`（151 行）：bot 发布端口分配与供给器选择（`AllocateBotPublishPort`、`listPublishPorts`、`resolveProvisioner`、`assignFirstProvisioner`、`stickyRemoteProvisioner`、`waitStickyWorker`、`ProvisionerFor`）独立成文件；新增未导出 `isLocalNode()` 统一空节点与 `LocalNodeID` 判断并复用于两处；包内导出符号集合不变（18 = 18，diff 0），新增 `host_provision_test.go`（71 行，4 个测试），`gofmt` / `go vet` / `go test ./internal/linuxhost` 全绿。
+
+### Docs
+
+- 合规：`docs/third-party-licenses.md` 删除重复且过期的 `@types/bun 1.4.5` 行（根 `package.json` 已钉 `^1.5.0`、`bun.lock` 实装 `1.5.0`）；全仓 52 篇 md 相对链接 194 / 外链 24 / missing 0，第三方许可表 23 行与 go.mod / Cargo / package.json / bun.lock 全部一致。
+- 版本钉与 quickstart / self-hosting / demo / roadmap 示例、README 中英最新动态更新到 v0.2.66（21 个版本钉文件，`pubspec.yaml` 为 `0.2.66+60`）。
+
 ## [0.2.65] - 2026-12-21
 
 Usability and structure batch: assistant settings option lists (workspace, model, channel, wake, bot list) and bot IM history/attachment load failures now explain the cause and next step in Chinese, and the voice bridge client-control normalization moved out of `voice/hub.go` without changing exported behavior.
