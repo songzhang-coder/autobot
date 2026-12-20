@@ -1055,3 +1055,15 @@ select.pc-input {
   white-space: pre-wrap;
   word-break: break-all;
 }
+
+
+.pc-setting-error-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.pc-setting-error-row .pc-setting-error {
+  flex: 1;
+  min-width: 0;
+}

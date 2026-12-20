@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.50] - 2026-12-20
+
+Usability and structure batch: plugin page failures now explain the next Git/settings action in Chinese with a settings retry button, and the assistant rail is split into a list body plus tested form/list models.
+
+### Usability
+
+- 插件「提交合并请求」失败不再只显示英文 Git 输出：新增 `mergeRequestFailureText()`（`apps/web/src/features/plugin-center/pluginFailureText.ts`），对「不是 Git 仓库 / 未配置可推送远端 / 推送鉴权失败 / 远端已有新提交」给出下一步中文指引，其它失败保留原因并提示检查网络、远端与权限；`MyPluginsView` 提交失败 toast 接入。
+- 插件设置加载失败新增行内「重试加载」按钮，并把错误经 `settingsLoadFailureText()` 转成「插件设置加载失败：…；可点击『重试加载』重新读取…」，`SettingsView` 接入。
+- 新增 `pluginFailureText.test.ts`（2 测、8 expect，先红后绿）。
+
+### Changed
+
+- Structure: `apps/web/src/features/plugin-host/widgets/HostBotList.tsx` 831 → 791 lines. 助手左栏列表体拆到 `HostBotListBody.tsx`（76 行）；显示条件抽到 `hostBotListModel.ts`（9 行，+13 行测试）；列表项 ↔ 表单值 ↔ 创建/更新载荷与校验/错误文案抽到 `hostBotSettingsForm.ts`（112 行，+49 行测试）。导出 `useHostBotList`、`HOST_BOT_DRAWER_ID` 与类型签名不变。
+
+### Docs
+
+- 版本钉与 self-hosting/quickstart/demo/roadmap 示例更新到 v0.2.50；README 中英最新动态更新到 v0.2.50（仅 Release 链接，不改动社区 issues）。
+
+### Verified
+
+- `gofmt -l` clean; `go vet` 0; `go test ./...` all pass; `bun test` all pass (544 pass / 9 skip / 0 fail); `tsc --noEmit` 0; `build:web` OK; `bash -n` clean; `check-docker-config.sh` fail=0; `check-smoke-defaults.sh` PASS; `check-version-pins.sh` PASS (0.2.50); five workflow YAML files valid.
+
 ## [0.2.49] - 2026-12-20
 
 Usability and structure batch: model settings now show a three-step first-use guide and a retry action when loading fails, and `ChatSession` keeps its scroll timeline behavior in focused model files.

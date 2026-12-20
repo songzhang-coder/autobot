@@ -6,6 +6,7 @@ import { ManagedListEditor } from './ManagedListEditor'
 import { SettingItem } from './SettingItem'
 import { WorkspaceManager } from './WorkspaceManager'
 import { splitSchema, type CollectionField, type ScalarField } from './schemaFields'
+import { settingsLoadFailureText } from './pluginFailureText'
 
 /** 一个插件设置分区：由一条设置贡献拆出的普通字段与集合字段。 */
 export type Section = {
@@ -212,9 +213,14 @@ export function PluginSectionBody({ section, scope }: { section: VisibleSection;
   return (
     <>
       {error ? (
-        <p className="pc-setting-error" role="alert">
-          {error}
-        </p>
+        <div className="pc-setting-error-row">
+          <p className="pc-setting-error" role="alert">
+            {settingsLoadFailureText(error)}
+          </p>
+          <button type="button" className="pc-btn is-sm" onClick={reload}>
+            重试加载
+          </button>
+        </div>
       ) : null}
       {section.scalars
         .filter((f) => f.widget === 'workspaces')

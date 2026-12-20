@@ -4,8 +4,7 @@ import { useConfirm } from './ConfirmDialog'
 import { emit, toast } from './plugin-sdk'
 import { PluginCard } from './PluginCard'
 import { matchQuery, type PluginAction } from './pluginRules'
-
-const errText = (err: unknown) => (err instanceof Error ? err.message : String(err))
+import { mergeRequestFailureText } from './pluginFailureText'
 
 /** 终端级事件与状态的中文标签；未知事件名原样显示。 */
 const TERMINAL_EVENT_LABEL: Record<string, string> = {
@@ -111,7 +110,7 @@ export function MyPluginsView({ scope, query, rows, busyId, configurable, onActi
       const url = await submitMergeRequest(row.name, title, scope)
       toast(url ? `已提交合并请求：${url}` : '已推送，合并请求已创建', 'success')
       await onChanged()
-    } catch (err) { toast('提交失败：' + errText(err), 'error') }
+    } catch (err) { toast(mergeRequestFailureText(err), 'error') }
     finally { setSubmitting('') }
   }
 

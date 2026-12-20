@@ -6,18 +6,13 @@ import {
   type ReactNode,
 } from 'react'
 import {
-  botAvatarOf,
-  botChannelSlotsOf,
   botDutyOf,
   botIdForSession,
   botIdOf,
   botListTitle,
-  botModelProviderIdOf,
   botPaused,
   botSessionIdOf,
-  botSubtaskModelProviderIdsOf,
   botTasksOf,
-  botWakeSlotsOf,
   botWorkspaceDeviceLabelOf,
   botWorkspaceDeviceOf,
   createBot,
@@ -33,9 +28,17 @@ import { chatSessions } from '@/features/chat/session/chatSessions'
 import { subscribeBotWakeChanged } from '../botWakeBus'
 import { postNative } from '../native'
 import { fetchHostTerminals } from '../hostTerminalsApi'
-import { Codicon, Tooltip, useToast } from '@/shared/ui'
+import { useToast } from '@/shared/ui'
 import type { HostTerminalRow } from '../hostTerminalsApi'
-import { HostBotRailItem } from './HostBotRailItem'
+import { HostBotListBody } from './HostBotListBody'
+import {
+  botCreatePayload,
+  botFormForItem,
+  botSubmitErrorText,
+  botUpdatePayload,
+  botWorkspaceValidationError,
+  type HostBotFormValues,
+} from './hostBotSettingsForm'
 import {
   loadChannelSlotOptions,
   loadModelProviderOptions,
@@ -408,6 +411,34 @@ export function useHostBotList({
     [bots],
   )
 
+  const formValues = (): HostBotFormValues => ({
+    title: editTitle,
+    duty: editDuty,
+    avatar: editAvatar,
+    modelProviderId: editModelProviderId,
+    subtaskModelProviderIds: editSubtaskModelProviderIds,
+    fastMode: editFastMode,
+    channelSlots: editChannelSlots,
+    wakeSlots: editWakeSlots,
+    workspaceDevice: editWorkspaceDevice,
+    currentWorkspaceDevice,
+    currentWorkspaceLabel,
+  })
+
+  const applyForm = (form: HostBotFormValues) => {
+    setEditTitle(form.title)
+    setEditDuty(form.duty)
+    setEditAvatar(form.avatar)
+    setEditModelProviderId(form.modelProviderId)
+    setEditSubtaskModelProviderIds(form.subtaskModelProviderIds)
+    setEditFastMode(form.fastMode)
+    setEditChannelSlots(form.channelSlots)
+    setEditWakeSlots(form.wakeSlots)
+    setEditWorkspaceDevice(form.workspaceDevice)
+    setCurrentWorkspaceDevice(form.currentWorkspaceDevice)
+    setCurrentWorkspaceLabel(form.currentWorkspaceLabel)
+  }
+
   const openCreate = useCallback(() => {
     setModalMode('create')
     setEditId('')
@@ -441,21 +472,9 @@ export function useHostBotList({
     const id = botIdOf(item)
     if (!id) return
     const tabTitle = botListTitle(item) || '助手设置'
-    const device = botWorkspaceDeviceOf(item)
-    const label = botWorkspaceDeviceLabelOf(item) || device
     setModalMode('edit')
     setEditId(id)
-    setEditTitle(botListTitle(item))
-    setEditDuty(botDutyOf(item))
-    setEditAvatar(botAvatarOf(item))
-    setEditModelProviderId(botModelProviderIdOf(item))
-    setEditSubtaskModelProviderIds(botSubtaskModelProviderIdsOf(item))
-    setEditFastMode(Boolean(item.fastMode))
-    setEditChannelSlots(botChannelSlotsOf(item))
-    setEditWakeSlots(botWakeSlotsOf(item))
-    setEditWorkspaceDevice(device)
-    setCurrentWorkspaceDevice(device)
-    setCurrentWorkspaceLabel(label)
+    applyForm(botFormForItem(item))
     revealSettingsTab('edit', tabTitle)
     void refreshModelOptions(botSessionIdOf(item) || currentSessionId)
     void refreshChannelSlotOptions(botSessionIdOf(item) || currentSessionId, id)
@@ -463,19 +482,7 @@ export function useHostBotList({
     void loadWorkspaceOptions()
     try {
       const fresh = await fetchBot(id)
-      const freshDevice = botWorkspaceDeviceOf(fresh)
-      const freshLabel = botWorkspaceDeviceLabelOf(fresh) || freshDevice
-      setEditTitle(botListTitle(fresh))
-      setEditDuty(botDutyOf(fresh))
-      setEditAvatar(botAvatarOf(fresh))
-      setEditModelProviderId(botModelProviderIdOf(fresh))
-      setEditSubtaskModelProviderIds(botSubtaskModelProviderIdsOf(fresh))
-      setEditFastMode(Boolean(fresh.fastMode))
-      setEditChannelSlots(botChannelSlotsOf(fresh))
-      setEditWakeSlots(botWakeSlotsOf(fresh))
-      setEditWorkspaceDevice(freshDevice)
-      setCurrentWorkspaceDevice(freshDevice)
-      setCurrentWorkspaceLabel(freshLabel)
+      applyForm(botFormForItem(fresh))
       replaceBot(fresh)
       revealSettingsTab('edit', botListTitle(fresh) || tabTitle)
       void refreshModelOptions(botSessionIdOf(fresh) || currentSessionId)
@@ -575,14 +582,11 @@ export function useHostBotList({
 
   const submitModal = useCallback(async () => {
     if (saving || migrating || creatingRef.current) return
+    const target = String(editWorkspaceDevice || '').trim()
     if (modalMode === 'create') {
-      const target = String(editWorkspaceDevice || '').trim()
-      if (!target) {
-        toast.error(
-          workspaceOptions.length
-            ? '请选择工作环境'
-            : '请先在远控设置添加可用环境，再创建助手',
-        )
+      const validation = botWorkspaceValidationError(workspaceOptions.length, target)
+      if (validation) {
+        toast.error(validation)
         return
       }
     }
@@ -590,18 +594,7 @@ export function useHostBotList({
     setSaving(true)
     try {
       if (modalMode === 'create') {
-        const target = String(editWorkspaceDevice || '').trim()
-        let bot = await createBot({
-          title: editTitle,
-          duty: editDuty,
-          avatarUrl: editAvatar,
-          modelProviderId: editModelProviderId,
-          subtaskModelProviderIds: editSubtaskModelProviderIds,
-          channelSlots: editChannelSlots,
-          wakeSlots: editWakeSlots,
-          workspaceDevice: target,
-          workspaceDeviceLabel: workspaceLabelOf(target),
-        })
+        let bot = await createBot(botCreatePayload(formValues(), workspaceLabelOf(target)))
         if (editFastMode) {
           bot = await updateBot(botIdOf(bot), { fastMode: true })
         }
@@ -614,16 +607,7 @@ export function useHostBotList({
         await activate(bot)
       } else {
         if (!editId) return
-        const bot = await updateBot(editId, {
-          title: editTitle,
-          duty: editDuty,
-          avatarUrl: editAvatar,
-          modelProviderId: editModelProviderId,
-          subtaskModelProviderIds: editSubtaskModelProviderIds,
-          fastMode: editFastMode,
-          channelSlots: editChannelSlots,
-          wakeSlots: editWakeSlots,
-        })
+        const bot = await updateBot(editId, botUpdatePayload(formValues()))
         replaceBot({
           ...bot,
           workspaceDevice: currentWorkspaceDevice || botWorkspaceDeviceOf(bot),
@@ -633,10 +617,7 @@ export function useHostBotList({
         dismissSettingsTab()
       }
     } catch (error) {
-      toast.error(
-        (modalMode === 'create' ? '创建失败: ' : '保存失败: ') +
-          String(error instanceof Error ? error.message : error),
-      )
+      toast.error(botSubmitErrorText(modalMode, error))
     } finally {
       creatingRef.current = false
       setSaving(false)
@@ -717,55 +698,29 @@ export function useHostBotList({
     workspaceLabelOf,
   ])
 
-  const createBotItem =
-    loggedIn && user ? (
-      <Tooltip content="新建助手" placement="right">
-        <button
-          type="button"
-          className="host-bot-rail-avatar host-bot-rail-add"
-          id="btnHostBotAdd"
-          aria-label="新建助手"
-          onClick={openCreate}
-        >
-          <span className="host-bot-rail-add-face" aria-hidden>
-            <Codicon name="add" size={18} />
-          </span>
-        </button>
-      </Tooltip>
-    ) : null
-
   const body: ReactNode = (
-    <div className="host-list-body host-bot-list-body is-rail-collapsed">
-      {loggedIn && user && !(loading && !bots.length) ? (
-        <>
-          {bots.map((item) => {
-            const id = botIdOf(item)
-            return (
-              <HostBotRailItem
-                key={id}
-                item={item}
-                terminal={terminalsById[botWorkspaceDeviceOf(item)]}
-                activeSession={activeSession}
-                busy={busyId === id}
-                onActivate={() => {
-                  void activate(item)
-                }}
-                onTogglePause={() => {
-                  void togglePause(item)
-                }}
-                onSettings={() => {
-                  void openEditItem(item)
-                }}
-                onRemove={() => {
-                  void removeBot(item)
-                }}
-              />
-            )
-          })}
-          {createBotItem}
-        </>
-      ) : null}
-    </div>
+    <HostBotListBody
+      loggedIn={!!loggedIn}
+      user={user}
+      loading={loading}
+      bots={bots}
+      terminalsById={terminalsById}
+      activeSession={activeSession}
+      busyId={busyId}
+      onActivate={(item) => {
+        void activate(item)
+      }}
+      onTogglePause={(item) => {
+        void togglePause(item)
+      }}
+      onSettings={(item) => {
+        void openEditItem(item)
+      }}
+      onRemove={(item) => {
+        void removeBot(item)
+      }}
+      onCreate={openCreate}
+    />
   )
 
   const settingsModal: ReactNode = (
