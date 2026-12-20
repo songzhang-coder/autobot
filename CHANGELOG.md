@@ -13,7 +13,7 @@ Usability and structure batch: plugin events that fail now explain what to do ne
 
 ### Usability
 
-- 插件事件失败不再只弹英文原文：新增 `pluginEventErrorText()`（`apps/web/src/features/plugin-host/pluginEventErrorText.ts`，77 行），把「没有插件处理该事件 / 登录过期 / 无权限 / 与进行中的同名操作冲突 / 网关超时 / 连不上网关 / 目标插件已被卸载」等映射成中文原因与下一步（安装或启用插件、重新登录、确认网关进程与网络、稍后重试、查看网关日志）；未知英文原因保留原文并补排查建议，已是中文的消息原样返回。`emitFromUi()`（界面点击触发）与 `notifyEventFailed()`（后台订阅者失败）两条路径统一接入（`pluginEvents.ts` 2 处）。
+- 插件事件失败不再只弹英文原文：新增 `pluginEventErrorText()`（`apps/web/src/features/plugin-host/pluginEventErrorText.ts`，62 行），把「没有插件处理该事件 / 登录过期 / 无权限 / 与进行中的同名操作冲突 / 网关超时 / 连不上网关 / 目标插件已被卸载」等映射成中文原因与下一步（安装或启用插件、重新登录、确认网关进程与网络、稍后重试、查看网关日志）；未知英文原因保留原文并补排查建议，已是中文的消息原样返回。`emitFromUi()`（界面点击触发）与 `notifyEventFailed()`（后台订阅者失败）两条路径统一接入（`pluginEvents.ts` 2 处）。
 - 新增 `pluginEventErrorText.test.ts`（5 测、17 expect，先红后绿）。
 
 ### Changed
