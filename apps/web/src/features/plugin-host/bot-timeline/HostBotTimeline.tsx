@@ -8,6 +8,7 @@ import { formatWakeAt, type BotTask } from '../botListApi'
 import { pinHostChatSession, unpinHostChatSession } from '../hostChatBind'
 import { postNative } from '../native'
 import { botTimelineDetailErrorText } from './botTimelineDetailErrorText'
+import { botRailLoadErrorText } from './botRailLoadErrorText'
 import { HostBotChildDetail } from './HostBotChildDetail'
 import { HostBotEntryDetail } from './HostBotEntryDetail'
 import { loadBotRoundUnits } from './loadBotRoundUnits'
@@ -309,7 +310,7 @@ export function HostBotTimeline({
         {loading ? (
           <LoadingState className="host-bot-timeline-loading">加载中</LoadingState>
         ) : error ? (
-          <EmptyState className="host-bot-timeline-empty">{error}</EmptyState>
+          <EmptyState className="host-bot-timeline-empty">{botRailLoadErrorText(error)}</EmptyState>
         ) : rail.length === 0 ? (
           <EmptyState className="host-bot-timeline-empty">岗位时间线在开工后出现</EmptyState>
         ) : (

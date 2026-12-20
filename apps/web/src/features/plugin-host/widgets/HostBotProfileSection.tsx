@@ -1,6 +1,7 @@
 /** 助手设置「资料」分区（P50-B 从 HostBotSettingsModal 抽出）。 */
 import { useRef, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { HostBotAvatar, readAvatarFile } from './HostBotAvatar'
+import { avatarPickFailureText } from './avatarPickFailureText'
 
 export type HostBotProfileSectionProps = {
   mode: 'create' | 'edit'
@@ -142,9 +143,7 @@ export function HostBotProfileSection({
                 void readAvatarFile(file)
                   .then(onAvatarChange)
                   .catch((error) => {
-                    onAvatarPickError(
-                      String(error instanceof Error ? error.message : error),
-                    )
+                    onAvatarPickError(avatarPickFailureText(error))
                   })
               }}
             />

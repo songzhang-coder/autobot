@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.67] - 2026-12-21
+
+Usability and structure batch: the assistant bot timeline first-screen load and avatar image picking now explain the cause and next step in Chinese, and the session replay/view helpers moved out of `session/module.go` without changing exported behavior.
+
+### Usability
+
+- 助手本尊时间线首屏「加载岗位时间线」失败不再把后端英文原文直接塞进空态：新增 `botRailLoadErrorText()`（`apps/web/src/features/plugin-host/bot-timeline/botRailLoadErrorText.ts`，38 行），区分 401 登录失效（重新登录后再打开会话）、403 无权限（确认会话归属）、404 会话不存在/已归档（从左侧重新选择或刷新页面）、429 频繁（稍等）、请求超时、网络不可达、5xx 服务暂时不可用，其他错误保留原文并提示重试/刷新后查看网关日志；`HostBotTimeline.tsx` 首屏错误空态接入（465 行）。
+- 助手设置里选择头像失败不再只弹英文原始异常（如 `The source image could not be decoded.`）：新增 `avatarPickFailureText()`（`apps/web/src/features/plugin-host/widgets/avatarPickFailureText.ts`，26 行），区分图片过大（压缩后仍超限 → 换更小图片，建议 200KB 以内）、格式不受支持/文件无法解码（换 JPG/PNG）、浏览器无法处理或内存不足（换小图重试），并统一提示可点「移除」使用文字头像；`HostBotProfileSection.tsx` 头像读取失败处接入（155 行）。
+- 新增 `botRailLoadErrorText.test.ts`（3 测 / 12 断言）与 `avatarPickFailureText.test.ts`（3 测 / 9 断言），均先红后绿；`bun x tsc --noEmit` 通过；相关目录复跑 122 测 / 25 文件通过。
+
+### Changed
+
+- Structure: `apps/server/internal/session/module.go` 582 → 367 行，拆出 `session_view.go`（225 行）：会话回放 `handleReplay`、会话列表视图 `sessionListItemFromDB`、工作空间胶囊 `attachWorkspaceCapsule`、运行态判断 `isSessionTurnRunning` 与时间解析 `parseSessionTimeMillis` 独立成文件；包内导出符号集合不变（6 = 6，diff 0），新增 `session_view_test.go`（45 行，3 个测试），`gofmt` / `go vet` / `go test ./internal/session` 全绿。
+
+### Docs
+
+- 版本钉与 quickstart / self-hosting / demo / roadmap 示例、README 中英最新动态更新到 v0.2.67（21 个版本钉文件，`pubspec.yaml` 为 `0.2.67+61`）。
+
 ## [0.2.66] - 2026-12-21
 
 Usability and structure batch: bot timeline entry detail and task form submission failures now explain the cause and next step in Chinese, Linux host publish-port allocation and provisioner selection moved out of `linuxhost/host.go` without changing exported behavior, and the third-party license summary no longer lists a stale duplicate `@types/bun` row.

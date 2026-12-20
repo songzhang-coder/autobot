@@ -1,6 +1,6 @@
 {
   "name": "@auto-ai/agent-linux-x64",
-  "version": "0.2.66",
+  "version": "0.2.67",
   "description": "agent standalone binary for Linux x64",
   "maintainers": [
     {
