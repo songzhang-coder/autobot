@@ -12,6 +12,7 @@ import {
   fetchSessionCodeChanges,
   type SessionCodeChangeFile,
 } from '../sessionCodeChangesApi'
+import { sessionChangesErrorText } from '../sessionChangesErrorText'
 import { HostMetaTabShell } from './HostMetaTabs'
 
 export const SESSION_CHANGES_TAB_TYPE_ID = 'builtin:session-changes'
@@ -141,7 +142,8 @@ export function HostSessionChangesPanel({
   const sid = String(sessionId || '').trim()
   const [files, setFiles] = useState<SessionCodeChangeFile[]>([])
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<unknown>(null)
+  const [reloadKey, setReloadKey] = useState(0)
   const [openMap, setOpenMap] = useState<Record<string, boolean>>({})
 
   useEffect(() => {
@@ -154,7 +156,7 @@ export function HostSessionChangesPanel({
     if (!sid) return
     const ac = new AbortController()
     setLoading(true)
-    setError('')
+    setError(null)
     void fetchSessionCodeChanges(sid, ac.signal)
       .then((review) => {
         setFiles(review.files)
@@ -166,16 +168,17 @@ export function HostSessionChangesPanel({
       })
       .catch((err) => {
         if ((err as { name?: string } | null)?.name === 'AbortError') return
-        setError(err instanceof Error ? err.message : String(err))
+        setError(err)
         setFiles([])
       })
       .finally(() => {
         if (!ac.signal.aborted) setLoading(false)
       })
     return () => ac.abort()
-  }, [sid])
+  }, [sid, reloadKey])
 
   const anyOpen = files.some((file) => openMap[file.path])
+  const errorText = error ? sessionChangesErrorText(error) : ''
 
   if (!sid) return null
   return (
@@ -203,13 +206,24 @@ export function HostSessionChangesPanel({
             </button>
           </div>
         ) : null}
-        {error ? <p className="host-session-changes-error">{error}</p> : null}
-        {loading && !files.length ? (
+        {errorText ? (
+          <div className="host-inline-error" role="alert">
+            <span>{errorText}</span>
+            <button
+              type="button"
+              className="host-inline-error-btn"
+              onClick={() => setReloadKey((n) => n + 1)}
+            >
+              重试
+            </button>
+          </div>
+        ) : null}
+        {loading && !files.length && !errorText ? (
           <div className="host-session-changes-empty">
             <b>加载中…</b>
             正在还原本会话的文件增删内容
           </div>
-        ) : files.length ? (
+        ) : errorText ? null : files.length ? (
           <div className="host-session-changes-list">
             {files.map((file) => {
               const expanded = !!openMap[file.path]

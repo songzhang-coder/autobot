@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.60] - 2026-12-20
+
+Usability and structure batch: session-change and help panels now explain load failures in Chinese with a retry action, and session runtime helpers moved out of `session.go` without changing exported behavior.
+
+### Usability
+
+- 会话「变更」页签加载失败不再静默显示「没有改动」：新增 `sessionChangesErrorText()`（`apps/web/src/features/plugin-host/sessionChangesErrorText.ts`），区分 404 会话不存在或网关未升级、401 登录失效、403 无权限、429 请求过于频繁、5xx 查网关日志、网络不可达与未知错误保留原文；失败块带「重试」按钮，成功后自动清除，加载中空态不再与错误叠加。
+- 帮助页签「已装插件」用法加载失败同样给出中文原因与下一步，并明确「平台文档（内置）仍可正常查看」，新增 `helpDocsErrorText()`（`apps/web/src/features/help/helpDocsErrorText.ts`）与重试按钮；两处共用 `.host-inline-error` / `.host-inline-error-btn` 样式。
+- 两处各新增 4 个单测（共 34 次断言，先红后绿），`bun x tsc --noEmit` 通过。
+
+### Changed
+
+- Structure: `apps/server/internal/agentloop/session.go` 685 → 538 行，拆出 `session_runtime.go`（175 行）：运行时环境合并、运行时快照应用、技能名加载与工作区/记忆刷新独立成模块；新增具名助手 `runtimeSpecSkillNames()`（技能名投影，永不为 nil）与 `applyRuntimeEnvPatch()`（跳过模型记录键、空白值删除、原地修改）。包内导出符号集合不变（51 = 51，缺失 0），新增 `session_runtime_test.go`（先红后绿）。
+
+### Docs
+
+- 版本钉与 quickstart / self-hosting / demo / roadmap 示例、README 中英最新动态更新到 v0.2.60（21 个版本钉文件，`pubspec.yaml` 为 `0.2.60+54`）；云桌机群面板 404 文案不再写死版本号。
 ## [0.2.59] - 2026-12-20
 
 Usability and structure batch: the desk fleet panel now explains load failures in Chinese with a retry action instead of silently showing an empty list, and host state-file handling moved into its own module without changing exported behavior.

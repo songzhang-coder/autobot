@@ -3,6 +3,7 @@ import { Codicon, DS_ICON_SM, Input, LoadingState } from '@/shared/ui'
 import { renderTranscriptMarkdown } from '@/features/chat/ws/ChatTranscriptMarkup'
 import type { HostTabType } from '@/features/plugin-host/hostContentTabs'
 import { HelpFeedbackForm } from './HelpFeedbackForm'
+import { helpDocsErrorText } from './helpDocsErrorText'
 import { fetchHelpPluginDocs, helpPluginDocsScopeReady, type HelpPluginDoc } from './helpApi'
 import { pluginRequestScopeKey, subscribePluginRequestScope } from '@/features/plugins/contributionHost'
 import {
@@ -82,7 +83,8 @@ export function HostHelpPanel({ active }: { active: boolean }) {
   const [section, setSection] = useState<Section>('docs')
   const [plugins, setPlugins] = useState<HelpPluginDoc[]>([])
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<unknown>(null)
+  const [reloadKey, setReloadKey] = useState(0)
   const [selectedId, setSelectedId] = useState(PLATFORM_DOCS[0]?.id || 'overview')
   const [query, setQuery] = useState('')
   // 刷新后帮助页签可能先于助手和工作环境就绪；范围变化后重新拉插件用法。
@@ -95,7 +97,7 @@ export function HostHelpPanel({ active }: { active: boolean }) {
   useEffect(() => {
     if (!active) return
     let cancelled = false
-    setError('')
+    setError(null)
     if (!helpPluginDocsScopeReady()) {
       setPlugins([])
       setLoading(false)
@@ -109,7 +111,7 @@ export function HostHelpPanel({ active }: { active: boolean }) {
       })
       .catch((err) => {
         if (cancelled) return
-        setError(err instanceof Error ? err.message : String(err))
+        setError(err)
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -117,7 +119,9 @@ export function HostHelpPanel({ active }: { active: boolean }) {
     return () => {
       cancelled = true
     }
-  }, [active, scopeKey])
+  }, [active, scopeKey, reloadKey])
+
+  const errorText = error ? helpDocsErrorText(error) : ''
 
   const entries = useMemo<DocEntry[]>(
     () => [...platformEntries(), ...pluginEntries(plugins)],
@@ -211,8 +215,19 @@ export function HostHelpPanel({ active }: { active: boolean }) {
             </div>
             <div className="host-help-toc-list">
               {loading ? <LoadingState label="加载插件文档…" /> : null}
-              {error ? <p className="host-help-toc-error">{error}</p> : null}
-              {!loading && !error && !filtered.length ? (
+              {errorText ? (
+                <div className="host-inline-error host-help-toc-error" role="alert">
+                  <span>{errorText}</span>
+                  <button
+                    type="button"
+                    className="host-inline-error-btn"
+                    onClick={() => setReloadKey((n) => n + 1)}
+                  >
+                    重试
+                  </button>
+                </div>
+              ) : null}
+              {!loading && !errorText && !filtered.length ? (
                 <p className="host-help-toc-empty">无匹配文档</p>
               ) : null}
               {PLATFORM_DOC_GROUPS.map((group) => {
