@@ -12,7 +12,7 @@
 # 用法：
 #   scripts/smoke.sh [--base-url URL] [--deploy-dir DIR] [--static-dir DIR] [--server-file FILE]
 #                    [--runtime-file FILE] [--log FILE] [--pidfile FILE]
-#                    [--log-tail N] [--max-log-errors N]
+#                    [--log-tail N] [--max-log-errors N] [--json]
 #
 # 部署发现（推荐）：--deploy-dir DIR 或 AUTOBOT_DEPLOY_DIR；会读取 $DIR/gateway.pid、
 #   $DIR/logs/gateway.log，并从 $DIR/../autoai-check（或 AUTOBOT_CHECK_DIR）取 server/web/runtime。
@@ -23,11 +23,21 @@
 
 set -u
 
+JSON_MODE=0
+CHECKS_FILE=""
+
+record_check() {
+  # $1 = status (PASS|FAIL|SKIP), $2 = message
+  if [ -n "${CHECKS_FILE}" ]; then
+    printf '%s\t%s\n' "$1" "$2" >> "${CHECKS_FILE}"
+  fi
+}
+
 # 日志函数先定义：部署发现阶段就会用 info。
-pass() { PASS=$((PASS + 1)); echo "PASS  $*"; }
-fail() { FAIL=$((FAIL + 1)); echo "FAIL  $*"; }
-skip() { SKIP=$((SKIP + 1)); echo "SKIP  $*"; }
-info() { echo "INFO  $*"; }
+pass() { PASS=$((PASS + 1)); record_check "PASS" "$*"; [ "${JSON_MODE}" -eq 1 ] || echo "PASS  $*"; }
+fail() { FAIL=$((FAIL + 1)); record_check "FAIL" "$*"; [ "${JSON_MODE}" -eq 1 ] || echo "FAIL  $*"; }
+skip() { SKIP=$((SKIP + 1)); record_check "SKIP" "$*"; [ "${JSON_MODE}" -eq 1 ] || echo "SKIP  $*"; }
+info() { [ "${JSON_MODE}" -eq 1 ] || echo "INFO  $*"; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -54,6 +64,7 @@ while [ $# -gt 0 ]; do
     --pidfile) PID_FILE="${2:-}"; shift 2 ;;
     --log-tail) LOG_TAIL="${2:-500}"; shift 2 ;;
     --max-log-errors) MAX_LOG_ERRORS="${2:--1}"; shift 2 ;;
+    --json) JSON_MODE=1; shift ;;
         -h|--help) sed -n '2,22p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -139,6 +150,8 @@ http_get() {
 }
 
 TMP_DIR="$(mktemp -d)"
+CHECKS_FILE="${TMP_DIR}/checks.tsv"
+: > "${CHECKS_FILE}"
 trap 'rm -rf "${TMP_DIR}"' EXIT
 
 json_get() {
@@ -163,7 +176,7 @@ else:
 PY
 }
 
-echo "== autobot smoke check =="
+[ "${JSON_MODE}" -eq 1 ] || echo "== autobot smoke check =="
 info "base-url=${BASE_URL}"
 
 # 1. /healthz 200 且 ok
@@ -280,7 +293,35 @@ else
   fi
 fi
 
-echo "== summary: PASS=${PASS} FAIL=${FAIL} SKIP=${SKIP} =="
+if [ "${JSON_MODE}" -eq 1 ]; then
+  python3 - "${CHECKS_FILE}" "${PASS}" "${FAIL}" "${SKIP}" <<'PY'
+import json, sys
+
+checks_path, p_cnt, f_cnt, s_cnt = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+checks = []
+with open(checks_path, encoding="utf-8") as fh:
+    for raw in fh:
+        raw = raw.rstrip("\r\n")
+        if not raw or "\t" not in raw:
+            continue
+        status, detail = raw.split("\t", 1)
+        if detail.startswith("GET /"):
+            name = "GET /"
+        else:
+            name = detail.split(" ", 1)[0]
+        checks.append({"name": name, "status": status, "detail": detail})
+
+print(json.dumps({
+    "ok": f_cnt == 0,
+    "pass": p_cnt,
+    "fail": f_cnt,
+    "skip": s_cnt,
+    "checks": checks,
+}, ensure_ascii=False))
+PY
+else
+  echo "== summary: PASS=${PASS} FAIL=${FAIL} SKIP=${SKIP} =="
+fi
 if [ "${FAIL}" -gt 0 ]; then
   exit 1
 fi

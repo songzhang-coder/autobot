@@ -56,6 +56,39 @@ for doc in "${ROOT_DIR}/docs/release-checklist.md" "${ROOT_DIR}/docs/self-hostin
   fi
 done
 
+# 5) --json 输出结构与计数校验，且默认文本模式不受影响。
+FAKE_DEPLOY="${TMP_ROOT}/fake-deploy"
+mkdir -p "${FAKE_DEPLOY}/logs"
+echo "999999" > "${FAKE_DEPLOY}/gateway.pid"
+: > "${FAKE_DEPLOY}/logs/gateway.log"
+json_out="$(bash "${SMOKE}" --deploy-dir "${FAKE_DEPLOY}" --base-url "http://127.0.0.1:1" --json 2>/dev/null)" && jrc=0 || jrc=$?
+if [ "${jrc}" -eq 1 ] && python3 - "${json_out}" <<'PY'
+import json, sys
+d = json.loads(sys.argv[1])
+assert set(d.keys()) == {"ok", "pass", "fail", "skip", "checks"}
+assert isinstance(d["ok"], bool) and d["ok"] is (d["fail"] == 0)
+assert d["fail"] > 0 and d["ok"] is False
+assert len(d["checks"]) == d["pass"] + d["fail"] + d["skip"]
+assert all(
+    isinstance(c.get("name"), str) and c["name"]
+    and c.get("status") in ("PASS", "FAIL", "SKIP")
+    and isinstance(c.get("detail"), str)
+    for c in d["checks"]
+)
+PY
+then
+  pass "smoke.sh --json 输出合法 JSON 且字段/计数与 checks 一致"
+else
+  fail "smoke.sh --json 校验失败 (rc=${jrc})"
+fi
+
+text_out="$(bash "${SMOKE}" --deploy-dir "${FAKE_DEPLOY}" --base-url "http://127.0.0.1:1" 2>/dev/null)" && trc=0 || trc=$?
+if [ "${trc}" -eq 1 ] && printf '%s' "${text_out}" | grep -q "== autobot smoke check ==" && printf '%s' "${text_out}" | grep -q "== summary:"; then
+  pass "smoke.sh 默认文本模式输出未受 --json 影响"
+else
+  fail "smoke.sh 默认文本模式输出异常 (rc=${trc})"
+fi
+
 if [ "${FAIL}" -ne 0 ]; then
   echo "== check-smoke-defaults: FAIL ==" >&2
   exit 1
