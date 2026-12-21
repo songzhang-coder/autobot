@@ -3,9 +3,10 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 import { toast } from './plugin-sdk'
-import { responseErrorText, userFacingError } from '@/shared/api'
+import { responseErrorText } from '@/shared/api'
 import { deskNodeStatusLabel } from './deskFleetModel'
 import { deskFleetLoadErrorText } from './deskFleetLoadErrorText'
+import { deskFleetActionFailureText } from './deskFleetActionFailureText'
 import { useConfirm } from './ConfirmDialog'
 
 type DeskNode = {
@@ -81,7 +82,7 @@ export function DeskFleetPanel() {
       toast('已签发加入命令，复制到 Ubuntu 24.04 物理机执行')
       await refresh()
     } catch (e) {
-      toast(userFacingError(e), 'error')
+      toast(deskFleetActionFailureText('add-node', e), 'error')
     } finally {
       setBusy(false)
     }
@@ -108,7 +109,7 @@ export function DeskFleetPanel() {
       toast('已提交')
       await refresh()
     } catch (e) {
-      toast(userFacingError(e), 'error')
+      toast(deskFleetActionFailureText(action, e), 'error')
     } finally {
       setBusy(false)
     }

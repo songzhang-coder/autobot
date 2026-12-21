@@ -88,6 +88,7 @@ A：不会全局 `pkill`/`systemctl stop`。它只管理自己在 `.autobot/` �
 | 端口被占用 | 18080/8765/15432 已被其它进程使用 | 改 `WS_PORT` / `AUTOBOT_PORT` / `DATABASE_URL` 端口 |
 | 数据库连不上 | PostgreSQL 未启动或连接串错误 | 检查 `DATABASE_URL`；`psql` 手工连通后再启动网关 |
 | 保存的 key 解密失败 | 主密钥变更或未设置 | 恢复原 `AUTOBOT_SECRET_KEY`（或旧版本密钥列入 `AUTOBOT_SECRET_KEYS`）后用迁移工具重加密 |
+| 云桌机群面板「添加节点 / 排水并迁移 / 退役节点 / 拉取镜像」失败 | 登录态失效、无管理权限、节点状态变化、加入令牌过期，或网关未启用云桌机群存储 | 面板会按原因给出中文下一步：401 重新登录、403 联系管理员、节点未知或已退役先点「刷新」、加入令牌过期重新点「添加节点」、提示 `node store unavailable` 时检查网关是否启用云桌机群存储；其它 5xx 稍后重试并查看网关日志 `logs/gateway.log` |
 
 ---
 
@@ -177,3 +178,4 @@ A: No global `pkill` or `systemctl stop`. It only manages the processes it recor
 | Port already in use | 18080/8765/15432 taken | Change `WS_PORT` / `AUTOBOT_PORT` / `DATABASE_URL` port |
 | Database connection refused | PostgreSQL not running or wrong DSN | Check `DATABASE_URL`; verify with `psql` before starting the gateway |
 | Stored key cannot be decrypted | Master key changed/missing | Restore the original `AUTOBOT_SECRET_KEY` (or list old keys in `AUTOBOT_SECRET_KEYS`) and re-encrypt with the migration tool |
+| Cloud-desktop fleet panel actions (Add node / Drain and migrate / Retire node / Pull image) fail | Session expired, missing admin permission, node state changed, expired join token, or cloud-desktop fleet storage not enabled on the gateway | The panel shows a localized next step per cause: 401 → sign in again, 403 → contact an administrator, unknown or retired node → click Refresh, expired join token → click Add node again, `node store unavailable` → check that cloud-desktop fleet storage is enabled; for other 5xx errors retry later and inspect `logs/gateway.log` |

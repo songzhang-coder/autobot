@@ -1,6 +1,6 @@
 [package]
 name = "autoai-runtime"
-version = "0.2.85"
+version = "0.2.86"
 description = "autobot 执行目标运行时：runtime.exec / fs / pty / proc / search / rc / computer 数据面"
 authors = ["Auto AI"]
 license = "MIT"

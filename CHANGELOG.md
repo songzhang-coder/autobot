@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.86] - 2026-12-22
+
+Usability and structure batch: failed cloud-desktop fleet panel actions (add node, drain, retire, pull image) now show a Chinese cause plus next step instead of the raw server error, and `internal/common/store/session_events.go` was split with a session-lifecycle sibling while its function and exported sets stayed unchanged.
+
+### Usability
+
+- `deskFleetActionFailureText()` (`apps/web/src/features/plugin-center/deskFleetActionFailureText.ts`, new 74 lines) maps a cloud-desktop fleet action failure onto a Chinese cause plus next step: 401 → 登录状态已失效，请刷新页面后重新登录; 403 → 当前账号没有云桌机群管理权限，请联系管理员; retired node → 刷新列表后确认节点状态; unknown node / not found → 点「刷新」后重试; expired join token → 重新点「添加节点」签发; `node store unavailable` → 网关未启用云桌机群存储（查看网关日志 logs/gateway.log）; image pull / manifest errors → 确认节点在线且可访问镜像仓库; timeout / fetch failed → 确认网关可达后重试; 5xx → 服务暂时不可用，稍后重试并查看网关日志; unknown errors keep the raw text in the fallback, and blank errors never render `undefined`.
+- `DeskFleetPanel.tsx` (185 lines) — the add-node catch branch (line 85) and the drain/retire/pull-image catch branch (line 112) now call `deskFleetActionFailureText(...)`; they previously fell back to generic `userFacingError(e)`, leaving raw English/HTTP status strings untranslated.
+- `deskFleetActionFailureText.test.ts` (new 85 lines / 10 tests / 34 assertions) went red first (`Cannot find module './deskFleetActionFailureText'`, 0 pass / 1 fail / 1 error) then green (10 pass / 0 fail / 34 expect); the full web suite is 756 pass / 9 skip / 0 fail (2463 expect, 765 tests / 141 files), i.e. +10 tests over the 746-pass baseline, with `tsc` clean.
+
+### Changed
+
+- Structure: `apps/server/internal/common/store/session_events.go` **475 → 390 lines**; the session-lifecycle helpers moved to `session_lifecycle.go` (93 lines). Behavior unchanged: function-name set diff 0 (16 = 16), exported identifiers unchanged (12 = 12), `gofmt -l` empty, `go vet` ok, `go test -count=1 ./internal/common/store/...` ok, and `go test -count=1 ./...` in `apps/server` is 36 ok packages (47 packages total, 11 with no test files, 0 failed).
+- Dependencies: no upgrades this batch; 5 outdated Go modules are only recorded (`go-cmp` 0.6.0 → 0.7.0, `kr/pretty` 0.3.0 → 0.3.1 test-only, `objx` 0.5.3 → 0.9.0, `goldmark` 1.4.13 → 1.8.8, `x/telemetry` pseudo-version), as `x/mod`/`x/tools` were already bumped in v0.2.83. `bun audit` reports no vulnerabilities (180 packages); `bun outdated` only offers a prerelease (`@vscode/codicons` 0.0.46-24) and majors (`vite` 8, `@vitejs/plugin-react` 6) that are out of scope for a patch batch. Open issues 4 (#14–#17) / PR 0 untouched; Dependabot alerts, traffic, and actions:write APIs returned 403 and are reported as-is.
+- Docs: version pins and quickstart / self-hosting / demo / roadmap examples plus README (zh/en) updated to v0.2.86 (`pubspec.yaml` is `0.2.86+80`); bug report template placeholder bumped to `v0.2.86`. `docs/faq.md` (zh/en troubleshooting tables) gained a row explaining what each cloud-desktop fleet panel action failure means and where to look (`logs/gateway.log`), matching the new web message mapping.
+
 ## [0.2.85] - 2026-12-22
 
 Usability and structure batch: the first-run onboarding card's 「添加本机」 step now explains a failed installation-command request in Chinese with the next step instead of surfacing a generic error, and `internal/gateway/gateway.go` was split with a device WebSocket handler sibling while its function set stayed unchanged.
