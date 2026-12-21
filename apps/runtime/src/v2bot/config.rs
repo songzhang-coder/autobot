@@ -50,7 +50,7 @@ pub struct BotConfig {
     pub wake_cron: Vec<CronEntry>,
 }
 
-/// daemon 调度配置（M2.1 先解析；M2.2 起消费 retry/catchUp）。
+/// daemon 调度配置（M2.2 起由调度器消费：pollSec/retryMax/retryBackoffSec/catchUpMax）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DaemonConfig {
     pub poll_sec: u64,
@@ -590,6 +590,21 @@ mod tests {
         assert_eq!(cfg.daemon.catch_up_max, 10);
         assert_eq!(cfg.daemon.retry_max, 5);
         assert_eq!(cfg.daemon.retry_backoff_sec, 10);
+    }
+
+    #[test]
+    fn daemon_retry_bounds_allow_zero_and_cap_backoff() {
+        let root = json!({
+            "v2bot": {
+                "llm": {"baseUrl": "https://x/v1", "model": "m", "apiKey": "k"},
+                "daemon": {"retryMax": 0, "retryBackoffSec": 99999}
+            }
+        });
+        let cfg = V2BotConfig::from_value(&root, false).unwrap().unwrap();
+        assert_eq!(cfg.daemon.retry_max, 0);
+        assert_eq!(cfg.daemon.retry_backoff_sec, 3600);
+        assert_eq!(cfg.daemon.poll_sec, 15);
+        assert_eq!(cfg.daemon.catch_up_max, 1);
     }
 
     #[test]

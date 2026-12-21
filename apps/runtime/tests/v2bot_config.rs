@@ -232,7 +232,7 @@ fn c3_daemon_second_instance_exits_2() {
     let _ = std::fs::remove_dir_all(&ws);
 }
 
-/// C4：v1 库升级到 v2：数据保留，`bots.source` 默认 `local`，`user_version=2`。
+/// C4：v1 库升级到当前 schema：数据保留，`bots.source` 默认 `local`，`user_version` 为最新。
 #[test]
 fn c4_migrates_v1_database_to_v2() {
     let db_path = temp_path("c4.sqlite");
@@ -249,15 +249,20 @@ fn c4_migrates_v1_database_to_v2() {
         .expect("insert legacy bot");
     }
     let db = Db::open(db_path.to_string_lossy().as_ref()).expect("open and migrate");
-    assert_eq!(SCHEMA_VERSION, 2);
-    assert_eq!(db.schema_version().expect("schema version"), 2);
+    assert_eq!(SCHEMA_VERSION, 3);
+    assert_eq!(db.schema_version().expect("schema version"), 3);
     let legacy = db.get_bot("legacy").expect("get bot").expect("legacy row");
     assert_eq!(legacy.name, "old bot");
     assert_eq!(legacy.source, "local");
+    assert_eq!(legacy.sleep_until, None);
+    assert_eq!(legacy.sleep_text, "");
+    assert_eq!(legacy.next_retry_at, None);
+    assert_eq!(legacy.retry_count, 0);
+    assert_eq!(legacy.last_wake_at, None);
     drop(db);
     // 再次打开不应重复执行迁移。
     let again = Db::open(db_path.to_string_lossy().as_ref()).expect("reopen");
-    assert_eq!(again.schema_version().expect("schema version"), 2);
+    assert_eq!(again.schema_version().expect("schema version"), 3);
     drop(again);
     cleanup(&db_path);
 }

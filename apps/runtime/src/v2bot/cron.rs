@@ -1,13 +1,14 @@
-//! 5 字段 cron 解析与下次到期计算（M1 子集，语义对齐网关 `store/wake_cron.go`）。
+//! 5 字段 cron 解析与下次到期计算（M1 子集，语义对齐网关 `store/wake_cron.go` / robfig cron）。
 //!
 //! 支持：`*`、单个数字、范围 `a-b`、列表 `a,b`、步长 `*/n` / `a-b/n`。
 //! 不支持：秒字段、`@every`、月份/星期英文名、`?`、`L/W/#`。
-//! 时区：条目里的 `tz` 支持 `UTC`/`Z`/`+HH:MM`/`-HH:MM`，其它值（如 `Asia/Shanghai`）
-//! 退回全局 `tzOffsetMinutes`（M1 固定偏移，不处理夏令时）。
+//! DOM 与 DOW 同时被限定时按 robfig 语义取 OR（任一命中即触发）；任一为 `*` 时取 AND。
+//! 时区：条目里的 `tz` 支持 `UTC`/`Z`/`+HH:MM`/`-HH:MM` 与别名 `Asia/Shanghai`（+480），
+//! 其它值（如无效时区）在配置阶段报错、运行期记录并跳过；不处理夏令时。
 
 use serde_json::Value;
 
-use super::{V2Error, V2Result};
+use super::{format_ts, now_secs, V2Error, V2Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CronEntry {
@@ -77,6 +78,8 @@ struct Field {
     min: u32,
     max: u32,
     allowed: [bool; 64],
+    /// 原始字段是否为通配（robfig 的 starBit 语义：`*`、`*/n` 或以 `*` 开头的列表项）。
+    star: bool,
 }
 
 impl Field {
@@ -85,7 +88,12 @@ impl Field {
         for v in min..=max {
             allowed[v as usize] = true;
         }
-        Self { min, max, allowed }
+        Self {
+            min,
+            max,
+            allowed,
+            star: false,
+        }
     }
 
     fn matches(&self, v: u32) -> bool {
@@ -134,6 +142,7 @@ fn parse_field(raw: &str, min: u32, max: u32) -> V2Result<Field> {
     let mut field = Field::all(min, max);
     // 先清空，再按项填充。
     field.allowed = [false; 64];
+    field.star = raw.split(',').any(|item| item.trim().starts_with('*'));
     for item in raw.split(',') {
         let item = item.trim();
         if item.is_empty() {
@@ -198,11 +207,17 @@ fn parse_field(raw: &str, min: u32, max: u32) -> V2Result<Field> {
 impl CronSpec {
     pub fn matches(&self, epoch_local: i64) -> bool {
         let (_, month, day, dow, hour, minute) = local_parts(epoch_local);
-        self.minute.matches(minute)
-            && self.hour.matches(hour)
-            && self.dom.matches(day)
-            && self.month.matches(month)
-            && self.dow.matches(dow)
+        if !(self.minute.matches(minute) && self.hour.matches(hour) && self.month.matches(month)) {
+            return false;
+        }
+        let dom_match = self.dom.matches(day);
+        let dow_match = self.dow.matches(dow);
+        // robfig/cron：DOM 与 DOW 都被限定时取 OR；任一字段为 `*`（star）时取 AND。
+        if self.dom.star || self.dow.star {
+            dom_match && dow_match
+        } else {
+            dom_match || dow_match
+        }
     }
 }
 
@@ -239,10 +254,19 @@ fn parse_tz_offset(raw: &str) -> Option<i32> {
     None
 }
 
-/// 下一次到期（UTC epoch 秒，严格大于 `after`）；无效表达式条目被跳过。
+/// 下一次到期（UTC epoch 秒，严格大于 `after`）；无效表达式/时区条目记录并跳过。
 pub fn next_due(entries: &[CronEntry], after: i64, default_offset_minutes: i32) -> Option<i64> {
     let mut best: Option<i64> = None;
     for entry in entries {
+        if let Err(err) = validate_entry(entry) {
+            eprintln!(
+                "ts={} phase=skip cron_id={} reason={}",
+                format_ts(now_secs()),
+                entry.id,
+                err
+            );
+            continue;
+        }
         let Ok(spec) = parse_expr(&entry.expr) else {
             continue;
         };
@@ -391,10 +415,76 @@ mod tests {
     }
 
     #[test]
+    fn dom_and_dow_both_restricted_use_or_semantics() {
+        // robfig/cron 语义：DOM 与 DOW 都被限定时取 OR（只要任一命中）。
+        // 2026-12-01 是周二（DOM=1 命中），2026-12-07 是周一（DOW=1 命中）。
+        let spec = parse_expr("0 9 1 * 1").unwrap();
+        let before_dec1 = 1_796_032_800; // 2026-11-30T10:00:00Z
+        assert_eq!(
+            next_due_for_spec(&spec, before_dec1, 0),
+            Some(1_796_115_600) // 2026-12-01T09:00:00Z
+        );
+        let after_dec1 = 1_796_119_200; // 2026-12-01T10:00:00Z
+        assert_eq!(
+            next_due_for_spec(&spec, after_dec1, 0),
+            Some(1_796_634_000) // 2026-12-07T09:00:00Z
+        );
+    }
+
+    #[test]
     fn tz_parsing() {
         assert_eq!(parse_tz_offset("UTC"), Some(0));
         assert_eq!(parse_tz_offset("+08:00"), Some(480));
         assert_eq!(parse_tz_offset("-05:00"), Some(-300));
         assert_eq!(parse_tz_offset("Asia/Shanghai"), Some(480));
+    }
+
+    #[test]
+    fn tz_alias_ignores_default_offset() {
+        let now = 1_797_814_799; // 2026-12-21T00:59:59Z
+        let entry = |tz: &str| CronEntry {
+            id: "m".into(),
+            expr: "0 9 * * *".into(),
+            tz: tz.into(),
+            text: String::new(),
+        };
+        let alias = next_due(&[entry("Asia/Shanghai")], now, 0);
+        let fixed = next_due(&[entry("+08:00")], now, 0);
+        let utc = next_due(&[entry("UTC")], now, 0);
+        assert_eq!(alias, Some(1_797_814_800));
+        assert_eq!(alias, fixed);
+        assert_eq!(utc, Some(1_797_843_600));
+        // empty tz uses global offset
+        assert_eq!(next_due(&[entry("")], now, 480), Some(1_797_814_800));
+    }
+
+    #[test]
+    fn next_due_skips_invalid_entries_at_runtime() {
+        let now = 1_797_814_799;
+        let bad = vec![
+            CronEntry {
+                id: "bad-tz".into(),
+                expr: "* * * * *".into(),
+                tz: "Mars/Olympus".into(),
+                text: String::new(),
+            },
+            CronEntry {
+                id: "bad-expr".into(),
+                expr: "not a cron".into(),
+                tz: String::new(),
+                text: String::new(),
+            },
+        ];
+        assert_eq!(next_due(&bad, now, 480), None);
+        let mixed = vec![
+            bad[0].clone(),
+            CronEntry {
+                id: "ok".into(),
+                expr: "* * * * *".into(),
+                tz: "UTC".into(),
+                text: String::new(),
+            },
+        ];
+        assert_eq!(next_due(&mixed, now, 480), Some(1_797_814_800));
     }
 }

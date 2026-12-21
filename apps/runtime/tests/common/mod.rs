@@ -7,13 +7,53 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
 use autoai_runtime::v2bot::config::V2BotConfig;
 use autoai_runtime::v2bot::db::BotRow;
 
-/// 进程内 mock LLM：按顺序回放响应体；记录每个请求的 path 与 JSON body。
+/// mock LLM 单次响应：HTTP 状态码、JSON body、可选延迟（用于 500/慢响应测试）。
+#[derive(Clone, Debug)]
+pub struct MockReply {
+    pub status: u16,
+    pub body: Value,
+    pub delay_ms: u64,
+}
+
+impl MockReply {
+    pub fn ok(body: Value) -> Self {
+        Self {
+            status: 200,
+            body,
+            delay_ms: 0,
+        }
+    }
+
+    pub fn status(status: u16, body: Value) -> Self {
+        Self {
+            status,
+            body,
+            delay_ms: 0,
+        }
+    }
+
+    pub fn slow(delay_ms: u64, body: Value) -> Self {
+        Self {
+            status: 200,
+            body,
+            delay_ms,
+        }
+    }
+
+    pub fn with_delay(mut self, delay_ms: u64) -> Self {
+        self.delay_ms = delay_ms;
+        self
+    }
+}
+
+/// 进程内 mock LLM：按顺序回放 `MockReply`（可含 HTTP 500 与延迟）；记录每个请求的 path 与 JSON body。
 pub struct MockLlm {
     pub base_url: String,
     requests: Arc<Mutex<Vec<(String, Value)>>>,
@@ -21,6 +61,10 @@ pub struct MockLlm {
 
 impl MockLlm {
     pub fn start(responses: Vec<Value>) -> Self {
+        Self::start_script(responses.into_iter().map(MockReply::ok).collect())
+    }
+
+    pub fn start_script(replies: Vec<MockReply>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock llm");
         let port = listener.local_addr().expect("mock addr").port();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -28,19 +72,22 @@ impl MockLlm {
         std::thread::spawn(move || {
             for (idx, stream) in listener.incoming().enumerate() {
                 let Ok(stream) = stream else { break };
-                let body = match read_request(stream.try_clone().expect("clone stream")) {
+                let reply = match read_request(stream.try_clone().expect("clone stream")) {
                     Ok((path, body)) => {
                         sink.lock().expect("requests").push((path, body));
-                        responses.get(idx).cloned().unwrap_or_else(
-                            || json!({"choices": [{"message": {"content": "extra"}}]}),
-                        )
+                        replies.get(idx).cloned().unwrap_or_else(|| {
+                            MockReply::ok(json!({"choices": [{"message": {"content": "extra"}}]}))
+                        })
                     }
                     Err(err) => {
                         eprintln!("mock llm: read request failed: {err}");
-                        json!({"error": {"message": err}})
+                        MockReply::status(500, json!({"error": {"message": err}}))
                     }
                 };
-                respond(stream, &body);
+                if reply.delay_ms > 0 {
+                    std::thread::sleep(Duration::from_millis(reply.delay_ms));
+                }
+                respond_status(stream, reply.status, &reply.body);
             }
         });
         Self {
@@ -63,15 +110,27 @@ impl MockLlm {
     }
 }
 
-pub fn respond(mut stream: TcpStream, body: &Value) {
+pub fn respond_status(mut stream: TcpStream, status: u16, body: &Value) {
     let text = body.to_string();
+    let reason = match status {
+        200 => "OK",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "Status",
+    };
     let out = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         text.len(),
         text
     );
     let _ = stream.write_all(out.as_bytes());
     let _ = stream.flush();
+}
+
+pub fn respond(stream: TcpStream, body: &Value) {
+    respond_status(stream, 200, body);
 }
 
 /// 读一个 HTTP 请求（兼容 curl 的 chunked 与 Content-Length 两种 body 编码）。
@@ -182,6 +241,11 @@ pub fn bot(next_wake_at: Option<i64>, cron: &str) -> BotRow {
         config_version: 0,
         updated_at: 0,
         source: "local".into(),
+        sleep_until: None,
+        sleep_text: String::new(),
+        next_retry_at: None,
+        retry_count: 0,
+        last_wake_at: None,
     }
 }
 

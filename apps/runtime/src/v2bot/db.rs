@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::{V2Error, V2Result};
 
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -81,8 +81,27 @@ pub const MIGRATION_V2_SQL: &str = r#"
 ALTER TABLE bots ADD COLUMN source TEXT NOT NULL DEFAULT 'local';
 "#;
 
-/// 按版本顺序执行的迁移表；新库执行 1+2，旧 v1 库只执行 2。
-pub const MIGRATIONS: &[(i64, &str)] = &[(1, SCHEMA_SQL), (2, MIGRATION_V2_SQL)];
+/// M2.2：schema v2 → v3，睡眠/失败重试字段与 wake_runs 的 attempt/last_error，加 due/retry 索引。
+pub const MIGRATION_V3_SQL: &str = r#"
+ALTER TABLE bots ADD COLUMN sleep_until INTEGER;
+ALTER TABLE bots ADD COLUMN sleep_text TEXT NOT NULL DEFAULT '';
+ALTER TABLE bots ADD COLUMN next_retry_at INTEGER;
+ALTER TABLE bots ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE bots ADD COLUMN last_wake_at INTEGER;
+ALTER TABLE wake_runs ADD COLUMN attempt INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE wake_runs ADD COLUMN last_error TEXT;
+CREATE INDEX IF NOT EXISTS idx_bots_due ON bots(enabled, next_wake_at);
+CREATE INDEX IF NOT EXISTS idx_bots_retry ON bots(enabled, next_retry_at);
+"#;
+
+/// 按版本顺序执行的迁移表；新库执行 1+2+3，旧 v1 库执行 2+3，旧 v2 库只执行 3。
+pub const MIGRATIONS: &[(i64, &str)] = &[
+    (1, SCHEMA_SQL),
+    (2, MIGRATION_V2_SQL),
+    (3, MIGRATION_V3_SQL),
+];
+
+const BOT_COLUMNS: &str = "bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source, sleep_until, sleep_text, next_retry_at, retry_count, last_wake_at";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotRow {
@@ -97,6 +116,42 @@ pub struct BotRow {
     pub updated_at: i64,
     /// 本地配置来源：`local`（本地配置同步）或 `gateway`（M3 起网关下发）。
     pub source: String,
+    /// 睡眠到期（UTC epoch 秒）；到期优先于 cron/一次性计划。
+    pub sleep_until: Option<i64>,
+    /// 睡眠唤醒文本（空则回退 `wake_text`）。
+    pub sleep_text: String,
+    /// 失败后的下次重试时刻（与 `next_wake_at` 分开保存）。
+    pub next_retry_at: Option<i64>,
+    /// 已安排的失败重试次数（0 表示无重试）。
+    pub retry_count: i64,
+    /// 最近一次唤醒开始时间（成功/失败都记录）。
+    pub last_wake_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WakeRunRow {
+    pub wake_id: String,
+    pub bot_id: String,
+    pub session_id: String,
+    pub trigger: String,
+    pub scheduled_at: i64,
+    pub started_at: i64,
+    pub finished_at: Option<i64>,
+    pub status: String,
+    pub attempt: i64,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutboxRow {
+    pub id: i64,
+    pub event_id: String,
+    pub event_type: String,
+    pub bot_id: String,
+    pub session_id: String,
+    pub payload: String,
+    pub status: String,
+    pub created_at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,14 +212,16 @@ impl Db {
 
     pub fn upsert_bot(&self, bot: &BotRow) -> V2Result<()> {
         self.conn.execute(
-            r#"INSERT INTO bots (bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            r#"INSERT INTO bots (bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source, sleep_until, sleep_text, next_retry_at, retry_count, last_wake_at)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
                ON CONFLICT(bot_id) DO UPDATE SET
                  name = excluded.name, enabled = excluded.enabled,
                  wake_text = excluded.wake_text, wake_cron = excluded.wake_cron,
                  next_wake_at = excluded.next_wake_at, model = excluded.model,
                  config_version = excluded.config_version, updated_at = excluded.updated_at,
-                 source = excluded.source"#,
+                 source = excluded.source, sleep_until = excluded.sleep_until,
+                 sleep_text = excluded.sleep_text, next_retry_at = excluded.next_retry_at,
+                 retry_count = excluded.retry_count, last_wake_at = excluded.last_wake_at"#,
             params![
                 bot.bot_id,
                 bot.name,
@@ -176,27 +233,40 @@ impl Db {
                 bot.config_version,
                 bot.updated_at,
                 bot.source,
+                bot.sleep_until,
+                bot.sleep_text,
+                bot.next_retry_at,
+                bot.retry_count,
+                bot.last_wake_at,
             ],
         )?;
         Ok(())
     }
 
     pub fn get_bot(&self, bot_id: &str) -> V2Result<Option<BotRow>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source
-             FROM bots WHERE bot_id = ?1",
-        )?;
+        let mut stmt = self
+            .conn
+            .prepare(&format!("SELECT {BOT_COLUMNS} FROM bots WHERE bot_id = ?1"))?;
         let row = stmt.query_row(params![bot_id], map_bot).optional()?;
         Ok(row)
     }
 
+    /// 到期 bot：睡眠到期，或重试到期，或（无待处理重试时）计划到期；仅 enabled=1。
     pub fn due_bots(&self, now: i64) -> V2Result<Vec<BotRow>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {BOT_COLUMNS}
              FROM bots
-             WHERE enabled = 1 AND next_wake_at IS NOT NULL AND next_wake_at <= ?1
-             ORDER BY next_wake_at ASC",
-        )?;
+             WHERE enabled = 1 AND (
+               (sleep_until IS NOT NULL AND sleep_until <= ?1)
+               OR (next_retry_at IS NOT NULL AND next_retry_at <= ?1)
+               OR (next_retry_at IS NULL AND next_wake_at IS NOT NULL AND next_wake_at <= ?1)
+             )
+             ORDER BY MIN(
+               COALESCE(sleep_until, 9223372036854775807),
+               COALESCE(next_retry_at, 9223372036854775807),
+               COALESCE(next_wake_at, 9223372036854775807)
+             ) ASC, bot_id ASC"
+        ))?;
         let rows = stmt
             .query_map(params![now], map_bot)?
             .collect::<Result<Vec<_>, _>>()?;
@@ -205,10 +275,9 @@ impl Db {
 
     /// 列出全部本地 bot（按 bot_id 升序），供引导/诊断使用。
     pub fn list_bots(&self) -> V2Result<Vec<BotRow>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source
-             FROM bots ORDER BY bot_id ASC",
-        )?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {BOT_COLUMNS} FROM bots ORDER BY bot_id ASC"
+        ))?;
         let rows = stmt
             .query_map([], map_bot)?
             .collect::<Result<Vec<_>, _>>()?;
@@ -239,6 +308,49 @@ impl Db {
         Ok(())
     }
 
+    /// 设置/清空睡眠状态；`sleep_until=None` 时同时清空 `sleep_text`。
+    pub fn set_sleep(
+        &self,
+        bot_id: &str,
+        sleep_until: Option<i64>,
+        sleep_text: &str,
+        now: i64,
+    ) -> V2Result<()> {
+        let text = if sleep_until.is_some() {
+            sleep_text
+        } else {
+            ""
+        };
+        self.conn.execute(
+            "UPDATE bots SET sleep_until = ?2, sleep_text = ?3, updated_at = ?4 WHERE bot_id = ?1",
+            params![bot_id, sleep_until, text, now],
+        )?;
+        Ok(())
+    }
+
+    /// 设置/清空失败重试状态（`next_retry_at` 与 `retry_count` 一起更新）。
+    pub fn set_retry_state(
+        &self,
+        bot_id: &str,
+        next_retry_at: Option<i64>,
+        retry_count: i64,
+        now: i64,
+    ) -> V2Result<()> {
+        self.conn.execute(
+            "UPDATE bots SET next_retry_at = ?2, retry_count = ?3, updated_at = ?4 WHERE bot_id = ?1",
+            params![bot_id, next_retry_at, retry_count, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_last_wake(&self, bot_id: &str, last_wake_at: Option<i64>, now: i64) -> V2Result<()> {
+        self.conn.execute(
+            "UPDATE bots SET last_wake_at = ?2, updated_at = ?3 WHERE bot_id = ?1",
+            params![bot_id, last_wake_at, now],
+        )?;
+        Ok(())
+    }
+
     /// 抢占一次唤醒；已跑过（主键冲突）返回 false。
     pub fn claim_wake(
         &self,
@@ -249,18 +361,52 @@ impl Db {
         scheduled_at: i64,
         now: i64,
     ) -> V2Result<bool> {
+        self.claim_wake_attempt(wake_id, bot_id, session_id, trigger, scheduled_at, 1, now)
+    }
+
+    /// 同 `claim_wake`，同时记录这是第几次尝试（`wake_runs.attempt`）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn claim_wake_attempt(
+        &self,
+        wake_id: &str,
+        bot_id: &str,
+        session_id: &str,
+        trigger: &str,
+        scheduled_at: i64,
+        attempt: i64,
+        now: i64,
+    ) -> V2Result<bool> {
         let changed = self.conn.execute(
-            "INSERT OR IGNORE INTO wake_runs (wake_id, bot_id, session_id, trigger, scheduled_at, started_at, status)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running')",
-            params![wake_id, bot_id, session_id, trigger, scheduled_at, now],
+            "INSERT OR IGNORE INTO wake_runs (wake_id, bot_id, session_id, trigger, scheduled_at, started_at, status, attempt)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7)",
+            params![
+                wake_id,
+                bot_id,
+                session_id,
+                trigger,
+                scheduled_at,
+                now,
+                attempt
+            ],
         )?;
         Ok(changed > 0)
     }
 
     pub fn finish_wake(&self, wake_id: &str, status: &str, now: i64) -> V2Result<()> {
+        self.finish_wake_with_error(wake_id, status, None, now)
+    }
+
+    /// 结束唤醒并记录（截断后的）错误摘要；成功时传 `None`。
+    pub fn finish_wake_with_error(
+        &self,
+        wake_id: &str,
+        status: &str,
+        last_error: Option<&str>,
+        now: i64,
+    ) -> V2Result<()> {
         self.conn.execute(
-            "UPDATE wake_runs SET status = ?2, finished_at = ?3 WHERE wake_id = ?1",
-            params![wake_id, status, now],
+            "UPDATE wake_runs SET status = ?2, finished_at = ?3, last_error = ?4 WHERE wake_id = ?1",
+            params![wake_id, status, now, last_error],
         )?;
         Ok(())
     }
@@ -276,7 +422,7 @@ impl Db {
         drop(stmt);
         for (wake_id, bot_id, session_id) in &orphans {
             self.conn.execute(
-                "UPDATE wake_runs SET status = 'failed', finished_at = ?2 WHERE wake_id = ?1",
+                "UPDATE wake_runs SET status = 'failed', finished_at = ?2, last_error = 'orphan_run' WHERE wake_id = ?1",
                 params![wake_id, now],
             )?;
             let payload = serde_json::json!({
@@ -294,6 +440,49 @@ impl Db {
             )?;
         }
         Ok(orphans.len())
+    }
+
+    pub fn get_wake_run(&self, wake_id: &str) -> V2Result<Option<WakeRunRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT wake_id, bot_id, session_id, trigger, scheduled_at, started_at, finished_at, status, attempt, last_error
+             FROM wake_runs WHERE wake_id = ?1",
+        )?;
+        Ok(stmt.query_row(params![wake_id], map_wake_run).optional()?)
+    }
+
+    /// 列出某个 bot 的唤醒记录（按开始时间、插入顺序升序）。
+    pub fn list_wake_runs(&self, bot_id: &str) -> V2Result<Vec<WakeRunRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT wake_id, bot_id, session_id, trigger, scheduled_at, started_at, finished_at, status, attempt, last_error
+             FROM wake_runs WHERE bot_id = ?1 ORDER BY started_at ASC, rowid ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![bot_id], map_wake_run)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// 按写入顺序列出 outbox 行（供测试与后续 outbox 状态机使用）。
+    pub fn outbox_rows(&self) -> V2Result<Vec<OutboxRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, event_id, type, bot_id, session_id, payload, status, created_at
+             FROM outbox ORDER BY id ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(OutboxRow {
+                    id: r.get(0)?,
+                    event_id: r.get(1)?,
+                    event_type: r.get(2)?,
+                    bot_id: r.get(3)?,
+                    session_id: r.get(4)?,
+                    payload: r.get(5)?,
+                    status: r.get(6)?,
+                    created_at: r.get(7)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     pub fn latest_session(&self, bot_id: &str) -> V2Result<Option<String>> {
@@ -464,6 +653,26 @@ fn map_bot(r: &rusqlite::Row<'_>) -> rusqlite::Result<BotRow> {
         config_version: r.get(7)?,
         updated_at: r.get(8)?,
         source: r.get(9)?,
+        sleep_until: r.get(10)?,
+        sleep_text: r.get(11)?,
+        next_retry_at: r.get(12)?,
+        retry_count: r.get(13)?,
+        last_wake_at: r.get(14)?,
+    })
+}
+
+fn map_wake_run(r: &rusqlite::Row<'_>) -> rusqlite::Result<WakeRunRow> {
+    Ok(WakeRunRow {
+        wake_id: r.get(0)?,
+        bot_id: r.get(1)?,
+        session_id: r.get(2)?,
+        trigger: r.get(3)?,
+        scheduled_at: r.get(4)?,
+        started_at: r.get(5)?,
+        finished_at: r.get(6)?,
+        status: r.get(7)?,
+        attempt: r.get(8)?,
+        last_error: r.get(9)?,
     })
 }
 
@@ -502,6 +711,11 @@ mod tests {
             config_version: 0,
             updated_at: now,
             source: "local".into(),
+            sleep_until: None,
+            sleep_text: String::new(),
+            next_retry_at: None,
+            retry_count: 0,
+            last_wake_at: None,
         }
     }
 
@@ -520,7 +734,7 @@ mod tests {
     }
 
     #[test]
-    fn v1_database_migrates_to_v2_with_source_column() {
+    fn v1_database_migrates_to_current_with_all_columns() {
         let path = temp_db_path("migrate");
         {
             let conn = Connection::open(&path).unwrap();
@@ -538,13 +752,116 @@ mod tests {
         let bot = db.get_bot("legacy").unwrap().unwrap();
         assert_eq!(bot.name, "old");
         assert_eq!(bot.source, "local");
+        assert_eq!(bot.sleep_until, None);
+        assert_eq!(bot.sleep_text, "");
+        assert_eq!(bot.next_retry_at, None);
+        assert_eq!(bot.retry_count, 0);
+        assert_eq!(bot.last_wake_at, None);
         assert_eq!(db.list_bots().unwrap().len(), 1);
+        // 新表列可用：wake_runs 带 attempt/last_error 默认值。
+        assert!(db
+            .claim_wake("legacy:1", "legacy", "s1", "cron", 1, 10)
+            .unwrap());
+        let run = db.get_wake_run("legacy:1").unwrap().unwrap();
+        assert_eq!(run.attempt, 1);
+        assert_eq!(run.last_error, None);
         drop(db);
         // 幂等：再次打开不重复执行迁移，也不报错。
         let again = Db::open(&path).unwrap();
         assert_eq!(again.schema_version().unwrap(), SCHEMA_VERSION);
         drop(again);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn v2_database_migrates_to_v3_preserving_rows_and_indexes() {
+        let path = temp_db_path("migrate-v2");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V2_SQL).unwrap();
+            conn.pragma_update(None, "user_version", 2).unwrap();
+            conn.execute(
+                "INSERT INTO bots (bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source)
+                 VALUES ('gw-bot', 'gw', 1, 'w', '', 123, '', 3, 7, 'gateway')",
+                [],
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(SCHEMA_VERSION, 3);
+        let bot = db.get_bot("gw-bot").unwrap().unwrap();
+        assert_eq!(bot.source, "gateway");
+        assert_eq!(bot.name, "gw");
+        assert_eq!(bot.config_version, 3);
+        assert_eq!(bot.next_wake_at, Some(123));
+        assert_eq!(bot.sleep_until, None);
+        assert_eq!(bot.sleep_text, "");
+        assert_eq!(bot.next_retry_at, None);
+        assert_eq!(bot.retry_count, 0);
+        assert_eq!(bot.last_wake_at, None);
+        let indexes: Vec<String> = db
+            .conn
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name IN ('idx_bots_due','idx_bots_retry') ORDER BY name")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(indexes, vec!["idx_bots_due", "idx_bots_retry"]);
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn schedule_dao_roundtrip_and_wake_run_attempt() {
+        let db = Db::open_in_memory().unwrap();
+        let now = 1_797_814_800;
+        db.upsert_bot(&sample_bot(now)).unwrap();
+        db.set_sleep("bot-1", Some(now + 30), "睡一会", now)
+            .unwrap();
+        let b = db.get_bot("bot-1").unwrap().unwrap();
+        assert_eq!(b.sleep_until, Some(now + 30));
+        assert_eq!(b.sleep_text, "睡一会");
+        db.set_sleep("bot-1", None, "ignored", now + 1).unwrap();
+        let b = db.get_bot("bot-1").unwrap().unwrap();
+        assert_eq!(b.sleep_until, None);
+        assert_eq!(b.sleep_text, "");
+        db.set_retry_state("bot-1", Some(now + 60), 1, now).unwrap();
+        let b = db.get_bot("bot-1").unwrap().unwrap();
+        assert_eq!(b.next_retry_at, Some(now + 60));
+        assert_eq!(b.retry_count, 1);
+        db.set_last_wake("bot-1", Some(now), now).unwrap();
+        assert_eq!(
+            db.get_bot("bot-1").unwrap().unwrap().last_wake_at,
+            Some(now)
+        );
+
+        assert!(db
+            .claim_wake_attempt("bot-1:r2", "bot-1", "s1", "retry", now, 2, now)
+            .unwrap());
+        db.finish_wake_with_error("bot-1:r2", "failed", Some("boom"), now + 1)
+            .unwrap();
+        let run = db.get_wake_run("bot-1:r2").unwrap().unwrap();
+        assert_eq!(run.attempt, 2);
+        assert_eq!(run.status, "failed");
+        assert_eq!(run.last_error.as_deref(), Some("boom"));
+        assert_eq!(run.trigger, "retry");
+        let runs = db.list_wake_runs("bot-1").unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].wake_id, "bot-1:r2");
+
+        let payload = serde_json::json!({"status": "ok", "wakeId": "w"});
+        assert!(db
+            .insert_outbox("w:terminal", "turn.terminal", "bot-1", "s1", &payload, now)
+            .unwrap());
+        let rows = db.outbox_rows().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].event_id, "w:terminal");
+        assert_eq!(rows[0].event_type, "turn.terminal");
+        assert_eq!(rows[0].status, "pending");
+        assert!(rows[0].payload.contains("\"ok\""));
     }
 
     #[test]
@@ -635,6 +952,8 @@ mod tests {
             .unwrap();
         assert_eq!(status, "failed");
         assert_eq!(finished, Some(now + 10));
+        let run = db.get_wake_run("w1").unwrap().unwrap();
+        assert_eq!(run.last_error.as_deref(), Some("orphan_run"));
         assert_eq!(db.outbox_types().unwrap(), vec!["turn.terminal"]);
     }
 
@@ -650,5 +969,57 @@ mod tests {
         let due = db.due_bots(now + 1).unwrap();
         assert_eq!(due.len(), 1);
         assert_eq!(due[0].bot_id, "bot-1");
+    }
+
+    #[test]
+    fn due_bots_covers_sleep_retry_and_suppresses_schedule_while_retrying() {
+        let db = Db::open_in_memory().unwrap();
+        let now = 1_797_814_800;
+        let mut sleep_due = sample_bot(now + 3600);
+        sleep_due.bot_id = "sleep-due".into();
+        sleep_due.next_wake_at = Some(now + 3600);
+        sleep_due.sleep_until = Some(now);
+        db.upsert_bot(&sleep_due).unwrap();
+
+        let mut retry_due = sample_bot(now - 100);
+        retry_due.bot_id = "retry-due".into();
+        retry_due.next_retry_at = Some(now);
+        retry_due.retry_count = 1;
+        db.upsert_bot(&retry_due).unwrap();
+
+        // 计划已过期但仍在等下一次重试 → 不应算作到期（避免绕过退避立即重跑）。
+        let mut retry_pending = sample_bot(now - 100);
+        retry_pending.bot_id = "retry-pending".into();
+        retry_pending.next_retry_at = Some(now + 30);
+        retry_pending.retry_count = 1;
+        db.upsert_bot(&retry_pending).unwrap();
+
+        let mut disabled = sample_bot(now);
+        disabled.bot_id = "disabled".into();
+        disabled.enabled = false;
+        db.upsert_bot(&disabled).unwrap();
+
+        let mut future = sample_bot(now);
+        future.bot_id = "future".into();
+        future.next_wake_at = Some(now + 10);
+        db.upsert_bot(&future).unwrap();
+
+        let ids: Vec<String> = db
+            .due_bots(now)
+            .unwrap()
+            .into_iter()
+            .map(|b| b.bot_id)
+            .collect();
+        assert_eq!(ids, vec!["retry-due", "sleep-due"]);
+
+        // 到点后重试机器人出现；未到点前不出现。
+        let later: Vec<String> = db
+            .due_bots(now + 30)
+            .unwrap()
+            .into_iter()
+            .map(|b| b.bot_id)
+            .collect();
+        assert!(later.contains(&"retry-pending".to_string()), "{later:?}");
+        assert!(!later.contains(&"disabled".to_string()), "{later:?}");
     }
 }
