@@ -158,3 +158,29 @@ Go 测试：`cd apps/server && go test ./internal/common/v2proto -count=1`；Rus
 - `v` 是主版本硬切；不兼容改动递增主版本并在 `node.reject.supportedVersions` 协商。
 - 能力位用于增量特性（未知能力忽略），避免频繁跳主版本。
 - 本文件与 fixtures、Go/Rust 实现必须同 PR 更新；任一侧不一致由共享 fixtures 测试直接报红。
+
+## 12. M3.6 实测冻结（2026-12-22，隔离环境 e2e）
+
+以下取值来自 `scripts/v2-node-e2e.sh` 在隔离环境（临时 PG 15439/`agent_v2_e2e`、网关 18082、反向开关网关
+18084、mock LLM 18083）的两轮实跑（`/home/autoai/v2-m3-evidence/run1`、`run2`，各 **74 项 PASS / 0 FAIL**）；
+未在本轮 e2e 逐条触发的约定单列在末尾，避免把「实现约定」写成「实测」。
+
+| 项 | 实测冻结值 |
+|---|---|
+| 节点身份 | `nodeId=rt-3c93de16ecfa4abb`（`rt-`+sha256(machine-id)[:16]）；`runtime_nodes` 行 `status=online`、`protocol_version=2`、`platform=linux-x64` |
+| token 存储 | PG `runtime_node_tokens.token_hash` == SHA-256(token)、`token_prefix` == 前 8 字符、`last_used_at` 更新；网关日志只出现 `tokenPrefix`（前 8 字符，每次签发不同：run1 `nt_KFe_n`、run2 `nt_Z8n3q`），不出现明文 token |
+| `node.hello`→`node.welcome` | 能力交集 `[bot.host provider.push session.sync]`；`heartbeatSec=20`、`maxFrameBytes=1048576`、`rateLimitPerSec=50`（**仅声明**，runtime 侧未实现限流） |
+| `bot.assign`/`bot.config` | 本地 `bots` 行 `source='gateway'`、`name` 一致、`owner_node_id` 命中、`lease_expires_at` 非空；`config_version` 以网关响应为准（网关插入 1 → 分配自增后实测 **2**） |
+| `provider.config` | 本地 `providers` 行 `protocol='openai-chat'`、`base_url` 指向 mock、`model` 保留下发值、`sealed_api_key` 为 `nv1:`（实测 85 字符）、`sealed_auth_token` 可空、`enabled=1`、`key_version=1`；网关 `node_audit` 记 `provider.push`（`detail->>providerId`、`mode=online`） |
+| 模型调用 | `turn.prompt` 触发 runtime 调 mock LLM（`POST /v1/chat/completions`）时 **Authorization 为 provider 解密后的 key**（非本地兜底 key）；请求体 `model` 字段为 gateway 下发的 `LLM_PROVIDER_ID`（即 provider id），非 provider 行的 `model` 名（按 `resolve_llm_config_by_model` 的匹配口径） |
+| `turn.prompt`→`turn.event` | 单轮实测 6 条事件（snapshot/delta/terminal），`seq` 1..6 连续、`eventId` 唯一；`turn.terminal.data` 含 `promptIdempotencyKey`、`status="ok"`；网关 `node_audit.event_type='turn.event'` 收到同集合并经 `node_outbox` ack（`status=acked`） |
+| 幂等/重复 | 同一 `idempotencyKey` 二次 `POST /prompt` → `duplicate=true` 且不再调用模型；重连时网关补发 delivered-but-unacked 的 `turn.prompt` → runtime 回 `turn.terminal{status:"duplicate",reason:"already_processed"}`（同一 key 只有一个 `status="ok"` terminal） |
+| 断线重连 | 停网关约 30s → runtime 自动重连（日志第二次 `v2 node connected`）；runtime 已发 `turn.event` 19 条 == 网关审计 19 条（`missing_in_gw=0 extra_in_gw=0 dup_in_rt=0`），`node_cursor` 6 → 19 单调推进；断线期间的慢 turn 与网关离线队列 `turn.prompt` 均补发完成（3 个 turn 全 `ok`） |
+| 开关/鉴权错误 | `WS_V2_NODE` 未设时 `/ws/v2/node` 实测 **HTTP 404**，同网关 `/ws/device` 正常；坏 token 在 Upgrade 前实测 **HTTP 401** |
+| 脱敏 | 证据目录（runtime DB 原始字节/日志/`--v2-status`/`--v2-check-config`/`node_audit detail`）扫描 token、provider key、本地兜底 key 明文与厂商密钥前缀：**0 命中**；`nv1:` 密文只出现在协议帧与本地加密列 |
+
+**本次未逐条实测、按下文约定实现的项**（不得视为已验证）：`frame_too_large`、`invalid_json`、`unknown_type`、
+`missing_id`、`missing_node_id`、`invalid_field`、`invalid_data`、`invalid_ts`、`invalid_seq`、`missing_capability`
+由 Go/Rust 双端 fixtures 单测与 `v2proto` 包测试覆盖；close code `4001 replaced`、`4002 auth_revoked`、
+`4003 unsupported_version`、`4004 heartbeat_timeout` 由 `internal/nodes` 单测覆盖，e2e 只实测了正常重连与开关/
+坏 token，未强行制造踢连接/版本不匹配/心跳超时场景。`sync.pull` 仍为占位（M4 扩展）。

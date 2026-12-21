@@ -1,0 +1,257 @@
+# v2-node 部署与操作（M3 控制面）
+
+本文说明 autobot v2 的网关 ↔ runtime 节点控制面（`/ws/v2/node`）的部署、配置、联调与排障。
+协议字段与错误码以 [`docs/ws-v2-node-protocol.md`](ws-v2-node-protocol.md) 为准；安全评审结论见
+[`docs/security-v2-node-review.md`](security-v2-node-review.md)；完整隔离验收脚本见 `scripts/v2-node-e2e.sh`。
+
+## 1. 范围与组件
+
+v2-node 是 v2 分支新增的**出站控制面**：runtime 主动连接网关的 `/ws/v2/node`，网关向 runtime 下发
+bot 分配/配置、模型服务商（provider）与加密凭据、在线 `turn.prompt`；runtime 回传 `turn.event`、
+`bot.state`、`sync.push` 等。浏览器 v4 协议（`/ws`）、旧执行面 `/ws/device` 与 v0.2.x 默认行为均**不变**。
+
+| 组件 | 位置 | 说明 |
+|---|---|---|
+| 网关 WS 端点 | `GET /ws/v2/node` | 仅 `WS_V2_NODE=1` 时注册；未开启返回 404；默认关闭 |
+| 网关管理 API | `/api/runtime/nodes`、`/api/runtime/nodes/<nodeRef>/...` | Web 登录 Cookie（`ws_auth`）鉴权；节点、令牌、分配、provider 重推、调试 prompt |
+| 网关存储（PG） | `066_runtime_nodes.sql`、`067_runtime_node_tokens.sql`、`068_bot_node_assign.sql`、`069_node_outbox_audit.sql` | `runtime_nodes` / `runtime_node_tokens` / `node_outbox` / `node_audit`，`bots` 增加 `owner_node_id`/`lease_expires_at`/`config_version` |
+| runtime 客户端 | `apps/runtime/src/v2bot/node/`（feature `v2-node`） | `--v2-node --config PATH` 前台常驻；只出站，不监听本地端口（D4） |
+| runtime 本地库 | 同一 SQLite（schema v7） | `providers`（本地 `nv1:` 密文）、`processed_prompts`、`node_cursor`、`outbox`（`type='turn.event'`） |
+
+## 2. 节点身份与 node token
+
+- `nodeId` 复用 runtime 稳定设备号：`rt-` + `sha256(machine-id).hexdigest()[:16]`（19 字符小写）。
+  Linux 依次读取 `$HOME/.config/autoai/machine-id`、`/etc/machine-id`、`/var/lib/dbus/machine-id`；
+  macOS 取 `IOPlatformUUID`；Windows 取注册表 `MachineGuid`。算法见 `apps/runtime/src/device_id.rs`。
+- node token 由网关签发，格式 `nt_` + 32 字节随机数的 base64url；**明文只在签发响应中出现一次**，
+  网关库内只存 `SHA-256(token)` 与 `token_prefix`（前 8 字符，供日志/列表识别）。
+- 节点引用 `<nodeRef>` 既可用 `runtime_nodes.id`（UUID）也可用 `node_id`（`rt-…`）。
+
+签发（创建节点时同时签发首枚 token）：
+
+```bash
+# 先登录拿 ws_auth Cookie（仅本机调试；生产走正式登录）
+curl -sS -c /tmp/autobot.cookie http://127.0.0.1:18080/api/auth/local/login -o /dev/null
+curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
+  -d '{"nodeId":"rt-0123456789abcdef","name":"office-mac"}' \
+  http://127.0.0.1:18080/api/runtime/nodes
+# → 201 {"ok":true,"data":{"node":{...,"id":"<uuid>","nodeId":"rt-...","online":false},
+#        "token":{"id":"<tokenId>","token":"nt_...（仅此一次）","tokenPrefix":"nt_xxxxx",...}}}
+```
+
+把响应中的 `data.token.token` 写入 runtime 的 0600 文件（或交给环境变量），**不要打印/落日志**。
+
+轮换、增发、吊销与删节点：
+
+| 操作 | 请求 | 效果 |
+|---|---|---|
+| 轮换（推荐） | `POST /api/runtime/nodes/<ref>/tokens` `{"rotate":true}` | 吊销该节点全部活跃 token 并签发新 token；当前连接被踢（close `4002 auth_revoked`），runtime 用新 token 重连 |
+| 增发（可选过期） | `POST /api/runtime/nodes/<ref>/tokens` `{}` 或 `{"expiresAt":"2027-01-01T00:00:00Z"}` | 新增一枚 token（旧 token 仍有效），适合灰度切换 |
+| 吊销单枚 | `DELETE /api/runtime/nodes/<ref>/tokens/<tokenId>` | 标记 `revoked_at`；使用该 token 的连接被踢（`4002`） |
+| 删除节点 | `DELETE /api/runtime/nodes/<ref>` | 级联删除 token，释放该节点名下 bot 绑定，并踢掉连接 |
+
+`GET /api/runtime/nodes` 与 `GET /api/runtime/nodes/<ref>` 只返回 token 元数据（`id/nodeId/tokenPrefix/createdAt/lastUsedAt/revokedAt/expiresAt/rotatedFrom`），**永不返回 token 明文或哈希**。
+
+## 3. 网关开关与环境变量
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `WS_V2_NODE` | 关闭 | `1/true/yes/on` 时注册 `/ws/v2/node`；未开启时该路径 404，`/ws/device` 与其它路由不受影响 |
+| `WS_NODE_HEARTBEAT_SEC` | `20` | 握手 `node.welcome.heartbeatSec` 与心跳超时基数（读超时 = 3×，最小 5s） |
+| `WS_LOCAL_LOGIN` | 关闭 | 仅本机调试用；开启后 `GET /api/auth/local/login` 免登；**对外部署必须关闭**并配置正式登录与 HTTPS `AUTH_PUBLIC_URL` |
+| `AUTOBOT_SECRET_KEY` | 无 | 32 字节主密钥（base64/base64url/hex）；网关用它静态加密 PG 中的 `llm_providers` 凭据（`enc:v1:`）。未配置会告警并按明文兼容模式工作，仅限开发环境 |
+
+灰度/回滚：先保持 `WS_V2_NODE` 关闭启动新版本网关（v2 模块不注册 `/ws/v2/node`，旧功能照常），
+再设置 `WS_V2_NODE=1` 滚动开启；回滚只需关闭开关或把节点配置 `v2bot.node.enabled=false`（runtime 回到
+本地 `source='local'` 调度与本地 `llm` 配置）。PG/SQLite 迁移只增表/列，回滚无需降级。
+
+## 4. runtime 节点配置
+
+在 runtime 的 JSON 配置（`--config PATH`）中增加 `v2bot.node`；`v2bot.enabled=true` 时 `v2bot.llm`
+仍必填（作为离线兜底/本地模型，不随网关下发改变）。示例：
+
+```json
+{
+  "v2bot": {
+    "enabled": true,
+    "dbPath": "~/.local/share/autobot/runtime-v2.db",
+    "workspaceRoot": "/home/me/autobot-ws",
+    "llm": {
+      "baseUrl": "https://api.example.com/v1",
+      "apiKeyEnv": "OPENAI_API_KEY",
+      "model": "gpt-4o-mini"
+    },
+    "node": {
+      "enabled": true,
+      "url": "wss://gateway.example.com/ws/v2/node",
+      "tokenFile": "~/.config/autobot/node.token",
+      "protocolVersion": 2,
+      "features": ["bot.host", "provider.push", "session.sync"],
+      "heartbeatSec": 20,
+      "reconnectMinMs": 1000,
+      "reconnectMaxMs": 60000,
+      "reportSchedule": true,
+      "leaseGraceSec": 15,
+      "permissionPolicy": "deny"
+    }
+  }
+}
+```
+
+| 字段 | 默认 | 约束 / 说明 |
+|---|---|---|
+| `enabled` | `false` | 必须为 `true` 才能运行 `--v2-node`；`url` 须 `ws://` 或 `wss://` |
+| `url` | — | 网关端点，例如 `ws://127.0.0.1:18082/ws/v2/node` 或 `wss://<domain>/ws/v2/node` |
+| `tokenEnv` / `tokenFile` | `AUTOBOT_NODE_TOKEN` / 无 | **`tokenEnv` 优先**；都未配置或为空则 `--v2-node` 退出码 2。Unix 下 `tokenFile` 权限必须为 `0600`（其余位一律拒绝）；错误信息只含变量名/路径，不含 token |
+| `protocolVersion` | `2` | 必须等于协议版本 `2` |
+| `features` | `["bot.host","provider.push","session.sync"]` | 仅保留能力表白名单并去重；必须包含 `bot.host` |
+| `heartbeatSec` | `20` | clamp 5–300；以 `node.welcome.heartbeatSec` 为准发心跳 |
+| `reconnectMinMs` / `reconnectMaxMs` | `1000` / `60000` | clamp 100–60000 / 1000–600000 且 max≥min；指数退避 ±20% 抖动，收到 welcome 后重置 |
+| `reportSchedule` | `true` | 是否上报 `schedule.report`（仅展示，不覆盖本地计划） |
+| `leaseGraceSec` | `15` | gateway bot 租约到期后的本地宽限秒数（≤600） |
+| `permissionPolicy` | `deny` | `deny` 全部拒绝 / `readonly` 仅 `read_file`/`list_dir`/`stat` 放行 / `allow` 全部放行（仅受控调试）；非法值配置解析失败 |
+
+`--v2-node` 启动命令（需以 `--features headless,v2-bot,v2-node` 构建）：
+
+```bash
+autoai-runtime --v2-node --config ~/.config/autobot/v2.json
+# stderr 仅打印：v2-node starting nodeId=rt-... url=ws://... token=configured
+```
+
+相关只读命令：`--v2-check-config`（脱敏配置摘要，含 `node: enabled=... token=configured|missing`）、
+`--v2-status [--json]`（`llm.providers` 只列已启用 provider id，`node` 摘要只含 `tokenConfigured`）、
+`--v2-doctor`、`--v2-sessions`、`--v2-outbox status|dump|ack|prune`。所有输出均不包含 token/key 明文。
+
+## 5. 握手、心跳与连接生命周期
+
+- runtime 在 `Authorization: Bearer <node_token>` 头携带 token 连接；网关在 Upgrade 前校验，失败返回 HTTP 401。
+- 首帧必须为 `node.hello`（10s 内）：`protocolVersion=2`、`platform`、`nodeVersion`、`capabilities`、
+  `resumeCursor{botId,lastAckedOutboxId}`（有游标时）。成功后网关回 `node.welcome`，紧接着补发
+  已分配 bot 的 `bot.assign` + `bot.config`、离线 provider 队列与未 ack 的 `turn.prompt`。
+- 认证/版本错误在握手阶段返回 `node.reject`；关闭码：`4001 replaced`（同 nodeId 新连接顶掉旧连接）、
+  `4002 auth_revoked`（token 被吊销/轮换/节点删除）、`4003 unsupported_version`、`4004 heartbeat_timeout`、
+  `1008 protocol_error`（非法帧/首帧错误等）。
+- `4001/4002/4003` 为不可重试错误（runtime 退出）；网络断线/网关重启按退避自动重连，`welcome` 后重置退避。
+
+## 6. bot 分配与配置
+
+- 网关的 `bots` 表是权威来源；分配到节点后 `bots.owner_node_id`/`lease_expires_at` 更新，在线时立即下发
+  `bot.assign`（整包）+ `bot.config`（patch），离线节点重连时全量补发。
+- 分配/解除：`POST /api/runtime/nodes/<ref>/bots` `{"botId":"..."}` 或 `{"botIds":[...]}`；
+  `GET /api/runtime/nodes/<ref>/bots` 列出；`DELETE /api/runtime/nodes/<ref>/bots/<botId>` 解除。
+  同一 bot 同时只能属于一个节点且租约未过期；租约默认 90s，心跳/`bot.state` 续租，过期允许重指派。
+- runtime 本地 `bots` 表：网关下发的行 `source='gateway'`，带 `owner_node_id`、`lease_expires_at`、
+  `config_version`；本地配置写入的 `source='local'` 行永不被网关覆盖；`bot.config` 要求 `configVersion`
+  严格递增，旧版本忽略；`bot.revoke` 停止调度但保留会话/消息。
+- `bot.assign.bot.model` 来自网关 bot 会话的 `LLM_PROVIDER_ID` 覆盖值（`session_overrides`），用于匹配
+  下发的 provider（见 §7）。
+
+## 7. provider 下发与本地缓存
+
+- 网关在 `llmconfig` 变更钩子（provider created/updated/deleted/default）与手动
+  `POST /api/runtime/nodes/<ref>/provider-sync` 时，把「默认 provider + 该节点名下 bot 引用的 provider」
+  下发给在线节点；节点离线时只把 `providerId` 等元信息入 `node_outbox(kind='provider.config')`，
+  重连握手后用当前 token 现算密文补发。协议（`protocol`）目前仅支持 OpenAI 兼容（`openai-chat`）。
+- 密文格式：`nv1:<base64(12B nonce)>:<base64(ciphertext||16B tag)>`（AES-256-GCM）。
+  会话密钥 = `HKDF-SHA256(ikm=node_token, salt=nodeId, info="autobot-v2-node-session-v1")`，只在网关连接
+  内存中派生存续；AAD = `node:<nodeId>:provider:<providerId>:<field>`（`apiKey`/`authToken`），防跨节点/跨字段重放。
+- runtime 收到 `provider.config` 后用同一 token 派生密钥解密，再用本地密钥
+  `HKDF-SHA256(token, info="autobot-v2-provider-v1")` 二次加密写入本地 `providers` 表（`nv1:` 密文 +
+  `protocol`/`base_url`/`model`/版本/启用状态）；token 不写 DB。
+- 调用模型时的选择顺序（D2）：bot 的 `model` 与本地 `providers.provider_id` 或 `providers.model` 匹配 →
+  使用该 gateway provider 的 `base_url`/`model` 与解密后的 `apiKey`；匹配不到或未收到下发 → 回退本地
+  `v2bot.llm` 配置。`provider.revoke` 仅把行标记 `enabled=0`（重复撤销幂等），之后调用返回错误或回退本地。
+- 排障命令：`--v2-status --json` 的 `llm.providers` 列出已启用 provider id；`--v2-doctor` 不调模型、不打印凭据。
+
+## 8. turn 调试端点与事件
+
+M3 阶段浏览器入口尚未接入（M4 做 v4↔v2 翻译），先用 Web 鉴权的调试 API 触发一轮执行：
+
+```bash
+# 在线直接投递（queued=false）；节点离线则写 node_outbox 等待重连补发（queued=true）
+curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
+  -d '{"botId":"bot-123","text":"检查待办并汇报","idempotencyKey":"bot-123:-:demo-1"}' \
+  http://127.0.0.1:18080/api/runtime/nodes/<ref>/prompt
+# → {"ok":true,"data":{"idempotencyKey":"...","queued":false}}
+
+# 取消进行中的 run（转发 turn.cancel；不落 outbox）
+curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
+  -d '{"botId":"bot-123","runId":"<runId>"}' \
+  http://127.0.0.1:18080/api/runtime/nodes/<ref>/cancel
+```
+
+- 幂等：`idempotencyKey` 缺省为 `<botId>:<sessionId|->:<uuid>`；网关 `node_outbox UNIQUE(node_id, idempotency_key)`，
+  重复请求返回 `duplicate:true` 且不重发；runtime `processed_prompts` 去重，重复 `turn.prompt` 不重跑并回
+  `turn.terminal{status:"duplicate",reason:"already_processed"}`。
+- runtime 执行时 `turn.event` 一律先写本地 `outbox`（`type='turn.event'`，`eventId` 唯一），由 `sync.push`
+  批量上送（≤50 条/批、5s 可重发）；网关按 `eventId` 去重、同 run `seq` 单调校验并回 `sync.ack`；
+  terminal 事件带 `promptIdempotencyKey` 时网关把对应 `node_outbox` 行标 `acked`。
+- 断线重连：runtime `node.hello.data.resumeCursor` 携带最新 `{botId,lastAckedOutboxId}`；网关补发未 ack 的
+  `turn.prompt`（重发安全，靠 runtime 幂等去重）；runtime 清空 in-flight 跟踪并立即重送未 ack 事件。
+- 观测（只读 SQL）：
+  - 网关：`SELECT node_id,status,protocol_version FROM agent.runtime_nodes;`
+    `SELECT event_type,detail FROM agent.node_audit ORDER BY id DESC LIMIT 50;`
+    `SELECT kind,idempotency_key,status,acked_at FROM agent.node_outbox ORDER BY id DESC LIMIT 50;`
+  - runtime：`autoai-runtime --v2-outbox dump --status pending --config ...`；
+    `autoai-runtime --v2-sessions --bot <id> --json --config ...`。
+  - 审计 `detail` 只含元信息（`eventId/runId/seq/kind/type/botId/sessionId/idempotencyKey/providerId` 等），
+    不含明文凭据或 `nv1:` 密文。
+
+## 9. 排障
+
+| 现象 | 检查 | 处理 |
+|---|---|---|
+| `/ws/v2/node` 返回 404 | 网关未设置 `WS_V2_NODE=1` | 开启开关后重启网关；确认 `/healthz` 模块列表含 `nodes` |
+| 连接返回 401 | node token 错误/已吊销/已过期；`nodeId` 与 token 所属节点不一致 | 重新签发或轮换 token，更新 runtime 的 `tokenFile`/`tokenEnv` |
+| 连接被踢 `4001 replaced` | 同一 `nodeId` 有另一个 runtime 在线（单节点单连接） | 停掉重复实例；不同机器请确保 `machine-id` 不同 |
+| 连接被踢 `4002 auth_revoked` | token 被轮换/吊销或节点被删除 | 用新 token 重连；`--v2-node` 遇到 4002 会退出，需重新启动 |
+| 握手 `node.reject unsupported_version` / `4003` | 双端协议版本不一致 | 升级 runtime 到同一协议版本（v=2） |
+| 节点一直 offline | 检查 runtime 日志 `v2-node starting` 是否出现；网关日志 `v2 node connected`；`runtime_nodes.status/last_seen_at` | 先确认网络/url/防火墙，再查 token 与握手日志 |
+| `provider.config` 未生效 | `--v2-status --json` 的 `llm.providers` 是否含 provider id；网关 `provider-sync` 响应 `pushed/queued/skipped`；provider `protocol` 是否为 `openai` | 确认 bot 已分配到该节点、provider 为默认或被 bot 会话 `LLM_PROVIDER_ID` 引用；非 `openai` 协议会在 `skipped` 中 |
+| turn 仍走本地兜底模型 | bot 的 `model` 与下发 provider 的 `provider_id`/`model` 是否匹配；`node_audit` 的 `provider.push` 是否有记录 | 在网关为 bot 会话设置 `LLM_PROVIDER_ID=<providerId>`（或让 bot.model 等于 provider.model），重新分配/`provider-sync` |
+| `POST /prompt` 一直未完成 | 节点是否在线；`/provider-sync` 是否已被重连补发；runtime 是否成功调用模型 | 查看网关 `node_outbox.status`（pending=未送达、delivered=已发未终态、acked=完成）、runtime `--v2-outbox dump` 与日志 |
+| 断线重连后出现 `duplicate` terminal | 正常：网关重发了 delivered-but-unacked 的 `turn.prompt`，runtime 幂等去重返回 `turn.terminal{status:"duplicate"}` | 无需处理；原 run 仍继续执行并回 `ok` terminal；同 `promptIdempotencyKey` 只会有一个 `ok` |
+| `turn.event.duplicate` 审计增多 | runtime 重发未 ack 事件（正常重试）或同一事件被上送多次 | 属幂等忽略；若持续增长检查 runtime `node_cursor`/outbox 是否卡在 pending |
+| runtime 拒绝启动：`needs v2bot.node.enabled=true` / 缺 token / 文件权限 | `--v2-check-config` 脱敏摘要；`stat -c %a <tokenFile>` 应为 `600` | 修正配置/权限；不要用 `chmod 644` 之类的权限 |
+| 本地模型 DB 中出现明文 key | 扫描 `providers` 表与 DB 原始字节（测试/验收要求 0 命中） | 说明 token 缺失或配置错误；检查 `providers.sealed_*` 应为 `nv1:` 前缀，勿手工写入明文 |
+
+## 10. 安全注意事项
+
+- node token、provider apiKey/authToken、`AUTOBOT_SECRET_KEY` 一律不进日志、审计、`--v2-status`、CLI 输出与
+  验收证据；网关日志只记录 token 前 8 字符前缀（`tokenPrefix`）。
+- runtime 的 `tokenFile` 必须 `0600`（由 owner 独占），配置 JSON 建议 `0600`；不要把 token/key 写在命令行参数里
+  （会进 shell history/`ps` argv），用 0600 文件或环境变量传入。
+- `nv1:` 密文只允许出现在 `provider.config` 协议帧与本地 `providers.sealed_*` 列；`node_audit`/outbox/log
+  不得出现密文或明文。
+- 仅本机调试时才使用 `WS_LOCAL_LOGIN=1` 且 `WS_LISTEN=127.0.0.1`；对外部署必须关闭本地免登、启用正式登录与
+  HTTPS（`AUTH_PUBLIC_URL=https://...`），并在前面加反向代理/防火墙。
+- 需要隔离暴露时优先使用 wss + 反代；当前版本未实现 mTLS（见安全评审「未做项」），token 泄露即可冒用节点，
+  因此令牌需定期轮换、按节点单独吊销。
+
+## 11. 隔离端到端验收脚本
+
+`scripts/v2-node-e2e.sh` 在完全隔离环境（独立 PostgreSQL 端口与临时库 `agent_v2_e2e`、独立网关
+`127.0.0.1:18082`、另一反向开关网关 `18084`、loopback mock LLM、独立 HOME/dbPath/workspace）真实跑通：
+
+1. 节点注册（`node.hello`→`node.welcome`、PG `runtime_nodes` 行、token SHA-256 命中）；
+2. `bot.assign`/`bot.config` → 本地 `bots.source='gateway'`；
+3. 加密 `provider.config` → 本地 `providers`（`nv1:` 密文、明文 0 命中）→ 用解密凭据调 mock LLM 成功；
+4. `turn.prompt` → `turn.event`（eventId/seq/kind/type、网关审计与 runtime outbox 一致、幂等重复不重跑）；
+5. 断线约 30s 后自动重连：断线期间慢 turn 继续 + 网关离线队列 prompt 重连补发，按游标续传无重复/无丢失；
+6. 旧 runtime `/ws/device` 回归 + 反向开关（未设 `WS_V2_NODE` 时 `/ws/v2/node` 404、旧路径正常）；
+7. 证据目录扫描：0 命中 token/key 明文与厂商密钥前缀字面量。
+
+```bash
+# 先让工具链在 PATH（本机：source ~/.local/env.sh）
+bash scripts/v2-node-e2e.sh
+# 结果：退出码 0 = 全 PASS；日志与 summary.txt 在 E2E_EVIDENCE_DIR（默认 /tmp/v2-node-e2e-evidence-<run>）
+# 可复用已构建二进制：E2E_SERVER_BIN=... E2E_RUNTIME_BIN=... bash scripts/v2-node-e2e.sh
+```
+
+脚本带 `trap` 收尾：停止全部临时进程、停止并删除临时 PG data dir（临时库随 datadir 一起删除），
+再删除临时工作目录（除非 `E2E_KEEP_WORK=1`）。默认端口 15439/18082/18084/18083，若被占用会拒绝启动并退出 2。
+**不要在任何真实/线上环境运行该脚本**；它只写入自己的临时目录与临时 PostgreSQL。
+
+实测（2026-12-22 CST）：两轮隔离执行（证据 `/home/autoai/v2-m3-evidence/run1`、`run2`）均 **74 项 PASS / 0 FAIL**；
+第二轮用于确认可重复执行（上一轮 `trap` 已清进程、临时 PG data dir 与临时库，端口 15439/18082/18083/18084
+全部释放后再次启动成功）。实测冻结的协议字段/错误码/游标口径见 `docs/ws-v2-node-protocol.md` §12。

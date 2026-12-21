@@ -1,0 +1,977 @@
+#!/usr/bin/env bash
+# v2-node 隔离环境端到端验收（M3.6）
+#
+# 在完全隔离的环境里真实跑通 v2-node 全链路，不触碰任何线上/宿主网关或数据库：
+#   - 独立 PostgreSQL 实例：127.0.0.1:${E2E_PG_PORT:-15439}，临时 data dir + 临时库 agent_v2_e2e
+#   - 独立网关（开启）：127.0.0.1:${E2E_GATEWAY_PORT:-18082}，WS_V2_NODE=1 + WS_LOCAL_LOGIN=1
+#   - 独立网关（反向开关）：127.0.0.1:${E2E_GATEWAY_OFF_PORT:-18084}，未设置 WS_V2_NODE
+#   - runtime --v2-node：独立 HOME / dbPath / workspace，node token 放 0600 文件
+#   - 旧 runtime 默认模式：连接 /ws/device 做 v0.2.x 兼容冒烟
+#   - loopback mock LLM：OpenAI 兼容 /chat/completions（只记录 model/鉴权类别/标记，不记录凭据）
+#
+# 输出：逐项 PASS/FAIL 计数 + 原始日志（脚本自身不打印 token/key 明文）。
+# 收尾：trap 清理全部临时进程、临时 PG 与临时库；可用 E2E_KEEP_WORK=1 保留工作目录。
+#
+# 可调环境变量：
+#   E2E_EVIDENCE_DIR     证据/日志目录（默认 /tmp/v2-node-e2e-evidence-<run>）
+#   E2E_WORKDIR          临时工作目录（默认 mktemp -d /tmp/v2-node-e2e.XXXXXX）
+#   E2E_PG_PORT / E2E_GATEWAY_PORT / E2E_GATEWAY_OFF_PORT / E2E_MOCK_LLM_PORT
+#   E2E_SERVER_BIN / E2E_RUNTIME_BIN  复用已构建二进制（跳过编译）
+#   E2E_CARGO_TARGET_DIR cargo 构建目录（默认 $WORK/cargo-target）
+#   E2E_KEEP_WORK=1      退出后保留临时工作目录（默认清理）
+#
+# 依赖：bash、python3、curl、jq、go（构建网关）、cargo/rustc（构建 runtime）、
+#       PostgreSQL 14+ 的 initdb/pg_ctl/psql/createdb（PATH 或 $AUTOAI_PREFIX 私有工具链）。
+set -uo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+RUN_ID="$(date +%Y%m%d-%H%M%S)-$$"
+WORK="${E2E_WORKDIR:-$(mktemp -d /tmp/v2-node-e2e.XXXXXX)}"
+EVIDENCE_DIR="${E2E_EVIDENCE_DIR:-/tmp/v2-node-e2e-evidence-$RUN_ID}"
+PG_PORT="${E2E_PG_PORT:-15439}"
+GW_PORT="${E2E_GATEWAY_PORT:-18082}"
+GW_OFF_PORT="${E2E_GATEWAY_OFF_PORT:-18084}"
+MOCK_PORT="${E2E_MOCK_LLM_PORT:-18083}"
+PG_DB="agent_v2_e2e"
+DB_URL="postgres://autoai@127.0.0.1:${PG_PORT}/${PG_DB}?sslmode=disable"
+KEEP_LD="${LD_LIBRARY_PATH:-}"
+
+mkdir -p "$WORK"/{bin,logs,secrets,web,agents,gw-home,runtime/workspace,runtime-home/.config/autoai,legacy-home/.config/autoai,legacy2-home/.config/autoai,mock} "$EVIDENCE_DIR" "$EVIDENCE_DIR/checks"
+chmod 700 "$WORK/secrets" "$WORK/logs" "$WORK/runtime" "$WORK/runtime-home" "$WORK/legacy-home" "$WORK/legacy2-home"
+printf '%s\n' '<!doctype html><html><body>v2-node-e2e</body></html>' > "$WORK/web/index.html"
+
+ASSERT_LOG="$EVIDENCE_DIR/assertions.log"
+BUILD_LOG="$EVIDENCE_DIR/build.log"
+GW_LOG="$EVIDENCE_DIR/gateway-v2node.log"
+GW_OFF_LOG="$EVIDENCE_DIR/gateway-disabled.log"
+NODE_LOG="$EVIDENCE_DIR/runtime-node.log"
+LEGACY_LOG="$EVIDENCE_DIR/runtime-legacy.log"
+LEGACY2_LOG="$EVIDENCE_DIR/runtime-legacy-disabled-gw.log"
+MOCK_LOG="$EVIDENCE_DIR/mock-llm.log"
+PG_LOG="$EVIDENCE_DIR/postgres.log"
+for f in "$ASSERT_LOG" "$BUILD_LOG" "$GW_LOG" "$GW_OFF_LOG" "$NODE_LOG" "$LEGACY_LOG" "$LEGACY2_LOG" "$MOCK_LOG" "$PG_LOG"; do : > "$f"; done
+
+PASS=0
+FAIL=0
+GW_PID=""
+GW_OFF_PID=""
+NODE_PID=""
+LEGACY_PID=""
+LEGACY2_PID=""
+MOCK_PID=""
+PG_STARTED=0
+NODE_UUID=""
+PROVIDER_ID=""
+
+log() { printf '[e2e %s] %s\n' "$(date +%H:%M:%S)" "$*" | tee -a "$ASSERT_LOG" >&2; }
+note() { printf 'DETAIL %s\n' "$*" >> "$ASSERT_LOG"; }
+ok() { PASS=$((PASS + 1)); printf 'PASS %02d %s\n' "$((PASS + FAIL))" "$*" | tee -a "$ASSERT_LOG"; }
+bad() { FAIL=$((FAIL + 1)); printf 'FAIL %02d %s\n' "$((PASS + FAIL))" "$*" | tee -a "$ASSERT_LOG"; }
+check() { # check "描述" <命令...>
+  local desc="$1"; shift
+  if "$@" >/dev/null 2>&1; then ok "$desc"; else bad "$desc"; fi
+}
+
+kill_pid() {
+  local pid="$1" child
+  [ -n "$pid" ] || return 0
+  # `cmd &` 起的是 bash 子 shell，真正进程是其子进程：先杀子进程，避免其被 reparent 成孤儿。
+  for child in $(pgrep -P "$pid" 2>/dev/null || true); do
+    kill "$child" 2>/dev/null || true
+  done
+  kill "$pid" 2>/dev/null || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.2
+  done
+  kill -9 "$pid" 2>/dev/null || true
+}
+
+cleanup() {
+  trap - EXIT INT TERM
+  kill_pid "$NODE_PID"
+  kill_pid "$LEGACY_PID"
+  kill_pid "$LEGACY2_PID"
+  kill_pid "$GW_PID"
+  kill_pid "$GW_OFF_PID"
+  kill_pid "$MOCK_PID"
+  # 兜底：任何 cmdline 仍引用本次临时工作目录的进程（含被杀子 shell 的孤儿）一并清理。
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    pgrep -f "$WORK/" >/dev/null 2>&1 || break
+    pkill -TERM -f "$WORK/" 2>/dev/null || true
+    sleep 0.3
+  done
+  pkill -KILL -f "$WORK/" 2>/dev/null || true
+  if [ "$PG_STARTED" = "1" ] && [ -n "${PG_BIN:-}" ] && [ -d "$WORK/pgdata" ]; then
+    "$PG_BIN/pg_ctl" -D "$WORK/pgdata" -m immediate stop >/dev/null 2>&1 || true
+  fi
+  if [ "${E2E_KEEP_WORK:-0}" != "1" ]; then
+    # 证据目录若放在 WORK 内则保留目录（避免删掉证据）；否则整目录删除（含临时库/密钥）。
+    case "$EVIDENCE_DIR" in
+      "$WORK"/*) ;;
+      *) rm -rf "$WORK" ;;
+    esac
+  fi
+  log "cleanup done (evidence=$EVIDENCE_DIR)"
+}
+trap cleanup EXIT INT TERM
+
+port_open() {
+  python3 - "$1" <<'PY'
+import socket, sys
+s = socket.socket()
+s.settimeout(0.3)
+try:
+    s.connect(("127.0.0.1", int(sys.argv[1])))
+except OSError:
+    sys.exit(1)
+finally:
+    s.close()
+sys.exit(0)
+PY
+}
+port_closed() { ! port_open "$1"; }
+
+wait_for() { # wait_for <秒> <命令...>
+  local timeout="$1"; shift
+  local deadline=$(( $(date +%s) + timeout ))
+  while [ "$(date +%s)" -le "$deadline" ]; do
+    if "$@" >/dev/null 2>&1; then return 0; fi
+    sleep 0.3
+  done
+  return 1
+}
+
+log "run=$RUN_ID repo=$REPO_ROOT work=$WORK evidence=$EVIDENCE_DIR"
+log "ports: pg=$PG_PORT gateway=$GW_PORT gateway-off=$GW_OFF_PORT mock-llm=$MOCK_PORT"
+
+# ---------- 0. 端口占用检查（可重复执行：上次异常退出留下的进程会在此明确报错） ----------
+for p in "$PG_PORT" "$GW_PORT" "$GW_OFF_PORT" "$MOCK_PORT"; do
+  if ! port_closed "$p"; then
+    echo "v2-node-e2e: 端口 $p 已被占用，拒绝使用（请先清理残留进程）" >&2
+    exit 2
+  fi
+done
+
+# ---------- 1. 查找 PostgreSQL 二进制并启动隔离实例 ----------
+PG_BIN=""
+if command -v initdb >/dev/null 2>&1; then
+  PG_BIN="$(dirname "$(command -v initdb)")"
+else
+  for d in "${AUTOAI_PREFIX:-$HOME/.local}"/usr/usr/lib/postgresql/*/bin /usr/lib/postgresql/*/bin; do
+    if [ -x "$d/initdb" ]; then PG_BIN="$d"; break; fi
+  done
+fi
+if [ -z "$PG_BIN" ]; then
+  echo "v2-node-e2e: 找不到 initdb/pg_ctl（请确保 PostgreSQL 工具在 PATH 或 \$AUTOAI_PREFIX 下）" >&2
+  exit 2
+fi
+log "pg bin: $PG_BIN"
+# 私有工具链（$HOME/.local/usr）里的 initdb 需要同前缀下的 libpq 等共享库。
+for d in "${AUTOAI_PREFIX:-$HOME/.local}"/usr/usr/lib/x86_64-linux-gnu "${AUTOAI_PREFIX:-$HOME/.local}"/usr/usr/lib; do
+  if [ -d "$d" ]; then
+    LD_LIBRARY_PATH="$d${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  fi
+done
+export LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"
+KEEP_LD="${LD_LIBRARY_PATH:-}"
+
+"$PG_BIN/initdb" -D "$WORK/pgdata" -U autoai --auth=trust --encoding=UTF8 > "$EVIDENCE_DIR/checks/initdb.log" 2>&1 || { echo "initdb failed" >&2; exit 2; }
+"$PG_BIN/pg_ctl" -D "$WORK/pgdata" -l "$PG_LOG" -o "-p $PG_PORT -h 127.0.0.1 -k $WORK" -w start >/dev/null 2>&1 || { echo "pg_ctl start failed" >&2; exit 2; }
+PG_STARTED=1
+"$PG_BIN/createdb" -h 127.0.0.1 -p "$PG_PORT" -U autoai "$PG_DB" >> "$PG_LOG" 2>&1 || { echo "createdb failed" >&2; exit 2; }
+
+pg_sql() { "$PG_BIN/psql" "$DB_URL" -X -q -At -F $'\t' -c "$1"; }
+
+# ---------- 2. 构建（或复用）网关与 runtime 二进制 ----------
+SERVER_BIN="${E2E_SERVER_BIN:-$WORK/bin/agent-go}"
+RUNTIME_BIN="${E2E_RUNTIME_BIN:-$WORK/bin/autoai-runtime}"
+if [ -z "${E2E_SERVER_BIN:-}" ]; then
+  log "building gateway (go build) ..."
+  if ! (cd "$REPO_ROOT/apps/server" && go build -o "$SERVER_BIN" ./cmd/agent) >> "$BUILD_LOG" 2>&1; then
+    echo "v2-node-e2e: gateway 构建失败，见 $BUILD_LOG" >&2
+    exit 2
+  fi
+fi
+if [ -z "${E2E_RUNTIME_BIN:-}" ]; then
+  CARGO_TARGET_DIR="${E2E_CARGO_TARGET_DIR:-$WORK/cargo-target}"
+  log "building runtime (cargo build --features headless,v2-bot,v2-node) ..."
+  if ! (cd "$REPO_ROOT/apps/runtime" && CARGO_TARGET_DIR="$CARGO_TARGET_DIR" cargo build --features headless,v2-bot,v2-node --bin autoai-runtime) >> "$BUILD_LOG" 2>&1; then
+    echo "v2-node-e2e: runtime 构建失败，见 $BUILD_LOG" >&2
+    exit 2
+  fi
+  RUNTIME_BIN="$CARGO_TARGET_DIR/debug/autoai-runtime"
+fi
+[ -x "$SERVER_BIN" ] && [ -x "$RUNTIME_BIN" ] || { echo "v2-node-e2e: 二进制缺失" >&2; exit 2; }
+
+# ---------- 3. 生成隔离凭据（全部落 0600 文件，不打印） ----------
+python3 - "$WORK/secrets" <<'PY'
+import base64, os, sys
+d = sys.argv[1]
+def put(name, data):
+    p = os.path.join(d, name)
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(data)
+put("secretbox.key", base64.b64encode(os.urandom(32)).decode())
+put("provider.key", "e2e-fake-provider-key-value-0001")
+put("fallback.key", "e2e-fake-local-fallback-key-0002")
+put("node-machine-id", "e2e-v2-node-machine-id-m36")
+put("legacy-machine-id", "e2e-legacy-runtime-machine-id-m36")
+put("legacy2-machine-id", "e2e-legacy2-runtime-machine-id-m36")
+PY
+SECRET_KEY="$(cat "$WORK/secrets/secretbox.key")"
+printf '%s\n' "$(cat "$WORK/secrets/node-machine-id")" > "$WORK/runtime-home/.config/autoai/machine-id"
+printf '%s\n' "$(cat "$WORK/secrets/legacy-machine-id")" > "$WORK/legacy-home/.config/autoai/machine-id"
+printf '%s\n' "$(cat "$WORK/secrets/legacy2-machine-id")" > "$WORK/legacy2-home/.config/autoai/machine-id"
+
+node_id_from_file() {
+  python3 - "$1" <<'PY'
+import hashlib, sys
+raw = open(sys.argv[1], encoding="utf-8").read().strip()
+print("rt-" + hashlib.sha256(raw.encode()).hexdigest()[:16])
+PY
+}
+NODE_ID="$(node_id_from_file "$WORK/secrets/node-machine-id")"
+LEGACY_ID="$(node_id_from_file "$WORK/secrets/legacy-machine-id")"
+LEGACY2_ID="$(node_id_from_file "$WORK/secrets/legacy2-machine-id")"
+note "computed nodeId=$NODE_ID legacy1=$LEGACY_ID legacy2=$LEGACY2_ID (machine-id hash)"
+chmod 600 "$WORK/runtime-home/.config/autoai/machine-id" "$WORK/legacy-home/.config/autoai/machine-id" "$WORK/legacy2-home/.config/autoai/machine-id"
+
+# ---------- 4. 写 mock LLM 与辅助脚本 ----------
+cat > "$WORK/mock_llm.py" <<'PY'
+#!/usr/bin/env python3
+"""Loopback OpenAI-compatible mock LLM for v2-node e2e.
+
+Never prints credentials: Authorization is compared in memory with the two
+expected fake keys and only an auth kind ("provider"/"local_fallback"/"other")
+is logged. Request bodies are only mined for non-sensitive test markers.
+"""
+import json
+import os
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+PORT = int(os.environ.get("MOCK_PORT", "18083"))
+LOG = os.environ["MOCK_LOG"]
+SLOW_WAIT = os.environ["MOCK_SLOW_WAIT_FILE"]
+RELEASE = os.environ["MOCK_RELEASE_FILE"]
+PROVIDER_KEY_FILE = os.environ["MOCK_PROVIDER_KEY_FILE"]
+FALLBACK_KEY_FILE = os.environ["MOCK_FALLBACK_KEY_FILE"]
+ln = threading.Lock()
+counter = {"n": 0}
+
+
+def read_key(path):
+    try:
+        return open(path, encoding="utf-8").read().strip()
+    except OSError:
+        return ""
+
+
+def record(rec):
+    with ln:
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+
+
+def read_body(r):
+    te = r.headers.get("Transfer-Encoding", "").lower()
+    if "chunked" in te:
+        out = b""
+        while True:
+            line = r.rfile.readline()
+            if not line:
+                break
+            size = int(line.strip().split(b";")[0] or b"0", 16)
+            if size == 0:
+                r.rfile.readline()
+                break
+            out += r.rfile.read(size)
+            r.rfile.read(2)
+        raw = out
+    else:
+        length = int(r.headers.get("Content-Length") or "0")
+        raw = r.rfile.read(length) if length > 0 else b"{}"
+    try:
+        return json.loads(raw.decode("utf-8", "replace"))
+    except Exception:
+        return {}
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *args):
+        return
+
+    def do_POST(self):
+        body = read_body(self)
+        auth = self.headers.get("Authorization", "")
+        tok = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        provider = read_key(PROVIDER_KEY_FILE)
+        fallback = read_key(FALLBACK_KEY_FILE)
+        if tok and provider and tok == provider:
+            auth_kind = "provider"
+        elif tok and fallback and tok == fallback:
+            auth_kind = "local_fallback"
+        elif tok:
+            auth_kind = "other"
+        else:
+            auth_kind = "none"
+        msgs = body.get("messages") or []
+        text = " ".join(str(m.get("content", "")) for m in msgs if isinstance(m, dict))
+        markers = []
+        for name, needle in (
+            ("hello", "hello e2e marker"),
+            ("slow", "slow-marker"),
+            ("offline", "offline queued e2e"),
+        ):
+            if needle in text:
+                markers.append(name)
+        slow = "slow" in markers
+        with ln:
+            counter["n"] += 1
+            n = counter["n"]
+        record(
+            {
+                "event": "request",
+                "n": n,
+                "path": self.path,
+                "model": body.get("model", ""),
+                "auth": auth_kind,
+                "messages": len(msgs),
+                "tools": len(body.get("tools") or []),
+                "markers": markers,
+                "slow": slow,
+            }
+        )
+        if slow:
+            with open(SLOW_WAIT, "w", encoding="utf-8") as f:
+                f.write(f"{n}\n")
+            deadline = time.time() + 180
+            while not os.path.exists(RELEASE) and time.time() < deadline:
+                time.sleep(0.2)
+            record({"event": "slow_released", "n": n, "released": os.path.exists(RELEASE)})
+        reply = {
+            "id": f"chatcmpl-e2e-{n}",
+            "object": "chat.completion",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": f"e2e-mock-reply-{n}"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+        raw = json.dumps(reply).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+
+if __name__ == "__main__":
+    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+PY
+
+cat > "$WORK/e2e_util.py" <<'PY'
+#!/usr/bin/env python3
+"""Small helpers for scripts/v2-node-e2e.sh (no secrets printed)."""
+import json
+import os
+import sys
+
+USAGE = "usage: e2e_util.py extract|write-node-config|write-legacy-config ..."
+
+
+def dotted(obj, path):
+    cur = obj
+    for part in path.split("."):
+        if part == "":
+            continue
+        if isinstance(cur, list):
+            cur = cur[int(part)]
+        elif isinstance(cur, dict):
+            cur = cur.get(part)
+        else:
+            return None
+        if cur is None:
+            return None
+    return cur
+
+
+def write_private(path, text):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chmod(path, 0o600)
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit(USAGE)
+    cmd = sys.argv[1]
+    if cmd == "extract":
+        src, path, dst = sys.argv[2], sys.argv[3], sys.argv[4]
+        data = json.load(open(src, encoding="utf-8"))
+        val = dotted(data, path)
+        if val is None or (isinstance(val, str) and val == ""):
+            print("missing")
+            sys.exit(1)
+        text = val if isinstance(val, str) else json.dumps(val)
+        write_private(dst, text)
+        print(f"<saved len={len(text)} mode=600>")
+    elif cmd == "write-node-config":
+        dst, ws_url, mock_url, token_file, db_path, workspace, fallback_key_file = sys.argv[2:9]
+        fallback_key = open(fallback_key_file, encoding="utf-8").read().strip()
+        cfg = {
+            "v2bot": {
+                "enabled": True,
+                "dbPath": db_path,
+                "workspaceRoot": workspace,
+                "tzOffsetMinutes": 480,
+                "historyLimit": 40,
+                "toolRounds": 2,
+                "llm": {
+                    "baseUrl": mock_url,
+                    "apiKey": fallback_key,
+                    "model": "local-fallback-model",
+                    "timeoutSec": 120,
+                },
+                "node": {
+                    "enabled": True,
+                    "url": ws_url,
+                    "tokenFile": token_file,
+                    "protocolVersion": 2,
+                    "features": ["bot.host", "provider.push", "session.sync"],
+                    "heartbeatSec": 5,
+                    "reconnectMinMs": 500,
+                    "reconnectMaxMs": 8000,
+                    "reportSchedule": True,
+                    "leaseGraceSec": 15,
+                    "permissionPolicy": "deny",
+                },
+            }
+        }
+        write_private(dst, json.dumps(cfg, indent=2) + "\n")
+    elif cmd == "write-legacy-config":
+        dst, url, token_file, workspace = sys.argv[2:6]
+        token = open(token_file, encoding="utf-8").read().strip()
+        cfg = {"url": url, "token": token, "workspaceRoot": workspace}
+        write_private(dst, json.dumps(cfg, indent=2) + "\n")
+    else:
+        sys.exit(USAGE)
+
+
+if __name__ == "__main__":
+    main()
+PY
+chmod 700 "$WORK/mock_llm.py" "$WORK/e2e_util.py"
+UTIL="$WORK/e2e_util.py"
+
+rt_sql() { # rt_sql <sql> [params...] -> JSON array (rows) via python sqlite3 read-only
+  python3 - "$RT_DB" "$@" <<'PY'
+import json, sqlite3, sys
+db, sql, params = sys.argv[1], sys.argv[2], sys.argv[3:]
+conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+conn.row_factory = sqlite3.Row
+rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+print(json.dumps(rows, ensure_ascii=False))
+PY
+}
+
+# ---------- 5. 启动 mock LLM ----------
+MOCK_URL="http://127.0.0.1:${MOCK_PORT}"
+env -i PATH="$PATH" HOME="$WORK/gw-home" LANG=C.UTF-8 \
+  MOCK_PORT="$MOCK_PORT" MOCK_LOG="$MOCK_LOG" \
+  MOCK_SLOW_WAIT_FILE="$WORK/mock/slow.waiting" MOCK_RELEASE_FILE="$WORK/mock/release.flag" \
+  MOCK_PROVIDER_KEY_FILE="$WORK/secrets/provider.key" MOCK_FALLBACK_KEY_FILE="$WORK/secrets/fallback.key" \
+  python3 "$WORK/mock_llm.py" >> "$EVIDENCE_DIR/mock-llm.stderr.log" 2>&1 &
+MOCK_PID=$!
+if wait_for 10 port_open "$MOCK_PORT"; then ok "mock LLM 已监听 127.0.0.1:$MOCK_PORT"; else bad "mock LLM 未监听"; fi
+
+start_gateway() { # start_gateway <port> <v2node 1|0> <log> ; sets STARTED_PID
+  local port="$1" v2="$2" logfile="$3"
+  local common=(env -i PATH="$PATH" HOME="$WORK/gw-home" LANG=C.UTF-8 "LD_LIBRARY_PATH=$KEEP_LD"
+    DATABASE_URL="$DB_URL" WS_STATIC_DIR="$WORK/web" WS_AGENTS_ROOT="$WORK/agents"
+    WS_LISTEN=127.0.0.1 WS_PORT="$port" AUTH_PUBLIC_URL="http://127.0.0.1:$port"
+    WS_LOCAL_LOGIN=1 AUTOBOT_SECRET_KEY="$SECRET_KEY" WS_CLOUD_DESKTOP=0)
+  if [ "$v2" = "1" ]; then
+    common+=("WS_V2_NODE=1")
+  fi
+  "${common[@]}" "$SERVER_BIN" >> "$logfile" 2>&1 &
+  STARTED_PID=$!
+}
+runtime_env() { # runtime_env <home> <command...>
+  local home="$1"; shift
+  env -i PATH="$PATH" HOME="$home" LANG=C.UTF-8 "LD_LIBRARY_PATH=$KEEP_LD" "$@"
+}
+
+gateway_healthz() { curl -sS --max-time 3 "http://127.0.0.1:$1/healthz" | jq -e '.ok == true' >/dev/null 2>&1; }
+login_gateway() { # login_gateway <port>
+  local port="$1" jar="$WORK/cookie-$1.jar" code
+  code="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' -c "$jar" "http://127.0.0.1:$port/api/auth/local/login")"
+  [ "$code" = "302" ] || return 1
+  curl -sS --max-time 5 -b "$jar" "http://127.0.0.1:$port/api/auth/me" \
+    | jq -e '.data.localLogin == true and .data.user.id == "local"' >/dev/null 2>&1
+}
+gw_api() { # gw_api <port> <method> <path> [body-file] -> stdout
+  local port="$1" method="$2" path="$3" body="${4:-}"
+  if [ -n "$body" ]; then
+    curl -sS --max-time 15 -b "$WORK/cookie-$port.jar" -H 'Content-Type: application/json' \
+      -X "$method" --data-binary @"$body" "http://127.0.0.1:$port$path"
+  else
+    curl -sS --max-time 15 -b "$WORK/cookie-$port.jar" -X "$method" "http://127.0.0.1:$port$path"
+  fi
+}
+
+# ---------- 6. 启动隔离网关（WS_V2_NODE=1）并做基础检查 ----------
+start_gateway "$GW_PORT" 1 "$GW_LOG"
+GW_PID="$STARTED_PID"
+if wait_for 30 gateway_healthz "$GW_PORT"; then ok "隔离网关 /healthz 200（独立 PG 迁移完成）"; else bad "隔离网关 /healthz 未就绪"; fi
+DB_USED="$(pg_sql "SELECT current_database() || '@' || inet_server_port()")"
+check "隔离库生效（current_database=$PG_DB, port=$PG_PORT）" test "$DB_USED" = "${PG_DB}@${PG_PORT}"
+check "隔离网关本地登录 302 + /api/auth/me localLogin=true" login_gateway "$GW_PORT"
+curl -sS --max-time 3 "http://127.0.0.1:$GW_PORT/healthz" > "$EVIDENCE_DIR/checks/healthz.json"
+check "healthz 返回模块列表（>=7 项，含 nodes 模块）" jq -e '.data.modules | length >= 7' "$EVIDENCE_DIR/checks/healthz.json"
+
+# ---------- 7. 签发 node token（只写 0600 文件，不打印） ----------
+printf '{"nodeId":"%s","name":"e2e-node"}' "$NODE_ID" > "$WORK/req-node.json"
+gw_api "$GW_PORT" POST /api/runtime/nodes "$WORK/req-node.json" > "$WORK/resp-node.json"
+check "POST /api/runtime/nodes 返回 node + 一次性 token" jq -e --arg nid "$NODE_ID" '.ok == true and .data.node.nodeId == $nid and (.data.token.token | length > 20) and .data.token.tokenPrefix != ""' "$WORK/resp-node.json"
+NODE_UUID="$(jq -r '.data.node.id' "$WORK/resp-node.json")"
+"$UTIL" extract "$WORK/resp-node.json" data.token.token "$WORK/secrets/node.token" > /dev/null
+check "node token 写入 0600 文件" bash -c '[ "$(stat -c %a "$0")" = "600" ]' "$WORK/secrets/node.token"
+NODE_TOKEN_SHA="$(python3 - "$WORK/secrets/node.token" <<'PY'
+import hashlib, sys
+print(hashlib.sha256(open(sys.argv[1], encoding="utf-8").read().strip().encode()).hexdigest())
+PY
+)"
+NODE_TOKEN_PREFIX="$(python3 - "$WORK/secrets/node.token" <<'PY'
+import sys
+print(open(sys.argv[1], encoding="utf-8").read().strip()[:8])
+PY
+)"
+# 列表接口不应再次返回 token 明文
+gw_api "$GW_PORT" GET /api/runtime/nodes > "$WORK/resp-node-list.json"
+check "GET /api/runtime/nodes 不返回 token 明文" bash -c '! grep -qF -f "$0" "$1"' "$WORK/secrets/node.token" "$WORK/resp-node-list.json"
+
+# ---------- 8. 启动 runtime --v2-node ----------
+"$UTIL" write-node-config "$WORK/runtime-config.json" "ws://127.0.0.1:${GW_PORT}/ws/v2/node" "$MOCK_URL" \
+  "$WORK/secrets/node.token" "$WORK/runtime/v2bot.sqlite" "$WORK/runtime/workspace" "$WORK/secrets/fallback.key"
+RT_DB="$WORK/runtime/v2bot.sqlite"
+runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-node --config "$WORK/runtime-config.json" >> "$NODE_LOG" 2>&1 &
+NODE_PID=$!
+if wait_for 15 grep -q "v2-node starting nodeId=" "$NODE_LOG"; then ok "runtime --v2-node 启动并打印 nodeId（token=configured，不打印令牌）"; else bad "runtime --v2-node 未启动"; fi
+check "runtime 日志含计算出的 nodeId=$NODE_ID" grep -q "v2-node starting nodeId=$NODE_ID" "$NODE_LOG"
+
+node_online() {
+  gw_api "$GW_PORT" GET "/api/runtime/nodes/$NODE_UUID" \
+    | jq -e '.ok == true and .data.online == true and .data.status == "online" and .data.protocolVersion == 2 and (.data.capabilities | index("bot.host") != null) and (.data.version | length > 0)' >/dev/null 2>&1
+}
+if wait_for 25 node_online; then ok "node.hello → node.welcome：节点 online（protocolVersion=2、能力协商含 bot.host）"; else bad "node.hello/welcome 握手未完成"; fi
+gw_api "$GW_PORT" GET "/api/runtime/nodes/$NODE_UUID" > "$WORK/resp-node-online.json"
+NODE_ROW="$(pg_sql "SELECT node_id || '|' || owner_user_id || '|' || status || '|' || protocol_version || '|' || platform FROM agent.runtime_nodes WHERE node_id='$NODE_ID'")"
+note "runtime_nodes row: $NODE_ROW"
+check "PG runtime_nodes 有行（online/protocol=2/owner=local）" bash -c '[[ "$1" == "$2|local|online|2|"* ]]' bash "$NODE_ROW" "$NODE_ID"
+TOK_ROW="$(pg_sql "SELECT token_hash || '|' || token_prefix || '|' || (last_used_at IS NOT NULL)::text FROM agent.runtime_node_tokens WHERE node_id='$NODE_ID' AND revoked_at IS NULL")"
+TOK_HASH_DB="${TOK_ROW%%|*}"
+TOK_PREFIX_DB="${TOK_ROW#*|}"; TOK_PREFIX_DB="${TOK_PREFIX_DB%%|*}"
+TOK_USED_DB="${TOK_ROW##*|}"
+note "token hash match=$([ "$TOK_HASH_DB" = "$NODE_TOKEN_SHA" ] && echo yes || echo no) prefix_match=$([ "$TOK_PREFIX_DB" = "$NODE_TOKEN_PREFIX" ] && echo yes || echo no) last_used=$TOK_USED_DB"
+check "PG runtime_node_tokens token_hash 命中 SHA-256(token)" test "$TOK_HASH_DB" = "$NODE_TOKEN_SHA"
+check "PG runtime_node_tokens token_prefix 命中（前 8 字符）" test "$TOK_PREFIX_DB" = "$NODE_TOKEN_PREFIX"
+check "token last_used_at 已更新" test "$TOK_USED_DB" = "true"
+check "网关日志记录 v2 node connected 且只含前缀" grep -q "v2 node connected.*tokenPrefix=$NODE_TOKEN_PREFIX" "$GW_LOG"
+
+# ---------- 9. 创建 provider（经 API，密文由网关 secretbox 存储）与 bot fixture ----------
+python3 - "$WORK/secrets" "$WORK/req-provider.json" "$MOCK_URL" <<'PY'
+import json, os, sys
+secrets, dst, base_url = sys.argv[1], sys.argv[2], sys.argv[3]
+key = open(os.path.join(secrets, "provider.key"), encoding="utf-8").read().strip()
+body = {"name": "e2e-mock", "protocol": "openai", "baseUrl": base_url, "model": "e2e-mock-model", "apiKey": key}
+fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as f:
+    json.dump(body, f)
+PY
+gw_api "$GW_PORT" POST /api/llm/providers "$WORK/req-provider.json" > "$WORK/resp-provider.json"
+rm -f "$WORK/req-provider.json"
+if jq -e '.ok == true and .data.hasApiKey == true' "$WORK/resp-provider.json" >/dev/null 2>&1 \
+  && ! grep -qF -f "$WORK/secrets/provider.key" "$WORK/resp-provider.json"; then
+  ok "POST /api/llm/providers 创建成功（响应不回显 apiKey）"
+else
+  bad "POST /api/llm/providers 创建失败或回显了 apiKey"
+fi
+PROVIDER_ID="$(jq -r '.data.id' "$WORK/resp-provider.json")"
+note "providerId=$PROVIDER_ID"
+PG_ENC="$(pg_sql "SELECT (api_key LIKE 'enc:v1:%')::text FROM agent.llm_providers WHERE id='$PROVIDER_ID'")"
+check "PG llm_providers 中 apiKey 为 enc:v1: 静态加密（非明文）" test "$PG_ENC" = "true"
+PG_PROV_KEY_COUNT="$(pg_sql "SELECT count(*) FROM agent.llm_providers WHERE id='$PROVIDER_ID' AND position('$(cat "$WORK/secrets/provider.key")' in api_key) > 0")"
+check "PG llm_providers.api_key 不含明文 provider key" test "$PG_PROV_KEY_COUNT" = "0"
+
+NOW_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+pg_sql "INSERT INTO agent.bots (id, owner_user_id, title, session_id, created_at, updated_at, status, wake_text, wake_cron, config_version)
+        VALUES ('bot-e2e', 'local', 'E2E Bot', 'sess-e2e-1', '$NOW_TS', '$NOW_TS', 'running', '', '', 1)
+        ON CONFLICT (id) DO NOTHING" >/dev/null
+pg_sql "INSERT INTO agent.session_overrides (session_id, owner_user_id, env_json, created_at, updated_at)
+        VALUES ('sess-e2e-1', 'local', '{\"LLM_PROVIDER_ID\":\"$PROVIDER_ID\"}'::jsonb, '$NOW_TS', '$NOW_TS')
+        ON CONFLICT (session_id) DO UPDATE SET env_json = EXCLUDED.env_json" >/dev/null
+printf '{"botId":"bot-e2e"}' > "$WORK/req-assign.json"
+gw_api "$GW_PORT" POST "/api/runtime/nodes/$NODE_UUID/bots" "$WORK/req-assign.json" > "$WORK/resp-assign.json"
+check "POST /api/runtime/nodes/<uuid>/bots 分配 bot-e2e（ownerNodeId 匹配）" jq -e --arg nid "$NODE_ID" '.ok == true and .data.assigned[0].botId == "bot-e2e" and .data.assigned[0].ownerNodeId == $nid' "$WORK/resp-assign.json"
+# 分配会把 bots.config_version 自增（插入时 1 → 分配后 2），断言以网关返回值为准。
+ASSIGNED_VER="$(jq -r '.data.assigned[0].configVersion // empty' "$WORK/resp-assign.json" 2>/dev/null || true)"
+
+bot_applied() {
+  [ -f "$RT_DB" ] || return 1
+  [ -n "$ASSIGNED_VER" ] || return 1
+  rt_sql "SELECT count(*) AS c FROM bots WHERE bot_id='bot-e2e' AND source='gateway' AND name='E2E Bot' AND config_version=${ASSIGNED_VER} AND owner_node_id=? AND lease_expires_at IS NOT NULL" "$NODE_ID" \
+    | jq -e '.[0].c == 1' >/dev/null 2>&1
+}
+provider_applied() {
+  [ -f "$RT_DB" ] || return 1
+  rt_sql "SELECT count(*) AS c FROM providers WHERE provider_id=? AND protocol='openai-chat' AND base_url=? AND model='e2e-mock-model' AND sealed_api_key LIKE 'nv1:%' AND (sealed_auth_token = '' OR sealed_auth_token LIKE 'nv1:%') AND enabled=1 AND config_version=1" "$PROVIDER_ID" "$MOCK_URL" \
+    | jq -e '.[0].c == 1' >/dev/null 2>&1
+}
+if wait_for 15 bot_applied; then ok "收到 bot.assign/bot.config 并写入本地 bots（source='gateway', lease 已设）"; else bad "bot.assign/bot.config 未应用"; fi
+gw_api "$GW_PORT" POST "/api/runtime/nodes/$NODE_UUID/provider-sync" > "$WORK/resp-provider-sync.json"
+check "POST /provider-sync 在线推送 provider=$PROVIDER_ID" jq -e --arg pid "$PROVIDER_ID" '.ok == true and (.data.pushed | index($pid) != null)' "$WORK/resp-provider-sync.json"
+if wait_for 15 provider_applied; then ok "收到加密 provider.config 并解密→二次加密落本地 providers（nv1: 密文）"; else bad "provider.config 未应用"; fi
+note "runtime bots row: $(rt_sql 'SELECT bot_id,source,name,config_version,owner_node_id,lease_expires_at FROM bots WHERE bot_id=?' bot-e2e)"
+note "runtime providers row: $(rt_sql 'SELECT provider_id,protocol,base_url,model,key_version,config_version,enabled,substr(sealed_api_key,1,4) AS sealed_prefix,length(sealed_api_key) AS sealed_len FROM providers' | jq -c .)"
+GW_AUDIT_PROV="$(pg_sql "SELECT count(*) FROM agent.node_audit WHERE event_type='provider.push' AND detail::jsonb->>'providerId'='$PROVIDER_ID' AND detail::jsonb->>'mode'='online'")"
+check "网关审计 provider.push（providerId=$PROVIDER_ID, mode=online）" test "$GW_AUDIT_PROV" = "1"
+
+# bot 配置与 provider 已落本地后再发 turn.prompt，避免顺序竞态。
+printf '{"botId":"bot-e2e","text":"hello e2e marker","idempotencyKey":"e2e-turn-1"}' > "$WORK/req-prompt1.json"
+gw_api "$GW_PORT" POST "/api/runtime/nodes/$NODE_UUID/prompt" "$WORK/req-prompt1.json" > "$WORK/resp-prompt1.json"
+check "在线 POST /prompt 返回 idempotencyKey=e2e-turn-1 且 queued=false" jq -e '.ok == true and .data.idempotencyKey == "e2e-turn-1" and .data.queued == false' "$WORK/resp-prompt1.json"
+
+# ---------- 10. turn.prompt → turn.event（在线） ----------
+turn_done() { # turn_done <idempotencyKey>
+  python3 - "$RT_DB" "$1" <<'PY' || return 1
+import json, sqlite3, sys
+db, key = sys.argv[1], sys.argv[2]
+conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+rows = conn.execute("SELECT payload FROM outbox WHERE type='turn.event' AND status='sent'").fetchall()
+found = False
+for (payload,) in rows:
+    try:
+        p = json.loads(payload)
+    except Exception:
+        continue
+    data = p.get("data") or {}
+    if p.get("kind") == "terminal" and data.get("promptIdempotencyKey") == key and data.get("status") == "ok":
+        found = True
+sys.exit(0 if found else 1)
+PY
+}
+prompt_acked() {
+  [ "$(pg_sql "SELECT count(*) FROM agent.node_outbox WHERE idempotency_key='$1' AND status='acked' AND acked_at IS NOT NULL")" = "1" ]
+}
+if wait_for 30 turn_done e2e-turn-1; then ok "turn.prompt → turn.event：runtime 执行完成（terminal status=ok）"; else bad "turn.prompt 未产生 terminal"; fi
+if wait_for 15 prompt_acked e2e-turn-1; then ok "网关收到 turn.event 并 ack node_outbox（e2e-turn-1 status=acked）"; else bad "e2e-turn-1 未被网关 ack"; fi
+
+jq -s 'map(select(.event=="request"))' "$MOCK_LOG" > "$WORK/mock-reqs-1.json"
+cp "$WORK/mock-reqs-1.json" "$EVIDENCE_DIR/checks/mock-llm-requests-turn1.json"
+check "mock LLM 收到请求且路径为 OpenAI chat/completions" jq -e 'length >= 1 and (.[0].path | endswith("/chat/completions"))' "$WORK/mock-reqs-1.json"
+check "mock LLM 以 gateway providerId 作为 model 且 auth=provider（解密凭据生效，非本地兜底）" jq -e --arg pid "$PROVIDER_ID" 'all(.[]; .model == $pid and .auth == "provider")' "$WORK/mock-reqs-1.json"
+check "mock LLM 收到 hello 标记（turn.prompt#1）" jq -e 'any(.[]; (.markers | index("hello")) != null)' "$WORK/mock-reqs-1.json"
+
+rt_sql "SELECT id,event_id,status,payload FROM outbox WHERE type='turn.event' ORDER BY id" > "$WORK/runtime-turn1-rows.json"
+python3 - "$WORK/runtime-turn1-rows.json" "$RT_DB" > "$EVIDENCE_DIR/checks/turn1-events-summary.txt" <<'PY'
+import json, sqlite3, sys
+rows = json.load(open(sys.argv[1], encoding="utf-8"))
+events = [json.loads(r["payload"]) for r in rows]
+for r, p in zip(rows, events):
+    assert r["status"] == "sent", f"outbox row {r['id']} status={r['status']}"
+    for f in ("eventId", "runId", "seq", "kind", "type", "data"):
+        assert f in p, f"missing {f}"
+    assert p["kind"] in ("snapshot", "delta", "terminal")
+by_run = {}
+for p in events:
+    by_run.setdefault(p["runId"], []).append(p)
+for rid, evs in by_run.items():
+    seqs = sorted(e["seq"] for e in evs)
+    assert seqs == list(range(1, len(seqs) + 1)), f"seq not contiguous for {rid}: {seqs}"
+    assert len({e["eventId"] for e in evs}) == len(evs), f"dup eventId in {rid}"
+    assert any(e["kind"] == "terminal" and e["type"] == "turn.terminal" for e in evs), f"no terminal in {rid}"
+print(f"events={len(events)} runs={len(by_run)} seq_contiguous=true eventids_unique=true terminal_complete=true")
+PY
+check "runtime outbox turn.event 形状/seq 连续/eventId 唯一/terminal 完整" test -s "$EVIDENCE_DIR/checks/turn1-events-summary.txt"
+ASSIST_OK="$(rt_sql "SELECT count(*) AS c FROM messages WHERE role='assistant' AND content LIKE 'e2e-mock-reply-%'")"
+check "runtime 本地 messages 写入 assistant 回复（mock LLM 内容落库）" test "$(printf '%s' "$ASSIST_OK" | jq -r '.[0].c')" -ge 1
+
+pg_sql "SELECT detail FROM agent.node_audit WHERE event_type='turn.event' ORDER BY id" \
+  | jq -R -s 'split("\n") | map(select(length>0) | fromjson)' > "$EVIDENCE_DIR/checks/gateway-turn-events.json"
+check "网关 node_audit 收到 turn.event（含 terminal / runId / eventId / seq）" jq -e 'length >= 2 and any(.[]; .kind == "terminal" and .type == "turn.terminal") and all(.[]; (.eventId | length > 0) and (.runId | length > 0) and (.seq >= 1))' "$EVIDENCE_DIR/checks/gateway-turn-events.json"
+GW_PROMPT_AUDIT="$(pg_sql "SELECT count(*) FROM agent.node_audit WHERE event_type='turn.prompt' AND detail::jsonb->>'idempotencyKey'='e2e-turn-1' AND detail::jsonb->>'mode'='online'")"
+check "网关审计有 turn.prompt（mode=online, idempotencyKey=e2e-turn-1）" test "$GW_PROMPT_AUDIT" = "1"
+GW_ACK_AUDIT="$(pg_sql "SELECT count(*) FROM agent.node_audit WHERE event_type='turn.prompt.ack' AND detail::jsonb->>'idempotencyKey'='e2e-turn-1'")"
+check "网关审计有 turn.prompt.ack（terminal 带幂等键触发 ack）" test "$GW_ACK_AUDIT" = "1"
+
+# 幂等：重复 idempotencyKey 不重复执行
+MOCK_BEFORE="$(jq -s 'map(select(.event=="request")) | length' "$MOCK_LOG")"
+gw_api "$GW_PORT" POST "/api/runtime/nodes/$NODE_UUID/prompt" "$WORK/req-prompt1.json" > "$WORK/resp-prompt1-dup.json"
+check "重复 idempotencyKey 返回 duplicate=true" jq -e '.ok == true and .data.duplicate == true' "$WORK/resp-prompt1-dup.json"
+sleep 2
+MOCK_AFTER="$(jq -s 'map(select(.event=="request")) | length' "$MOCK_LOG")"
+check "重复幂等键未再次调用 mock LLM" test "$MOCK_BEFORE" = "$MOCK_AFTER"
+
+# 状态/诊断输出不含凭据
+runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-status --json --config "$WORK/runtime-config.json" > "$EVIDENCE_DIR/checks/runtime-status.json" 2>> "$NODE_LOG"
+check "--v2-status JSON：node.enabled/tokenConfigured=true、providers 含 $PROVIDER_ID" jq -e --arg pid "$PROVIDER_ID" '.node.enabled == true and .node.tokenConfigured == true and (.llm.providers | index($pid) != null)' "$EVIDENCE_DIR/checks/runtime-status.json"
+runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-check-config --config "$WORK/runtime-config.json" > "$EVIDENCE_DIR/checks/runtime-check-config.txt" 2>> "$NODE_LOG"
+check "--v2-check-config 输出脱敏摘要（node token=configured）" grep -q "node: enabled=true .*token=configured" "$EVIDENCE_DIR/checks/runtime-check-config.txt"
+
+# 明文扫描：runtime DB 原始字节 / runtime 日志 / status / check-config
+python3 - "$RT_DB" "$WORK/secrets/node.token" "$WORK/secrets/provider.key" "$WORK/secrets/fallback.key" \
+  "$NODE_LOG" "$EVIDENCE_DIR/checks/runtime-status.json" "$EVIDENCE_DIR/checks/runtime-check-config.txt" \
+  > "$EVIDENCE_DIR/checks/plaintext-scan-runtime.txt" <<'PY'
+import os, sys
+db = sys.argv[1]
+secrets = {
+    "node_token": open(sys.argv[2], encoding="utf-8").read().strip(),
+    "provider_key": open(sys.argv[3], encoding="utf-8").read().strip(),
+    "fallback_key": open(sys.argv[4], encoding="utf-8").read().strip(),
+}
+targets = [("runtime_db", db)] + [(os.path.basename(p), p) for p in sys.argv[5:]]
+bad = 0
+for name, path in targets:
+    data = open(path, "rb").read()
+    for key, val in secrets.items():
+        if val and val.encode() in data:
+            print(f"HIT {name} contains {key}")
+            bad += 1
+print("plaintext_hits=" + str(bad))
+sys.exit(1 if bad else 0)
+PY
+check "runtime DB/日志/status/check-config 无 token/provider key/fallback key 明文" grep -q "plaintext_hits=0" "$EVIDENCE_DIR/checks/plaintext-scan-runtime.txt"
+
+# ---------- 11. 断线约 30s → 重连按游标续传（断线期间生成事件 + 网关离线队列补发） ----------
+CURSOR_BEFORE="$(rt_sql "SELECT COALESCE(MAX(last_sent_id),0) AS c FROM node_cursor" | jq -r '.[0].c')"
+MAX_OUTBOX_BEFORE="$(rt_sql "SELECT COALESCE(MAX(id),0) AS c FROM outbox WHERE type='turn.event'" | jq -r '.[0].c')"
+note "cursor before disconnect: node_cursor=$CURSOR_BEFORE max_turn_event_outbox_id=$MAX_OUTBOX_BEFORE"
+check "turn.prompt#1 已 ack 后游标推进（node_cursor >= 已发送最大 outbox id）" test "$CURSOR_BEFORE" -ge "$MAX_OUTBOX_BEFORE"
+
+# 发慢请求 #2：mock 卡住直到 release 文件出现
+printf '{"botId":"bot-e2e","text":"slow-marker e2e turn","idempotencyKey":"e2e-turn-2"}' > "$WORK/req-prompt2.json"
+gw_api "$GW_PORT" POST "/api/runtime/nodes/$NODE_UUID/prompt" "$WORK/req-prompt2.json" > "$WORK/resp-prompt2.json"
+check "慢请求 e2e-turn-2 已在线投递（queued=false）" jq -e '.ok == true and .data.queued == false' "$WORK/resp-prompt2.json"
+if wait_for 20 test -f "$WORK/mock/slow.waiting"; then ok "mock LLM 收到慢请求并阻塞（断线期间事件尚未产生）"; else bad "mock LLM 未收到慢请求"; fi
+
+# 停网关（模拟断线），确认端口关闭
+DISCONNECT_AT="$(date +%s)"
+kill_pid "$GW_PID"
+GW_PID=""
+if wait_for 10 port_closed "$GW_PORT"; then ok "网关已停止（端口 $GW_PORT 关闭，模拟断线）"; else bad "网关端口未关闭"; fi
+# 断线期间等待约 30s
+sleep 30
+DISCONNECTED_SECS=$(( $(date +%s) - DISCONNECT_AT ))
+note "gateway downtime seconds=$DISCONNECTED_SECS (>=30 expected)"
+check "断线时长约 30s（>=30s）" test "$DISCONNECTED_SECS" -ge 30
+check "断线期间端口仍不可达" port_closed "$GW_PORT"
+
+# 断线期间网关侧有一条离线排队的 turn.prompt（与在线接口写入同一 node_outbox 表/字段）
+OFFLINE_PAYLOAD='{"botId":"bot-e2e","text":"offline queued e2e","trigger":"web","idempotencyKey":"e2e-turn-3"}'
+psql_ins="$(pg_sql "INSERT INTO agent.node_outbox (node_id, bot_id, kind, idempotency_key, payload_json, status) VALUES ('$NODE_ID', 'bot-e2e', 'turn.prompt', 'e2e-turn-3', '$OFFLINE_PAYLOAD', 'pending') RETURNING id")"
+check "断线期间写入离线排队 turn.prompt（e2e-turn-3, status=pending）" test -n "$psql_ins"
+
+# 重启网关（同一隔离库），等待 runtime 重连
+start_gateway "$GW_PORT" 1 "$GW_LOG"
+GW_PID="$STARTED_PID"
+if wait_for 30 gateway_healthz "$GW_PORT"; then ok "网关重启完成（/healthz 200）"; else bad "网关重启失败"; fi
+if wait_for 60 node_online; then ok "runtime 断线约 30s 后自动重连（node 再次 online）"; else bad "runtime 未重连"; fi
+check "网关日志出现第二次 v2 node connected（重连 hello/welcome）" bash -c '[ "$(grep -c "v2 node connected" "$0")" -ge 2 ]' "$GW_LOG"
+check "runtime 进程在断线重连后仍存活" kill -0 "$NODE_PID"
+# 释放慢响应：断线期间开始的 turn 继续完成，事件落 outbox；离线排队的 #3 也在重连后被补发
+touch "$WORK/mock/release.flag"
+
+if wait_for 45 turn_done e2e-turn-2; then ok "断线期间开始的慢 turn 完成（e2e-turn-2 terminal status=ok）"; else bad "e2e-turn-2 未完成"; fi
+if wait_for 30 turn_done e2e-turn-3; then ok "重连后补发离线排队 turn.prompt（e2e-turn-3 terminal status=ok）"; else bad "e2e-turn-3 未完成"; fi
+if wait_for 20 prompt_acked e2e-turn-2 && wait_for 20 prompt_acked e2e-turn-3; then ok "网关 ack e2e-turn-2 与 e2e-turn-3（node_outbox status=acked）"; else bad "e2e-turn-2/3 未全部 ack"; fi
+if wait_for 20 prompt_acked e2e-turn-1; then ok "e2e-turn-1 保持 acked（未回退）"; else bad "e2e-turn-1 ack 状态异常"; fi
+all_outbox_sent() {
+    rt_sql "SELECT count(*) AS c FROM outbox WHERE type='turn.event' AND status != 'sent'" | jq -e '.[0].c == 0' >/dev/null 2>&1
+}
+if wait_for 20 all_outbox_sent; then ok "runtime 本地 turn.event outbox 全部 sent（无 pending 残留）"; else bad "runtime outbox 存在未发送行"; fi
+
+# 全量一致性：runtime 已发送事件集合 == 网关审计收到的 eventId 集合；无重复/无丢失
+pg_sql "SELECT detail FROM agent.node_audit WHERE event_type='turn.event' ORDER BY id" > "$WORK/gateway-audit-events.jsonl"
+python3 - "$RT_DB" "$WORK/gateway-audit-events.jsonl" > "$EVIDENCE_DIR/checks/reconnect-consistency.txt" <<'PY'
+import json, sqlite3, sys
+db, audit_path = sys.argv[1], sys.argv[2]
+conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=5)
+rows = conn.execute("SELECT id,event_id,status,payload FROM outbox WHERE type='turn.event' ORDER BY id").fetchall()
+rt = {}
+by_run = {}
+for oid, eid, status, payload in rows:
+    p = json.loads(payload)
+    assert status == "sent", f"outbox row {oid} not sent"
+    rt[eid] = p
+    by_run.setdefault(p["runId"], []).append(p)
+gw = {}
+gw_all = 0
+for line in open(audit_path, encoding="utf-8"):
+    line = line.strip()
+    if not line:
+        continue
+    d = json.loads(line)
+    gw_all += 1
+    eid = d["eventId"]
+    if eid in gw:
+        print(f"DUPLICATE gateway audit eventId={eid}")
+    gw[eid] = d
+missing_in_gw = sorted(set(rt) - set(gw))
+extra_in_gw = sorted(set(gw) - set(rt))
+dup_in_rt = len(rows) - len({r[1] for r in rows})
+print(f"runtime_events={len(rows)} runtime_unique={len(rt)} gateway_audit_events={gw_all} gateway_unique={len(gw)} dup_in_rt={dup_in_rt} missing_in_gw={len(missing_in_gw)} extra_in_gw={len(extra_in_gw)}")
+for rid, evs in sorted(by_run.items()):
+    seqs = sorted(e["seq"] for e in evs)
+    contiguous = seqs == list(range(1, len(seqs) + 1))
+    terminals = [e for e in evs if e["kind"] == "terminal"]
+    keys = sorted({(t.get("data") or {}).get("promptIdempotencyKey", "") for t in terminals})
+    statuses = sorted({(t.get("data") or {}).get("status", "") for t in terminals})
+    reasons = sorted({str((t.get("data") or {}).get("reason", "")) for t in terminals})
+    print(f"run={rid} events={len(evs)} seq_contiguous={contiguous} terminal_keys={keys} terminal_statuses={statuses} terminal_reasons={reasons}")
+    assert contiguous, f"run {rid} seq gap"
+    assert terminals, f"run {rid} no terminal"
+for key in ("e2e-turn-1", "e2e-turn-2", "e2e-turn-3"):
+    oks = [e for e in rt.values() if e["kind"] == "terminal" and (e.get("data") or {}).get("promptIdempotencyKey") == key and (e.get("data") or {}).get("status") == "ok"]
+    assert len(oks) == 1, f"{key} ok terminal count {len(oks)}"
+    print(f"{key} ok_terminal_runs={[e['runId'] for e in oks]}")
+# 慢 turn #2 在断线重连时被网关补发一次（delivered-but-unacked）：runtime processed_prompts 幂等去重，
+# 回一条 status=duplicate 的 terminal（预期行为，eventId 全新、不算重复上送）。
+dup_terms = [e for e in rt.values() if e["kind"] == "terminal" and (e.get("data") or {}).get("promptIdempotencyKey") == "e2e-turn-2" and (e.get("data") or {}).get("status") == "duplicate"]
+print(f"turn2_duplicate_terminals={len(dup_terms)}")
+assert len(dup_terms) >= 1, "expected duplicate terminal from re-delivered delivered-but-unacked prompt"
+sys.exit(0 if not missing_in_gw and not extra_in_gw and dup_in_rt == 0 else 1)
+PY
+check "重连一致性：eventId 无重复/无丢失（runtime sent 集合 == 网关审计集合, seq 连续, 3 个 turn 均 ok）" grep -q "missing_in_gw=0 extra_in_gw=0" "$EVIDENCE_DIR/checks/reconnect-consistency.txt"
+check "重连后无 turn.event.duplicate 审计（旧事件未重复上送）" test "$(pg_sql "SELECT count(*) FROM agent.node_audit WHERE event_type='turn.event.duplicate'")" = "0"
+CURSOR_AFTER="$(rt_sql "SELECT COALESCE(MAX(last_sent_id),0) AS c FROM node_cursor" | jq -r '.[0].c')"
+note "cursor after reconnect: before=$CURSOR_BEFORE after=$CURSOR_AFTER"
+check "重连后 node_cursor 单调推进（after >= before）" test "$CURSOR_AFTER" -ge "$CURSOR_BEFORE"
+jq -s 'map(select(.event=="request"))' "$MOCK_LOG" > "$EVIDENCE_DIR/checks/mock-llm-requests-final.json"
+check "mock LLM 收到 3 个标记请求且全部 auth=provider/model=providerId" jq -e --arg pid "$PROVIDER_ID" 'length >= 3 and any(.[]; (.markers | index("hello")) != null) and any(.[]; (.markers | index("slow")) != null) and any(.[]; (.markers | index("offline")) != null) and all(.[]; .model == $pid and .auth == "provider")' "$EVIDENCE_DIR/checks/mock-llm-requests-final.json"
+check "mock 慢请求已释放并返回（slow_released=true）" bash -c 'jq -s "any(.[]; .event == \"slow_released\" and .released == true)" "$0" | grep -q true' "$MOCK_LOG"
+
+# 网关审计 detail 不得含明文凭据（写临时文件后用 python 扫描，不经 argv 传密钥）
+pg_sql "SELECT detail FROM agent.node_audit" > "$WORK/audit-details.txt"
+python3 - "$WORK/audit-details.txt" "$WORK/secrets/node.token" "$WORK/secrets/provider.key" "$WORK/secrets/fallback.key" > "$EVIDENCE_DIR/checks/plaintext-scan-audit.txt" <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read()
+bad = 0
+for name, path in zip(("node_token", "provider_key", "fallback_key"), sys.argv[2:]):
+    val = open(path, encoding="utf-8").read().strip()
+    if val and val.encode() in data:
+        print("HIT audit detail contains " + name)
+        bad += 1
+print("audit_plaintext_hits=" + str(bad))
+sys.exit(1 if bad else 0)
+PY
+check "网关 node_audit detail 无 token/provider key/fallback key 明文" grep -q "audit_plaintext_hits=0" "$EVIDENCE_DIR/checks/plaintext-scan-audit.txt"
+
+# ---------- 12. 旧 runtime /ws/device 回归 + 反向开关 WS_V2_NODE 未开启 ----------
+printf '{"label":"e2e-legacy","osHint":"linux"}' > "$WORK/req-device1.json"
+gw_api "$GW_PORT" POST /api/runtime/devices "$WORK/req-device1.json" > "$WORK/resp-device1.json"
+check "POST /api/runtime/devices 签发旧设备令牌" jq -e '.ok == true and (.data.token | length > 10)' "$WORK/resp-device1.json"
+"$UTIL" extract "$WORK/resp-device1.json" data.token "$WORK/secrets/legacy1.token" > /dev/null
+"$UTIL" write-legacy-config "$WORK/legacy-config.json" "ws://127.0.0.1:${GW_PORT}/ws/device?userId=local" "$WORK/secrets/legacy1.token" "$WORK/legacy-workspace"
+mkdir -p "$WORK/legacy-workspace"
+runtime_env "$WORK/legacy-home" "$RUNTIME_BIN" --config "$WORK/legacy-config.json" >> "$LEGACY_LOG" 2>&1 &
+LEGACY_PID=$!
+if wait_for 20 grep -q "connected deviceId=$LEGACY_ID" "$LEGACY_LOG"; then ok "旧 runtime 默认模式连接新网关 /ws/device 成功（connected deviceId=$LEGACY_ID）"; else bad "旧 runtime /ws/device 连接失败"; fi
+legacy_bound() {
+  gw_api "$GW_PORT" GET /api/runtime/devices | jq -e --arg id "$LEGACY_ID" '.ok == true and any(.data.devices[]; .deviceId == $id)' >/dev/null 2>&1
+}
+if wait_for 15 legacy_bound; then ok "旧设备经 /ws/device 完成 register+claim（设备列表含 deviceId=$LEGACY_ID）"; else bad "旧设备未在网关登记"; fi
+kill_pid "$LEGACY_PID"; LEGACY_PID=""
+
+BAD_TOKEN_CODE="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' \
+  -H 'Authorization: Bearer invalid-node-token' -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+  -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+  "http://127.0.0.1:${GW_PORT}/ws/v2/node" || true)"
+check "WS_V2_NODE=1 时坏 node token 在 Upgrade 前返回 401（HTTP $BAD_TOKEN_CODE）" test "$BAD_TOKEN_CODE" = "401"
+
+# 反向开关：未开启 WS_V2_NODE 的网关
+start_gateway "$GW_OFF_PORT" 0 "$GW_OFF_LOG"
+GW_OFF_PID="$STARTED_PID"
+if wait_for 30 gateway_healthz "$GW_OFF_PORT"; then ok "反向开关网关（未设 WS_V2_NODE）已启动"; else bad "反向开关网关未就绪"; fi
+check "反向开关网关本地登录可用" login_gateway "$GW_OFF_PORT"
+OFF_CODE="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' \
+  -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
+  -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+  "http://127.0.0.1:${GW_OFF_PORT}/ws/v2/node" || true)"
+check "WS_V2_NODE 未开启时 /ws/v2/node 不可用（HTTP $OFF_CODE，期望 404）" test "$OFF_CODE" = "404"
+printf '{"label":"e2e-legacy-off","osHint":"linux"}' > "$WORK/req-device2.json"
+gw_api "$GW_OFF_PORT" POST /api/runtime/devices "$WORK/req-device2.json" > "$WORK/resp-device2.json"
+"$UTIL" extract "$WORK/resp-device2.json" data.token "$WORK/secrets/legacy2.token" > /dev/null
+"$UTIL" write-legacy-config "$WORK/legacy2-config.json" "ws://127.0.0.1:${GW_OFF_PORT}/ws/device?userId=local" "$WORK/secrets/legacy2.token" "$WORK/legacy2-workspace"
+mkdir -p "$WORK/legacy2-workspace"
+runtime_env "$WORK/legacy2-home" "$RUNTIME_BIN" --config "$WORK/legacy2-config.json" >> "$LEGACY2_LOG" 2>&1 &
+LEGACY2_PID=$!
+if wait_for 20 grep -q "connected deviceId=$LEGACY2_ID" "$LEGACY2_LOG"; then ok "反向开关网关旧路径 /ws/device 正常（connected deviceId=$LEGACY2_ID）"; else bad "反向开关网关 /ws/device 失败"; fi
+legacy2_bound() {
+  gw_api "$GW_OFF_PORT" GET /api/runtime/devices | jq -e --arg id "$LEGACY2_ID" '.ok == true and any(.data.devices[]; .deviceId == $id)' >/dev/null 2>&1
+}
+if wait_for 15 legacy2_bound; then ok "反向开关网关上旧设备完成 register+claim"; else bad "反向开关网关旧设备未登记"; fi
+kill_pid "$LEGACY2_PID"; LEGACY2_PID=""
+
+check "正向网关无 panic/FATAL 日志" bash -c '! grep -Eqi "panic|FATAL" "$0"' "$GW_LOG"
+check "反向开关网关无 panic/FATAL 日志" bash -c '! grep -Eqi "panic|FATAL" "$0"' "$GW_OFF_LOG"
+
+# ---------- 13. 证据目录凭据扫描（0 命中真凭据与 vendor-prefix 字面量） ----------
+python3 - "$EVIDENCE_DIR" "$WORK/secrets" > "$EVIDENCE_DIR/checks/evidence-secret-scan.txt" <<'PY'
+import os, sys
+evidence, secrets_dir = sys.argv[1], sys.argv[2]
+secret_names = [
+    "node.token", "provider.key", "fallback.key", "secretbox.key",
+    "legacy1.token", "legacy2.token",
+]
+needles = {}
+for name in secret_names:
+    p = os.path.join(secrets_dir, name)
+    if os.path.exists(p):
+        val = open(p, encoding="utf-8").read().strip()
+        if val:
+            needles[name] = val.encode()
+vendor_prefix = ("s" + "k-").encode()
+hits = []
+scanned = 0
+for root, _, files in os.walk(evidence):
+    for fn in files:
+        if fn == "evidence-secret-scan.txt":
+            continue
+        p = os.path.join(root, fn)
+        scanned += 1
+        data = open(p, "rb").read()
+        rel = os.path.relpath(p, evidence)
+        for name, val in needles.items():
+            if val in data:
+                hits.append(f"{rel}:{name}")
+        if vendor_prefix in data:
+            hits.append(f"{rel}:vendor-prefix-literal")
+for h in hits:
+    print("HIT " + h)
+print(f"scanned_files={scanned} secret_hits={len(hits)}")
+sys.exit(1 if hits else 0)
+PY
+check "证据目录扫描 0 命中凭据明文与 vendor-prefix 字面量" grep -q "secret_hits=0" "$EVIDENCE_DIR/checks/evidence-secret-scan.txt"
+
+# ---------- 14. 收尾汇总 ----------
+{
+  echo "run_id=$RUN_ID"
+  echo "pg_port=$PG_PORT db=$PG_DB gateway_port=$GW_PORT gateway_off_port=$GW_OFF_PORT mock_llm_port=$MOCK_PORT"
+  echo "node_id=$NODE_ID node_uuid=$NODE_UUID provider_id=$PROVIDER_ID"
+  echo "disconnect_seconds=$DISCONNECTED_SECS cursor_before=$CURSOR_BEFORE cursor_after=$CURSOR_AFTER"
+  echo "pass=$PASS fail=$FAIL total=$((PASS + FAIL))"
+  echo "evidence_dir=$EVIDENCE_DIR"
+} > "$EVIDENCE_DIR/summary.txt"
+log "RESULT pass=$PASS fail=$FAIL total=$((PASS + FAIL))"
+if [ "$FAIL" -gt 0 ]; then exit 1; fi
+exit 0
