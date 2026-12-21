@@ -5,24 +5,37 @@
 
 pub mod assign;
 pub mod client;
+pub mod permission;
 pub mod provider;
 pub mod state;
+pub mod sync;
 pub mod transport;
+pub mod turn_handler;
 
 pub use assign::{
     apply_bot_assign, apply_bot_config, apply_bot_frame, apply_bot_revoke, ApplyOutcome,
     AssignAction, DEFAULT_LEASE_SEC, SOURCE_GATEWAY, SOURCE_LOCAL,
 };
 pub use client::{
-    build_hello, handshake, platform_label, resolve_token, run_session, session_loop,
-    session_loop_with_handler, Backoff, NodeClient, NodeConnector, NodeError, NodeRunSummary,
-    NoopSessionHandler, SessionHandler, SessionOptions, SessionReport, WelcomeInfo,
+    build_hello, handshake, handshake_with_hello, platform_label, resolve_token, run_session,
+    session_loop, session_loop_with_handler, Backoff, NodeClient, NodeConnector, NodeError,
+    NodeRunSummary, NoopSessionHandler, SessionHandler, SessionOptions, SessionReport, WelcomeInfo,
 };
+pub use permission::{handle_permission_request, PermissionOutcome};
 pub use provider::{apply_provider_frame, ProviderAction, ProviderOutcome};
 pub use state::{
     bot_state_data, derive_state, schedule_report_data, NodeSession, SessionStats, StateReporter,
 };
+pub use sync::{
+    build_sync_pushes, handle_sync_ack, pending_turn_events, AckOutcome, SyncTracker,
+    SYNC_PUSH_MAX_EVENTS, SYNC_RETRY_AFTER,
+};
 pub use transport::{Transport, WsConnector, WsTransport};
+pub use turn_handler::{
+    emit_terminal_only, handle_turn_cancel, handle_turn_prompt, persist_events, prompt_bot_id,
+    prompt_idempotency_key, ActiveRuns, PromptAction, PromptOutcome, MAX_PROMPT_BYTES,
+    OUTBOX_TYPE_TURN_EVENT,
+};
 
 /// 默认 node token 环境变量名（与 `NodeConfig` 默认值一致）。
 pub use crate::v2bot::config::DEFAULT_NODE_TOKEN_ENV;

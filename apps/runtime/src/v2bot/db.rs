@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::{V2Error, V2Result};
 
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -140,7 +140,25 @@ CREATE TABLE IF NOT EXISTS providers (
 );
 "#;
 
-/// 按版本顺序执行的迁移表；新库执行 1+2+3+4+5+6，旧库只执行缺的版本。
+/// M3.5：schema v6 → v7，新增 prompt 幂等去重表与节点同步游标表。
+///
+/// - `processed_prompts`：按 `idempotency_key` 去重 `turn.prompt`（保留期由 `prune_processed_prompts` 清理）；
+/// - `node_cursor`：按 bot 记录最近被网关 ack 的本地 outbox 行 id（重连 hello `resumeCursor` 与 sync.push 游标）。
+pub const MIGRATION_V7_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS processed_prompts (
+  idempotency_key TEXT PRIMARY KEY,
+  bot_id          TEXT NOT NULL,
+  created_at      INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_processed_prompts_created ON processed_prompts(created_at);
+CREATE TABLE IF NOT EXISTS node_cursor (
+  bot_id        TEXT PRIMARY KEY,
+  last_sent_id  INTEGER NOT NULL DEFAULT 0,
+  updated_at    INTEGER NOT NULL
+);
+"#;
+
+/// 按版本顺序执行的迁移表；新库执行 1+2+3+4+5+6+7，旧库只执行缺的版本。
 pub const MIGRATIONS: &[(i64, &str)] = &[
     (1, SCHEMA_SQL),
     (2, MIGRATION_V2_SQL),
@@ -148,6 +166,7 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
     (4, MIGRATION_V4_SQL),
     (5, MIGRATION_V5_SQL),
     (6, MIGRATION_V6_SQL),
+    (7, MIGRATION_V7_SQL),
 ];
 
 const BOT_COLUMNS: &str = "bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source, sleep_until, sleep_text, next_retry_at, retry_count, last_wake_at, owner_node_id, lease_expires_at, lease_sec";
@@ -343,6 +362,131 @@ impl Db {
             out.push(row?);
         }
         Ok(out)
+    }
+
+    /// M3.5：登记已处理的 prompt 幂等键（INSERT OR IGNORE）；首次登记返回 true，重复返回 false。
+    pub fn mark_prompt_processed(&self, key: &str, bot_id: &str, now: i64) -> V2Result<bool> {
+        let changed = self.conn.execute(
+            "INSERT OR IGNORE INTO processed_prompts (idempotency_key, bot_id, created_at)
+             VALUES (?1, ?2, ?3)",
+            params![key, bot_id, now],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// 幂等键是否已处理。
+    pub fn is_prompt_processed(&self, key: &str) -> V2Result<bool> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM processed_prompts WHERE idempotency_key = ?1",
+            params![key],
+            |r| r.get(0),
+        )?;
+        Ok(n > 0)
+    }
+
+    /// 清理早于 `before` 的 prompt 幂等记录（保留窗口由调用方按配置计算）。
+    pub fn prune_processed_prompts(&self, before: i64) -> V2Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM processed_prompts WHERE created_at < ?1",
+            params![before],
+        )?)
+    }
+
+    /// 读取某 bot 的同步游标（最近被网关 ack 的 outbox 行 id；无记录为 0）。
+    pub fn get_node_cursor(&self, bot_id: &str) -> V2Result<i64> {
+        let value: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT last_sent_id FROM node_cursor WHERE bot_id = ?1",
+                params![bot_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(value.unwrap_or(0))
+    }
+
+    /// 单调推进某 bot 的同步游标（只增不减）。
+    pub fn set_node_cursor(&self, bot_id: &str, last_sent_id: i64, now: i64) -> V2Result<()> {
+        self.conn.execute(
+            "INSERT INTO node_cursor (bot_id, last_sent_id, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(bot_id) DO UPDATE SET
+               last_sent_id = MAX(node_cursor.last_sent_id, excluded.last_sent_id),
+               updated_at = excluded.updated_at",
+            params![bot_id, last_sent_id, now],
+        )?;
+        Ok(())
+    }
+
+    /// 最近推进过的游标（供 hello `resumeCursor{botId,lastAckedOutboxId}`）。
+    pub fn latest_node_cursor(&self) -> V2Result<Option<(String, i64)>> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT bot_id, last_sent_id FROM node_cursor
+                 WHERE last_sent_id > 0 ORDER BY last_sent_id DESC, updated_at DESC LIMIT 1",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// M3.5：按事件类型取到期的 pending outbox 行（供 sync.push 上送 turn.event）。
+    pub fn outbox_due_by_type(
+        &self,
+        event_type: &str,
+        now: i64,
+        limit: i64,
+    ) -> V2Result<Vec<OutboxRow>> {
+        let limit = limit.max(0);
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {OUTBOX_COLUMNS} FROM outbox
+             WHERE type = ?1 AND status = 'pending'
+               AND (next_attempt_at IS NULL OR next_attempt_at <= ?2)
+             ORDER BY id ASC LIMIT ?3"
+        ))?;
+        let rows = stmt
+            .query_map(params![event_type, now, limit], map_outbox_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// M3.5：确保会话存在且归属该 bot（turn.prompt 显式带 sessionId 时使用）。
+    pub fn ensure_session(
+        &self,
+        bot_id: &str,
+        session_id: &str,
+        title: &str,
+        now: i64,
+    ) -> V2Result<()> {
+        if session_id.trim().is_empty() {
+            return Err(V2Error::Db("session_id is empty".into()));
+        }
+        let owner: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT bot_id FROM sessions WHERE session_id = ?1",
+                params![session_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match owner {
+            Some(existing) if existing != bot_id => Err(V2Error::Db(format!(
+                "session {session_id} belongs to another bot"
+            ))),
+            Some(_) => Ok(()),
+            None => {
+                self.conn.execute(
+                    "INSERT INTO sessions (session_id, bot_id, title, title_source, kind, created_at, updated_at, last_turn_at)
+                     VALUES (?1, ?2, ?3, 'fallback', 'bot', ?4, ?4, ?4)",
+                    params![session_id, bot_id, title, now],
+                )?;
+                Ok(())
+            }
+        }
     }
 
     pub fn upsert_bot(&self, bot: &BotRow) -> V2Result<()> {
@@ -933,6 +1077,18 @@ impl Db {
         Ok(changed > 0)
     }
 
+    /// 按业务 `event_id` 查 outbox 行 id（不存在返回 `None`）。
+    pub fn outbox_id_by_event_id(&self, event_id: &str) -> V2Result<Option<i64>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM outbox WHERE event_id = ?1")?;
+        let mut rows = stmt.query(params![event_id])?;
+        match rows.next()? {
+            Some(row) => Ok(Some(row.get(0)?)),
+            None => Ok(None),
+        }
+    }
+
     pub fn outbox_types(&self) -> V2Result<Vec<String>> {
         let mut stmt = self
             .conn
@@ -1203,7 +1359,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 6);
+        assert_eq!(SCHEMA_VERSION, 7);
         let bot = db.get_bot("gw-bot").unwrap().unwrap();
         assert_eq!(bot.source, "gateway");
         assert_eq!(bot.name, "gw");
@@ -1576,8 +1732,8 @@ mod tests {
             .unwrap();
         }
         let db = Db::open(&path).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 6);
-        assert_eq!(SCHEMA_VERSION, 6);
+        assert_eq!(db.schema_version().unwrap(), 7);
+        assert_eq!(SCHEMA_VERSION, 7);
         let bot = db.get_bot("legacy").unwrap().unwrap();
         assert_eq!(bot.name, "old");
         assert_eq!(bot.config_version, 2);
@@ -1603,9 +1759,73 @@ mod tests {
             .unwrap();
         assert_eq!(count, 0);
         drop(db);
-        // 幂等：再次打开保持 v6。
+        // 幂等：再次打开保持 v7。
         let again = Db::open(&path).unwrap();
-        assert_eq!(again.schema_version().unwrap(), 6);
+        assert_eq!(again.schema_version().unwrap(), 7);
+        drop(again);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn v6_database_migrates_to_v7_with_processed_prompts_and_node_cursor() {
+        let path = temp_db_path("migrate-v6-v7");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V2_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V3_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V4_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V5_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V6_SQL).unwrap();
+            conn.pragma_update(None, "user_version", 6).unwrap();
+            conn.execute(
+                "INSERT INTO bots (bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source, owner_node_id, lease_sec)
+                 VALUES ('legacy', 'old', 1, 'w', '', NULL, '', 4, 7, 'gateway', 'rt-legacy', 90)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO providers (provider_id, protocol, base_url, model, sealed_api_key, sealed_auth_token, key_version, config_version, enabled, updated_at)
+                 VALUES ('prov-1', 'openai-chat', 'http://127.0.0.1/v1', 'm', 'nv1:a:b', '', 1, 1, 1, 7)",
+                [],
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), 7);
+        assert_eq!(SCHEMA_VERSION, 7);
+        // 旧数据保留。
+        let bot = db.get_bot("legacy").unwrap().unwrap();
+        assert_eq!(bot.owner_node_id, "rt-legacy");
+        assert_eq!(bot.config_version, 4);
+        assert_eq!(db.provider_ids(false).unwrap(), vec!["prov-1".to_string()]);
+        // 新表可用：processed_prompts 去重。
+        assert!(db.mark_prompt_processed("k1", "legacy", 100).unwrap());
+        assert!(!db.mark_prompt_processed("k1", "legacy", 101).unwrap());
+        assert!(db.is_prompt_processed("k1").unwrap());
+        assert_eq!(db.prune_processed_prompts(200).unwrap(), 1);
+        assert!(!db.is_prompt_processed("k1").unwrap());
+        // node_cursor 只增不减。
+        assert_eq!(db.get_node_cursor("bot-x").unwrap(), 0);
+        db.set_node_cursor("bot-x", 5, 10).unwrap();
+        db.set_node_cursor("bot-x", 3, 11).unwrap();
+        assert_eq!(db.get_node_cursor("bot-x").unwrap(), 5);
+        assert_eq!(
+            db.latest_node_cursor().unwrap(),
+            Some(("bot-x".to_string(), 5))
+        );
+        let cols: Vec<String> = db
+            .conn
+            .prepare("SELECT name FROM pragma_table_info('node_cursor') ORDER BY cid")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(cols, vec!["bot_id", "last_sent_id", "updated_at"]);
+        drop(db);
+        let again = Db::open(&path).unwrap();
+        assert_eq!(again.schema_version().unwrap(), 7);
         drop(again);
         let _ = std::fs::remove_file(&path);
     }

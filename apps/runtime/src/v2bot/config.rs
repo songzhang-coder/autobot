@@ -31,6 +31,53 @@ pub const DEFAULT_NODE_TOKEN_ENV: &str = "AUTOBOT_NODE_TOKEN";
 /// v2-node 协议版本（M3.1 冻结）。
 pub const NODE_PROTOCOL_VERSION: u8 = 2;
 
+/// M3.5（M3-D6）：runtime 本地权限策略（默认拒绝；只读放行可选；allow 仅供受控调试）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PermissionPolicy {
+    /// 默认：所有 permission.request 一律 deny。
+    #[default]
+    Deny,
+    /// 只读工具（read_file / list_dir / stat）放行，其余 deny。
+    ReadOnly,
+    /// 全部放行（仅受控调试/测试，生产慎用）。
+    Allow,
+}
+
+impl PermissionPolicy {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "deny" => Some(Self::Deny),
+            "readonly" | "read_only" | "read-only" => Some(Self::ReadOnly),
+            "allow" => Some(Self::Allow),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Deny => "deny",
+            Self::ReadOnly => "readonly",
+            Self::Allow => "allow",
+        }
+    }
+
+    /// 判断某个工具请求是否放行；只读工具集合与 `tools` 模块保持一致。
+    pub fn decide(&self, tool: &str) -> &'static str {
+        let name = tool.trim();
+        let is_readonly = matches!(name, "read_file" | "list_dir" | "stat");
+        let allow = match self {
+            Self::Deny => false,
+            Self::ReadOnly => is_readonly,
+            Self::Allow => true,
+        };
+        if allow {
+            "allow"
+        } else {
+            "deny"
+        }
+    }
+}
+
 /// v2-node 配置块（M3.2）：缺省时 `enabled=false`（M2 离线行为不变）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeConfig {
@@ -47,6 +94,8 @@ pub struct NodeConfig {
     pub report_schedule: bool,
     /// M3.3：gateway bot 租约到期后的本地宽限秒数（默认 15）。
     pub lease_grace_sec: u64,
+    /// M3.5：本地权限策略（`v2bot.node.permissionPolicy`，默认 deny）。
+    pub permission_policy: PermissionPolicy,
 }
 
 impl Default for NodeConfig {
@@ -67,6 +116,7 @@ impl Default for NodeConfig {
             reconnect_max_ms: 60_000,
             report_schedule: true,
             lease_grace_sec: 15,
+            permission_policy: PermissionPolicy::Deny,
         }
     }
 }
@@ -418,6 +468,14 @@ fn parse_node(section: Option<&Value>) -> V2Result<NodeConfig> {
     }
     if let Some(v) = obj.get("leaseGraceSec").and_then(Value::as_u64) {
         node.lease_grace_sec = v.min(600);
+    }
+    if let Some(v) = obj.get("permissionPolicy") {
+        let raw = v.as_str().ok_or_else(|| {
+            V2Error::Config("v2bot.node.permissionPolicy must be a string".into())
+        })?;
+        node.permission_policy = PermissionPolicy::parse(raw).ok_or_else(|| {
+            V2Error::Config("v2bot.node.permissionPolicy must be one of deny|readonly|allow".into())
+        })?;
     }
     if node.enabled {
         if node.url.is_empty() {

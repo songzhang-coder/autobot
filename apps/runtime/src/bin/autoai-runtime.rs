@@ -1177,7 +1177,8 @@ fn dispatch_cli(command: &str, cli: &CliOptions) -> ! {
         node_id.clone(),
         cfg.tz_offset_minutes,
       )
-      .with_token(token.clone());
+      .with_token(token.clone())
+      .with_config(cfg.clone());
       let mut client = autoai_runtime::v2bot::node::NodeClient::new(
         cfg.node.clone(),
         node_id,

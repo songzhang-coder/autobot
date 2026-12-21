@@ -124,12 +124,15 @@
 - `turn.event.data`：`{eventId, runId, seq, kind, type, data}`，`kind ∈ snapshot|delta|terminal`，`type` 取 v4 事件名（`item.started`/`item.delta`/`item.completed`/`turn.terminal`/`permission.request` 等），`eventId`/`runId`/`seq` 与 v4 同语义（M4 翻译层可直接映射）；信封 `seq` 镜像同一 run 的序号。
 - 断线期间 `turn.event` 写入 runtime 本地 `outbox`（`eventId` 为业务键），重连后 `sync.push` 批量上送，网关按 `eventId` 去重并回 `sync.ack{cursor}`，runtime `mark_sent`。
 - 丢失语义：超限时只保 terminal 事件，中间 delta 允许丢弃（规划 §3.4）。
+- M3 本地权限策略（M3-D6）：runtime 按 `v2bot.node.permissionPolicy` 本地决策并立即回 `permission.response` 占位帧（`{requestId, tool, decision, policy, placeholder:true}`，不执行工具、不等待浏览器）；取值 `deny`（默认，全部拒绝）/ `readonly`（仅 `read_file`/`list_dir`/`stat` 放行）/ `allow`（全部放行）。
+- M3 runtime 上送路径：`turn.event` 一律先写入本地 `outbox`（`type='turn.event'`，`eventId` 为唯一业务键），由 `sync.push` 批量上送；`:memory:` 测试库同步执行，文件库在独立线程用第二个 SQLite 连接执行，`turn.cancel` 可置位取消令牌（terminal `status:"cancelled"`）。
 
 ## 9. 同步与幂等
 
 - `sync.push.data`：`{botId, cursor, events:[{eventId,type,seq,payload}]}`；网关校验 seq 单调、eventId 去重后回 `sync.ack{cursor, ackedIds[]}`。
 - `node.hello.data.resumeCursor`：`{botId, lastAckedOutboxId}`；网关不重复下发已 ack 区间。
 - 去重保留窗口：runtime `processed_prompts` 默认保留 7 天（可配）；网关 `node_outbox` ack 后可清理。
+- M3 runtime 游标口径：每批 `sync.push` 最多 50 条（按 outbox `id` 升序、按 `botId` 分组，事件携带 `outboxId`）；`sync.ack.ackedIds` 命中的行标 `sent` 并以其中最大 `outboxId` 单调推进 `node_cursor`（`MAX(...)`，不回退）；已发出未 ack 的事件 5s 后可重发（网关按 `eventId` 去重），连接断开时清空 in-flight 跟踪，重连后 `node.hello.data.resumeCursor` 带最新 `{botId,lastAckedOutboxId}` 并立即补发未 ack 区间。
 
 ## 10. 共享 fixtures（`docs/v2-node-fixtures/`）
 

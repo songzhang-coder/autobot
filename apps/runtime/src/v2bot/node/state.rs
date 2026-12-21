@@ -10,14 +10,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
 
-use crate::v2bot::config::NodeConfig;
+use crate::v2bot::config::{NodeConfig, V2BotConfig};
 use crate::v2bot::db::{BotRow, Db};
 use crate::v2bot::protocol::{Envelope, MessageType, PROTOCOL_VERSION};
 use crate::v2bot::{format_ts, V2Error, V2Result};
 
 use super::assign::{apply_bot_frame, AssignAction};
 use super::client::{NodeError, SessionHandler};
+use super::permission::handle_permission_request;
 use super::provider::{apply_provider_frame, ProviderAction};
+use super::sync::{build_sync_pushes, handle_sync_ack, SyncTracker};
+use super::turn_handler::{handle_turn_cancel, handle_turn_prompt, ActiveRuns, PromptAction};
 
 /// 推导 `bot.state.state`：`idle | running | sleeping`。
 pub fn derive_state(bot: &BotRow, running: bool, now: i64) -> &'static str {
@@ -181,6 +184,26 @@ pub struct SessionStats {
     pub provider_duplicates: usize,
     /// M3.4：低版本配置被忽略次数。
     pub provider_stale: usize,
+    /// M3.5：收到并开始执行的 `turn.prompt` 次数（首次幂等键）。
+    pub prompts_accepted: usize,
+    /// M3.5：重复幂等键的 `turn.prompt` 次数（未重复执行）。
+    pub prompt_duplicates: usize,
+    /// M3.5：非法/未知 bot 的 `turn.prompt` 次数。
+    pub prompt_rejected: usize,
+    /// M3.5：收到 `turn.cancel` 帧次数（含未命中活跃 run）。
+    pub cancels_requested: usize,
+    /// M3.5：`turn.cancel` 命中活跃 run 并置取消令牌的次数。
+    pub cancels_matched: usize,
+    /// M3.5：回发的 `permission.response` 占位帧数。
+    pub permission_requests: usize,
+    pub permission_allowed: usize,
+    pub permission_denied: usize,
+    /// M3.5：发出的 `sync.push` 批次数与事件总数。
+    pub sync_pushes: usize,
+    pub sync_events_sent: usize,
+    /// M3.5：收到的 `sync.ack` 次数与被确认的 outbox 行数。
+    pub sync_acks: usize,
+    pub sync_acked: usize,
 }
 
 /// 绑定本地库的 v2-node 会话处理器（M3.3）：应用分配帧 + 续租 + 去抖上报。
@@ -193,6 +216,12 @@ pub struct NodeSession {
     stats: SessionStats,
     /// 节点原始令牌（仅内存，用于解密 `provider.config`；不写 DB/日志）。
     token: String,
+    /// 完整 v2bot 配置（M3.5：执行 `turn.prompt` 需要 llm/tools/context 等；未注入时拒绝 turn）。
+    v2cfg: Option<V2BotConfig>,
+    /// M3.5：活跃 turn run 的取消令牌表。
+    active_runs: ActiveRuns,
+    /// M3.5：`sync.push` 已发未确认跟踪。
+    sync_tracker: SyncTracker,
 }
 
 impl NodeSession {
@@ -206,7 +235,21 @@ impl NodeSession {
             reporter,
             stats: SessionStats::default(),
             token: String::new(),
+            v2cfg: None,
+            active_runs: ActiveRuns::default(),
+            sync_tracker: SyncTracker::new(),
         }
+    }
+
+    /// 注入完整 v2bot 配置（M3.5：`turn.prompt` 执行需要）。
+    pub fn with_config(mut self, cfg: V2BotConfig) -> Self {
+        self.v2cfg = Some(cfg);
+        self
+    }
+
+    /// 重置当前连接的同步跟踪（新连接建立时允许立即补发未 ack 事件）。
+    pub fn reset_sync_tracker(&mut self) {
+        self.sync_tracker.reset();
     }
 
     /// 注入节点令牌（M3.4：解密 `provider.config` 并派生本地 provider 加密密钥）。
@@ -225,6 +268,34 @@ impl NodeSession {
 
     /// 处理一帧入站消息并返回要回发的帧（M3.3 关注 bot.assign/config/revoke）。
     pub fn apply_frame(&mut self, env: &Envelope, now: i64) -> V2Result<Vec<Envelope>> {
+        match env.msg_type {
+            MessageType::TurnPrompt => return self.handle_turn_prompt_frame(env, now),
+            MessageType::TurnCancel => {
+                self.stats.cancels_requested += 1;
+                if handle_turn_cancel(&self.active_runs, env).is_some() {
+                    self.stats.cancels_matched += 1;
+                }
+                return Ok(Vec::new());
+            }
+            MessageType::PermissionRequest => {
+                let outcome =
+                    handle_permission_request(self.cfg.permission_policy, &self.node_id, env, now);
+                self.stats.permission_requests += 1;
+                if outcome.decision == "allow" {
+                    self.stats.permission_allowed += 1;
+                } else {
+                    self.stats.permission_denied += 1;
+                }
+                return Ok(vec![outcome.response]);
+            }
+            MessageType::SyncAck => {
+                let outcome = handle_sync_ack(&self.db, &mut self.sync_tracker, env, now)?;
+                self.stats.sync_acks += 1;
+                self.stats.sync_acked += outcome.acked;
+                return Ok(Vec::new());
+            }
+            _ => {}
+        }
         if matches!(
             env.msg_type,
             MessageType::ProviderConfig | MessageType::ProviderRevoke
@@ -281,6 +352,60 @@ impl NodeSession {
         Ok(frames)
     }
 
+    fn handle_turn_prompt_frame(&mut self, env: &Envelope, now: i64) -> V2Result<Vec<Envelope>> {
+        let Some(v2cfg) = self.v2cfg.clone() else {
+            self.stats.prompt_rejected += 1;
+            let bot_id = super::turn_handler::prompt_bot_id(env);
+            let session_id = env.session_id.clone().unwrap_or_default();
+            let key = super::turn_handler::prompt_idempotency_key(env, &bot_id, &session_id);
+            if !bot_id.is_empty() {
+                let _ = super::turn_handler::emit_terminal_only(
+                    &self.db,
+                    &bot_id,
+                    &session_id,
+                    &key,
+                    "failed",
+                    "turn_unavailable",
+                    now,
+                );
+            }
+            return Ok(Vec::new());
+        };
+        let outcome =
+            handle_turn_prompt(&self.db, &v2cfg, &self.token, &self.active_runs, env, now)?;
+        match outcome.action {
+            PromptAction::Accepted => self.stats.prompts_accepted += 1,
+            PromptAction::Duplicate => self.stats.prompt_duplicates += 1,
+            PromptAction::Rejected => self.stats.prompt_rejected += 1,
+        }
+        Ok(Vec::new())
+    }
+
+    /// 构造本批 `sync.push` 帧（有待上送的 `turn.event` 时）。
+    pub fn build_sync_frames(&mut self, now: i64) -> V2Result<Vec<Envelope>> {
+        let frames = build_sync_pushes(&self.db, &self.node_id, &mut self.sync_tracker, now)?;
+        for frame in &frames {
+            self.stats.sync_pushes += 1;
+            if let Some(items) = frame.data.get("events").and_then(Value::as_array) {
+                self.stats.sync_events_sent += items.len();
+            }
+        }
+        Ok(frames)
+    }
+
+    /// `node.hello.data.resumeCursor` 来源：本地 `node_cursor` 最新已确认 outbox id。
+    pub fn hello_data(&mut self) -> Option<Value> {
+        match self.db.latest_node_cursor() {
+            Ok(Some((bot_id, last_id))) if last_id > 0 => Some(json!({
+                "resumeCursor": {
+                    "botId": bot_id,
+                    "lastAckedOutboxId": last_id,
+                }
+            })),
+            _ => None,
+        }
+    }
+
     /// 心跳/周期钩子：续租本地 gateway bot 租约，并生成去抖后的状态/计划上报帧。
     pub fn tick(&mut self, now: i64) -> V2Result<Vec<Envelope>> {
         self.db
@@ -301,6 +426,20 @@ impl SessionHandler for NodeSession {
     fn handle_frame(&mut self, env: &Envelope, now: i64) -> Result<Vec<Envelope>, NodeError> {
         self.apply_frame(env, now)
             .map_err(|err| NodeError::Protocol(format!("session handler: {err}")))
+    }
+
+    fn hello_data(&mut self) -> Option<Value> {
+        NodeSession::hello_data(self)
+    }
+
+    fn poll_outbound(&mut self, now: i64) -> Result<Vec<Envelope>, NodeError> {
+        self.build_sync_frames(now)
+            .map_err(|err| NodeError::Protocol(format!("session sync: {err}")))
+    }
+
+    fn on_disconnect(&mut self) {
+        self.sync_tracker.reset();
+        self.reporter.reset();
     }
 
     fn on_tick(&mut self, now: i64) -> Result<Vec<Envelope>, NodeError> {

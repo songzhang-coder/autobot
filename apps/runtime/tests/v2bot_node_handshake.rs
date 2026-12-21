@@ -184,6 +184,7 @@ fn node_cfg(enabled: bool, url: &str) -> NodeConfig {
         reconnect_max_ms: 40,
         report_schedule: true,
         lease_grace_sec: 15,
+        permission_policy: autoai_runtime::v2bot::config::PermissionPolicy::Deny,
     }
 }
 
