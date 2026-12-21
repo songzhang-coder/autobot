@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.88] - 2026-12-22
+
+Usability and structure batch: failed chat composer attachment uploads now explain the cause and next step in Chinese instead of surfacing the raw English error, and `internal/runner/process.go` was split with a process-lifecycle sibling while its function and exported sets stayed unchanged.
+
+### Usability
+
+- `composerUploadFailureText()` (`apps/web/src/features/plugin-host/widgets/composerUploadFailureText.ts`, new 33 lines) maps attachment upload failures onto a Chinese cause plus next step: `upload returned empty path` / missing path → 文件已上传，但服务端没有返回工作区路径；请重新发送一次，若仍失败请刷新页面并查看网关日志; 401 → 登录状态已失效，请刷新页面重新登录后再上传; 403 → 当前账号没有该工作区的上传权限，请联系工作区管理员或换一个工作区; 413 / too large → 文件超过上传大小限制，请压缩或拆分后重试; quota / storage / 磁盘 → 工作区存储空间不足，请清理文件或换一个工作区后重试; fetch failed / network → 无法连接网关，请确认网关进程在运行、网络可达; unknown errors keep the raw text in the fallback, and blank errors never render `undefined`.
+- `HostChat.tsx` (503 lines) — both upload failure paths (lines 198 and 245, alongside the import at line 12) now call `composerUploadFailureText(error)` instead of `hostActionError('上传失败', error)`, so the inline message and the toast both show the Chinese cause and next step.
+- `composerUploadFailureText.test.ts` (new 40 lines / 7 tests / 12 assertions) went red first (`Cannot find module './composerUploadFailureText'`, 0 pass / 1 fail / 1 error) then green (7 pass / 0 fail / 12 expect); the full web suite is recorded in the batch report.
+
+### Changed
+
+- Structure: `apps/server/internal/runner/process.go` **485 → 333 lines**; `SetOnExit` and the `killProcess` helpers moved to `process_lifecycle.go` (163 lines). Behavior unchanged: function-name set diff 0 (24 = 24), exported identifiers unchanged (15 = 15), `gofmt -l` empty, `go vet` ok, and `go test -count=1 ./internal/runner/` passes; the full `go test -count=1 ./...` in `apps/server` is 36 ok packages (47 packages total, 11 with no test files, 0 failed).
+- Dependencies: no upgrades this batch. `bun audit` reports no vulnerabilities (180 packages); `bun outdated` only offers a prerelease (`@vscode/codicons` 0.0.46-24) and majors (`vite` 8, `@vitejs/plugin-react` 6) that are out of scope for a patch batch. Open issues 4 (#14–#17) / PR 0 untouched; Dependabot alerts and traffic APIs returned 403 and are reported as-is.
+- Docs: version pins, quickstart / self-hosting / demo / roadmap examples and README (zh/en) updated to v0.2.88 (`pubspec.yaml` is `0.2.88+82`); bug report template placeholder bumped to `v0.2.88`.
+
 ## [0.2.87] - 2026-12-22
 
 Usability and structure batch: failed inline `@workspace` media previews in chat bubbles now explain the cause and next step in Chinese instead of silently falling back to a file card, and `internal/desktop/live_hub.go` was split with a live-link sibling while its function and exported sets stayed unchanged.

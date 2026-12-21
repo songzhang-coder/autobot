@@ -9,7 +9,7 @@ import {
   type RefObject,
 } from 'react'
 import { postNative } from '../native'
-import { hostActionError } from '../hostActionError'
+import { composerUploadFailureText } from './composerUploadFailureText'
 import { sessionCreateErrorText } from '../sessionCreateErrorText'
 import { useHostSlashMenu } from '../useHostSlashMenu'
 import { HostSlashMenu } from './HostSlashMenu'
@@ -195,7 +195,7 @@ export function HostComposer({
         if (!path) throw new Error('upload returned empty path')
         syncPatch(att.id, { path, status: 'ready' })
       } catch (error) {
-        const message = hostActionError('上传失败', error)
+        const message = composerUploadFailureText(error)
         syncPatch(att.id, { status: 'error', error: message })
         throw error
       }
@@ -242,7 +242,7 @@ export function HostComposer({
         clearAttachments()
         if (inputRef.current) inputRef.current.style.height = '22px'
       } catch (error) {
-        appNotifyController.error(hostActionError('上传失败', error))
+        appNotifyController.error(composerUploadFailureText(error))
       } finally {
         sendingRef.current = false
       }
