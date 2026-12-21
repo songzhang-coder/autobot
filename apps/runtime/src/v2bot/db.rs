@@ -175,9 +175,7 @@ impl Db {
             "SELECT bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at
              FROM bots WHERE bot_id = ?1",
         )?;
-        let row = stmt
-            .query_row(params![bot_id], map_bot)
-            .optional()?;
+        let row = stmt.query_row(params![bot_id], map_bot).optional()?;
         Ok(row)
     }
 
@@ -188,7 +186,9 @@ impl Db {
              WHERE enabled = 1 AND next_wake_at IS NOT NULL AND next_wake_at <= ?1
              ORDER BY next_wake_at ASC",
         )?;
-        let rows = stmt.query_map(params![now], map_bot)?.collect::<Result<Vec<_>, _>>()?;
+        let rows = stmt
+            .query_map(params![now], map_bot)?
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
 
@@ -261,7 +261,9 @@ impl Db {
         let mut stmt = self.conn.prepare(
             "SELECT session_id FROM sessions WHERE bot_id = ?1 ORDER BY updated_at DESC, created_at DESC LIMIT 1",
         )?;
-        Ok(stmt.query_row(params![bot_id], |r| r.get::<_, String>(0)).optional()?)
+        Ok(stmt
+            .query_row(params![bot_id], |r| r.get::<_, String>(0))
+            .optional()?)
     }
 
     pub fn create_session(&self, bot_id: &str, now: i64) -> V2Result<String> {
@@ -349,7 +351,9 @@ impl Db {
     }
 
     pub fn outbox_types(&self) -> V2Result<Vec<String>> {
-        let mut stmt = self.conn.prepare("SELECT type FROM outbox ORDER BY id ASC")?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT type FROM outbox ORDER BY id ASC")?;
         let rows = stmt
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
@@ -448,7 +452,8 @@ mod tests {
         let now = 1_797_814_800;
         db.upsert_bot(&sample_bot(now)).unwrap();
         let sid = db.create_session("bot-1", now).unwrap();
-        db.insert_message(&sid, "user", "hi", None, None, None, now).unwrap();
+        db.insert_message(&sid, "user", "hi", None, None, None, now)
+            .unwrap();
         db.conn
             .execute("DELETE FROM sessions WHERE session_id = ?1", params![sid])
             .unwrap();
@@ -459,8 +464,12 @@ mod tests {
     fn claim_wake_is_idempotent() {
         let db = Db::open_in_memory().unwrap();
         let now = 1_797_814_800;
-        assert!(db.claim_wake("bot-1:1", "bot-1", "s1", "cron", 1, now).unwrap());
-        assert!(!db.claim_wake("bot-1:1", "bot-1", "s1", "cron", 1, now).unwrap());
+        assert!(db
+            .claim_wake("bot-1:1", "bot-1", "s1", "cron", 1, now)
+            .unwrap());
+        assert!(!db
+            .claim_wake("bot-1:1", "bot-1", "s1", "cron", 1, now)
+            .unwrap());
         assert_eq!(db.counts().unwrap().wake_runs, 1);
     }
 
@@ -484,14 +493,18 @@ mod tests {
     fn orphan_running_rows_are_marked_failed() {
         let db = Db::open_in_memory().unwrap();
         let now = 1_797_814_800;
-        assert!(db.claim_wake("w1", "bot-1", "s1", "cron", now, now).unwrap());
+        assert!(db
+            .claim_wake("w1", "bot-1", "s1", "cron", now, now)
+            .unwrap());
         let n = db.recover_orphan_runs(now + 10).unwrap();
         assert_eq!(n, 1);
         let (status, finished): (String, Option<i64>) = db
             .conn
-            .query_row("SELECT status, finished_at FROM wake_runs WHERE wake_id = 'w1'", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+            .query_row(
+                "SELECT status, finished_at FROM wake_runs WHERE wake_id = 'w1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap();
         assert_eq!(status, "failed");
         assert_eq!(finished, Some(now + 10));

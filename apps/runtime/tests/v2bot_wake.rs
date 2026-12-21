@@ -32,13 +32,12 @@ impl MockLlm {
         std::thread::spawn(move || {
             for (idx, stream) in listener.incoming().enumerate() {
                 let Ok(stream) = stream else { break };
-                                let body = match read_request(stream.try_clone().expect("clone stream")) {
+                let body = match read_request(stream.try_clone().expect("clone stream")) {
                     Ok((path, body)) => {
                         sink.lock().expect("requests").push((path, body));
-                        responses
-                            .get(idx)
-                            .cloned()
-                            .unwrap_or_else(|| json!({"choices": [{"message": {"content": "extra"}}]}))
+                        responses.get(idx).cloned().unwrap_or_else(
+                            || json!({"choices": [{"message": {"content": "extra"}}]}),
+                        )
                     }
                     Err(err) => {
                         eprintln!("mock llm: read request failed: {err}");
@@ -83,7 +82,9 @@ fn respond(mut stream: TcpStream, body: &Value) {
 fn read_request(stream: TcpStream) -> Result<(String, Value), String> {
     let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
     let mut request_line = String::new();
-    reader.read_line(&mut request_line).map_err(|e| e.to_string())?;
+    reader
+        .read_line(&mut request_line)
+        .map_err(|e| e.to_string())?;
     let path = request_line
         .split_whitespace()
         .nth(1)
@@ -101,7 +102,9 @@ fn read_request(stream: TcpStream) -> Result<(String, Value), String> {
         if let Some((name, value)) = trimmed.split_once(':') {
             match name.to_ascii_lowercase().as_str() {
                 "content-length" => length = value.trim().parse().unwrap_or(0),
-                "transfer-encoding" if value.to_ascii_lowercase().contains("chunked") => chunked = true,
+                "transfer-encoding" if value.to_ascii_lowercase().contains("chunked") => {
+                    chunked = true
+                }
                 _ => {}
             }
         }
@@ -110,7 +113,9 @@ fn read_request(stream: TcpStream) -> Result<(String, Value), String> {
     if chunked {
         loop {
             let mut size_line = String::new();
-            reader.read_line(&mut size_line).map_err(|e| e.to_string())?;
+            reader
+                .read_line(&mut size_line)
+                .map_err(|e| e.to_string())?;
             let size = usize::from_str_radix(size_line.trim().trim_end_matches(';'), 16)
                 .map_err(|e| format!("bad chunk size {size_line:?}: {e}"))?;
             if size == 0 {
@@ -128,12 +133,8 @@ fn read_request(stream: TcpStream) -> Result<(String, Value), String> {
         body.resize(length, 0);
         reader.read_exact(&mut body).map_err(|e| e.to_string())?;
     }
-        let parsed = serde_json::from_slice(&body).map_err(|e| {
-        format!(
-            "body is not json ({e}): {}",
-            String::from_utf8_lossy(&body)
-        )
-    })?;
+    let parsed = serde_json::from_slice(&body)
+        .map_err(|e| format!("body is not json ({e}): {}", String::from_utf8_lossy(&body)))?;
     Ok((path, parsed))
 }
 
@@ -226,7 +227,10 @@ fn t1_one_wake_end_to_end() {
     assert_eq!(counts.messages, 2);
     let types = db.outbox_types().expect("outbox types");
     for want in ["bot.wake.started", "turn.message", "turn.terminal"] {
-        assert!(types.iter().any(|t| t == want), "outbox missing {want}: {types:?}");
+        assert!(
+            types.iter().any(|t| t == want),
+            "outbox missing {want}: {types:?}"
+        );
     }
     let saved = db.get_bot("bot-test").expect("get bot").expect("bot row");
     assert_eq!(saved.next_wake_at, None, "one-shot wake clears schedule");
@@ -243,7 +247,9 @@ fn t2_restart_recovery_marks_orphan_run() {
         let db = Db::open(db_path.to_string_lossy().as_ref()).expect("open db");
         db.upsert_bot(&bot(Some(0), "")).expect("upsert bot");
         let session = db.create_session("bot-test", 10).expect("session");
-        assert!(db.claim_wake("bot-test:0", "bot-test", &session, "cron", 0, 10).expect("claim"));
+        assert!(db
+            .claim_wake("bot-test:0", "bot-test", &session, "cron", 0, 10)
+            .expect("claim"));
     }
     let db = Db::open(db_path.to_string_lossy().as_ref()).expect("reopen db");
     let recovered = scheduler::recover_on_start(&db, 20).expect("recover");
@@ -279,14 +285,22 @@ fn t3_tool_round_feeds_file_content_back() {
     assert_eq!(mock.request_count(), 2);
     let (_, second) = mock.request(1);
     let second_text = second.to_string();
-    assert!(second_text.contains("写报告"), "tool result not fed back: {second_text}");
+    assert!(
+        second_text.contains("写报告"),
+        "tool result not fed back: {second_text}"
+    );
     let messages = second["messages"].as_array().expect("messages");
     assert!(
-        messages.iter().any(|m| m["role"] == "tool" && m["tool_call_id"] == "call_1"),
+        messages
+            .iter()
+            .any(|m| m["role"] == "tool" && m["tool_call_id"] == "call_1"),
         "{messages:?}"
     );
     // 落库：user / assistant(tool_calls) / tool / assistant
-    let session = db.latest_session("bot-test").expect("session").expect("has session");
+    let session = db
+        .latest_session("bot-test")
+        .expect("session")
+        .expect("has session");
     let tail = db.messages_tail(&session, 10).expect("tail");
     let roles: Vec<&str> = tail.iter().map(|m| m.role.as_str()).collect();
     assert_eq!(roles, vec!["user", "assistant", "tool", "assistant"]);
@@ -311,12 +325,17 @@ fn t4_same_scheduled_at_runs_once() {
     let first = scheduler::run_due_wakes_once(&db, &cfg, now).expect("first run");
     assert_eq!(first.ran, 1);
     // 模拟另一进程/重入把同一到期时间又写了回来。
-    db.set_next_wake("bot-test", Some(now), now).expect("reset schedule");
+    db.set_next_wake("bot-test", Some(now), now)
+        .expect("reset schedule");
     let second = scheduler::run_due_wakes_once(&db, &cfg, now).expect("second run");
     assert_eq!(second.due, 1);
     assert_eq!(second.ran, 0);
     assert_eq!(second.skipped, 1);
-    assert_eq!(mock.request_count(), 1, "same wake_id must not call the model twice");
+    assert_eq!(
+        mock.request_count(),
+        1,
+        "same wake_id must not call the model twice"
+    );
     let counts = db.counts().expect("counts");
     assert_eq!(counts.wake_runs, 1);
     assert_eq!(counts.messages, 2);
@@ -357,7 +376,11 @@ fn t5_cli_selftest_reports_ok() {
         .expect("run selftest");
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-    assert!(out.status.success(), "exit={:?} stdout={stdout} stderr={stderr}", out.status);
+    assert!(
+        out.status.success(),
+        "exit={:?} stdout={stdout} stderr={stderr}",
+        out.status
+    );
     let report: Value = serde_json::from_str(stdout.trim()).expect("json report");
     assert_eq!(report["ok"], true, "{report}");
     assert!(report["messages"].as_i64().unwrap_or(0) >= 2, "{report}");

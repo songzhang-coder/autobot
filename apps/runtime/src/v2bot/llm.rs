@@ -97,18 +97,33 @@ pub fn parse_response(v: &Value) -> V2Result<ChatResponse> {
     let mut tool_calls = Vec::new();
     if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
         for call in calls {
-            let id = call.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+            let id = call
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             let func = call.get("function").cloned().unwrap_or(Value::Null);
-            let name = func.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+            let name = func
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
             let args_raw = func.get("arguments").cloned().unwrap_or(Value::Null);
             let arguments = match args_raw {
                 Value::String(s) => serde_json::from_str(&s).unwrap_or(Value::String(s)),
                 other => other,
             };
-            tool_calls.push(ToolCall { id, name, arguments });
+            tool_calls.push(ToolCall {
+                id,
+                name,
+                arguments,
+            });
         }
     }
-    Ok(ChatResponse { content, tool_calls })
+    Ok(ChatResponse {
+        content,
+        tool_calls,
+    })
 }
 
 pub fn call(cfg: &LlmConfig, req: &ChatRequest) -> V2Result<ChatResponse> {

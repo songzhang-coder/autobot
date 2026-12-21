@@ -184,16 +184,34 @@ fn parse_llm(section: &Value, allow_env: bool) -> V2Result<LlmConfig> {
         .unwrap_or(DEFAULT_TIMEOUT_SEC);
 
     let mut api_key = inline_key.unwrap_or_default();
-    let env_base = if allow_env { env_value("OPENAI_BASE_URL") } else { None };
-    let env_model = if allow_env { env_value("OPENAI_MODEL") } else { None };
-    let env_key = if allow_env { env_value("OPENAI_API_KEY") } else { None };
+    let env_base = if allow_env {
+        env_value("OPENAI_BASE_URL")
+    } else {
+        None
+    };
+    let env_model = if allow_env {
+        env_value("OPENAI_MODEL")
+    } else {
+        None
+    };
+    let env_key = if allow_env {
+        env_value("OPENAI_API_KEY")
+    } else {
+        None
+    };
 
     if allow_env {
         if let Some(v) = env_base {
             return Ok(LlmConfig {
                 base_url: v,
                 api_key: env_key
-                    .or_else(|| if api_key.is_empty() { env_value(key_env) } else { Some(api_key) })
+                    .or_else(|| {
+                        if api_key.is_empty() {
+                            env_value(key_env)
+                        } else {
+                            Some(api_key)
+                        }
+                    })
                     .unwrap_or_default(),
                 model: env_model.unwrap_or(model),
                 timeout_sec,
@@ -219,9 +237,7 @@ fn env_value(key: &str) -> Option<String> {
 }
 
 fn home_dir() -> Option<String> {
-    ["HOME", "USERPROFILE"]
-        .iter()
-        .find_map(|k| env_value(k))
+    ["HOME", "USERPROFILE"].iter().find_map(|k| env_value(k))
 }
 
 fn expand_home(path: &str) -> String {
@@ -270,7 +286,9 @@ mod tests {
     #[test]
     fn section_enabled_requires_llm_fields() {
         let root = json!({"v2bot": {"llm": {"baseUrl": "https://api.example.com/v1"}}});
-        let err = V2BotConfig::from_value(&root, false).unwrap_err().to_string();
+        let err = V2BotConfig::from_value(&root, false)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("model") || err.contains("apiKey"), "{err}");
         assert!(!err.contains("sk-"));
     }
@@ -287,9 +305,18 @@ mod tests {
 
     #[test]
     fn resolve_rules_match_gateway() {
-        assert_eq!(resolve_chat_completions_url("https://x/v1/chat/completions"), "https://x/v1/chat/completions");
-        assert_eq!(resolve_chat_completions_url("https://x/v1/"), "https://x/v1/chat/completions");
-        assert_eq!(resolve_chat_completions_url("https://x/api"), "https://x/api/v1/chat/completions");
+        assert_eq!(
+            resolve_chat_completions_url("https://x/v1/chat/completions"),
+            "https://x/v1/chat/completions"
+        );
+        assert_eq!(
+            resolve_chat_completions_url("https://x/v1/"),
+            "https://x/v1/chat/completions"
+        );
+        assert_eq!(
+            resolve_chat_completions_url("https://x/api"),
+            "https://x/api/v1/chat/completions"
+        );
         assert_eq!(resolve_chat_completions_url("  "), "");
     }
 
