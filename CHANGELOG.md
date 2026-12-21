@@ -25,7 +25,7 @@ Usability and structure batch: approving or denying a pending tool permission no
 
 ### Docs
 
-- 版本钉与 quickstart / self-hosting / demo / roadmap 示例、README 中英最新动态更新到 v0.2.72（22 个文件 = 21 个版本钉文件 + 本 CHANGELOG，`pubspec.yaml` 为 `0.2.72+66`）。
+- 版本钉与 quickstart / self-hosting / demo / roadmap 示例、README 中英最新动态更新到 v0.2.72（24 个文件 = 21 个版本钉文件 + README 中英 + 本 CHANGELOG，`pubspec.yaml` 为 `0.2.72+66`）。
 - `docs/self-hosting.md` / `docs/self-hosting.en.md` §4.6 的 `docker run` 示例补上 `-e WS_LOCAL_LOGIN=1`，照抄即可打开首页点「本地登录」（并保留「对外部署必须关闭」的警告）；新增 `docs/examples/compose.ghcr.yml`（`ghcr.io/songzhang-coder/autobot:latest`，只 pull 不 build，含 PostgreSQL 健康检查与 `WS_LOCAL_LOGIN`）。
 - `README.en.md` 给中文-only 的文档链接标注 `(中文)`，并说明目前只有 quickstart 与 self-hosting 有英文版。
 
