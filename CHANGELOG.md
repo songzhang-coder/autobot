@@ -26,7 +26,7 @@ Production-readiness batch: the platform cloud desktop can now be switched off (
 
 ### Usability
 
-- Plugin settings load failure now explains the cause and next step. `settingsLoadFailureText()` in `apps/web/src/features/plugin-center/pluginFailureText.ts` (+26 lines) classifies 401 login expiry, 403 permission, "plugin not found" (point at the plugin store), unconfigured plugin action, network failure (check the gateway) and keeps the raw message as fallback. New `settingsLoadFailureText.test.ts` (47 lines, 6 tests) went red first (5 fail / 1 pass) then green (`pluginFailureText.test.ts` + new file: 8 pass / 22 assertions). `bun x tsc --noEmit` passes.
+- Plugin settings load failure now explains the cause and next step. `settingsLoadFailureText()` in `apps/web/src/features/plugin-center/pluginFailureText.ts` (29 → 51 lines, +22) classifies 401 login expiry, 403 permission, "plugin not found" (point at the plugin store), unconfigured plugin action, network failure (check the gateway) and keeps the raw message as fallback. New `settingsLoadFailureText.test.ts` (47 lines, 6 tests) went red first (5 fail / 1 pass) then green (`pluginFailureText.test.ts` + new file: 8 pass / 22 assertions). `bun x tsc --noEmit` passes.
 
 ### Changed
 
