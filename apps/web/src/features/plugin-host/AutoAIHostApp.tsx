@@ -59,6 +59,7 @@ import {
   mergeFetchedSessionEnv,
 } from './sessionEnv'
 import { sessionEnvLoadFailureText } from './sessionEnvFailureText'
+import { permissionResponseFailureText } from './permissionResponseFailureText'
 import {
   readWorkSessionIdFromHash,
   syncWorkSessionHash,
@@ -874,7 +875,7 @@ export function AutoAIHostApp() {
       try {
         sendPermissionResponse(current, behavior, updatedInput)
       } catch (err) {
-        toast.error('回传权限应答失败：' + errorText(err))
+        toast.error(permissionResponseFailureText(behavior, err))
       }
     },
     [perm, toast],

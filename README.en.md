@@ -10,9 +10,9 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/songzhang-coder/autobot"></a>
 </p>
 
-<p align="center"><a href="README.md">简体中文</a> · English · <a href="docs/quickstart.en.md">5-minute quickstart</a> · <a href="docs/roadmap.md">Roadmap</a> · <a href="docs/faq.md">FAQ</a> · <a href="docs/self-hosting.en.md">Self-hosting</a></p>
+<p align="center"><a href="README.md">简体中文</a> · English · <a href="docs/quickstart.en.md">5-minute quickstart</a> · <a href="docs/roadmap.md">Roadmap</a> (中文) · <a href="docs/faq.md">FAQ</a> (中文) · <a href="docs/self-hosting.en.md">Self-hosting</a></p>
 
-> **Latest**: autobot v0.2.71 is out ([Release v0.2.71](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.71))
+> **Latest**: autobot v0.2.72 is out ([Release v0.2.72](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.72))
 
 ![autobot workbench](docs/images/workbench-empty.png)
 
@@ -92,7 +92,7 @@ got=$(sha256sum autoai-runtime-linux-x64 | awk '{print $1}')
 [ "$exp" = "$got" ] && echo 'SHA256 OK'
 ```
 
-On macOS use `shasum -a 256` instead of `sha256sum`; on Windows PowerShell compare `(Get-Content .\autoai-runtime-windows-x64.exe.json | ConvertFrom-Json).sha256` with `(Get-FileHash .\autoai-runtime-windows-x64.exe -Algorithm SHA256).Hash.ToLower()`. The "Add local machine" install command downloads the runtime from that directory, so run `bun run build:runtime` before using it; until then the download returns 404 and the install command stops and prints the reason from the gateway (actionable Chinese copy, for example "未找到 linux/x64 的 runtime 制品…请执行 bun run build:runtime，或从 GitHub Release 下载该文件及同名 .json 放入 …"). The dialog also pre-checks the artifact read-only and shows checking / ready (with version) / missing; when missing it gives the build or download guidance and only generates the install command once the artifact exists, so you never copy a command that 404s. Without Docker, a local machine running the runtime is the work environment to use. See [docs/runtime-host.md](docs/runtime-host.md). When starting an isolated second runtime from inside an existing autobot session shell, inherited `AUTOAI_CONFIG` / `AUTOAI_RUNTIME_URL` / `AUTOAI_RUNTIME_TOKEN` variables override the config file and can take over the host workspace: use a separate `HOME` (affects `machine-id`) and launch with `autoai-runtime --config <isolated-config>` (or `--no-env-overrides`); an explicit `--config` ignores inherited variables and logs a warning. You can also start it via `env -i`. Config path precedence: `--config` > `AUTOAI_CONFIG` > `~/.autoai/config.json`.
+On macOS use `shasum -a 256` instead of `sha256sum`; on Windows PowerShell compare `(Get-Content .\autoai-runtime-windows-x64.exe.json | ConvertFrom-Json).sha256` with `(Get-FileHash .\autoai-runtime-windows-x64.exe -Algorithm SHA256).Hash.ToLower()`. The "Add local machine" install command downloads the runtime from that directory, so run `bun run build:runtime` before using it; until then the download returns 404 and the install command stops and prints the reason from the gateway (actionable Chinese copy, for example "未找到 linux/x64 的 runtime 制品…请执行 bun run build:runtime，或从 GitHub Release 下载该文件及同名 .json 放入 …"). The dialog also pre-checks the artifact read-only and shows checking / ready (with version) / missing; when missing it gives the build or download guidance and only generates the install command once the artifact exists, so you never copy a command that 404s. Without Docker, a local machine running the runtime is the work environment to use. See [docs/runtime-host.md](docs/runtime-host.md) (中文). When starting an isolated second runtime from inside an existing autobot session shell, inherited `AUTOAI_CONFIG` / `AUTOAI_RUNTIME_URL` / `AUTOAI_RUNTIME_TOKEN` variables override the config file and can take over the host workspace: use a separate `HOME` (affects `machine-id`) and launch with `autoai-runtime --config <isolated-config>` (or `--no-env-overrides`); an explicit `--config` ignores inherited variables and logs a warning. You can also start it via `env -i`. Config path precedence: `--config` > `AUTOAI_CONFIG` > `~/.autoai/config.json`.
 
 **Work environment and Docker:** creating a session requires an available work environment. Without a local Docker daemon (or without the `autoai/user-desktop:latest` image), cloud desktops are unavailable and `POST /api/sessions` returns 400 ("工作环境不可用…Docker 不可用…可以改用『添加本机』"). In that case, use "添加本机" (Add local machine) from the "新建助手" dialog or from assistant settings → "插件设置" → "远控" → "添加环境", run its install command on a machine that will host `autoai-runtime`, and create the session after that machine is online.
 
@@ -156,7 +156,7 @@ The real health endpoint is `GET /healthz`, which returns `{"ok":true,"data":{"m
 | `WS_LOCAL_LOGIN` | `1` enables local token login for development |
 | `GOOGLE_CLIENT_*` / `SSO_OIDC_*` | Login providers, see [env.example](env.example) |
 
-- **Login:** the default acceptance path uses Google (`GOOGLE_CLIENT_*`, see [docs/google-login.md](docs/google-login.md)). Enterprise OIDC is optional ([docs/sso-oidc.md](docs/sso-oidc.md)). Without Google, you can use local login: start the gateway with `WS_LOCAL_LOGIN=1` (the gateway automatically creates/refreshes the `local-dev` development session at startup and logs a local-development-only warning), then open `http://127.0.0.1:8765/`. The login page shows **本地登录（仅本机开发）** (local login, local development only); click it to enter the workbench. You can also open `http://127.0.0.1:8765/api/auth/local/login` directly. While `WS_LOCAL_LOGIN=1` is active, the logged-in workbench shows a dismissible yellow banner reminding you that local-login mode is for local evaluation only and must not be exposed publicly or used in production. For older builds or an explicit refresh, run:
+- **Login:** the default acceptance path uses Google (`GOOGLE_CLIENT_*`, see [docs/google-login.md](docs/google-login.md) (中文)). Enterprise OIDC is optional ([docs/sso-oidc.md](docs/sso-oidc.md) (中文)). Without Google, you can use local login: start the gateway with `WS_LOCAL_LOGIN=1` (the gateway automatically creates/refreshes the `local-dev` development session at startup and logs a local-development-only warning), then open `http://127.0.0.1:8765/`. The login page shows **本地登录（仅本机开发）** (local login, local development only); click it to enter the workbench. You can also open `http://127.0.0.1:8765/api/auth/local/login` directly. While `WS_LOCAL_LOGIN=1` is active, the logged-in workbench shows a dismissible yellow banner reminding you that local-login mode is for local evaluation only and must not be exposed publicly or used in production. For older builds or an explicit refresh, run:
 
 ```bash
 psql "$DATABASE_URL" -c "INSERT INTO agent.web_sessions (token, user_id, provider, expires_at) VALUES ('local-dev', 'local', 'local', NOW() + INTERVAL '30 days') ON CONFLICT (token) DO UPDATE SET expires_at = EXCLUDED.expires_at;"
@@ -164,7 +164,7 @@ psql "$DATABASE_URL" -c "INSERT INTO agent.web_sessions (token, user_id, provide
 
 Local login is for local development only; do not enable it on a publicly reachable server.
 - **Plugin store:** optional. Without `GITLAB_*` the gateway and workbench still run; the assistant settings still show the "商店" (store) tab, but it only says "没有配置插件商店" (plugin store not configured) and no plugins can be installed.
-- **Cursor backend:** the Cursor CLI (`agent` / `cursor-agent`) must be installed separately. Without it, openai/anthropic AgentLoop sessions still work; only `cursor` protocol sessions are unavailable. This repository does not bundle Cursor binaries. See [docs/cursor-acp.md](docs/cursor-acp.md).
+- **Cursor backend:** the Cursor CLI (`agent` / `cursor-agent`) must be installed separately. Without it, openai/anthropic AgentLoop sessions still work; only `cursor` protocol sessions are unavailable. This repository does not bundle Cursor binaries. See [docs/cursor-acp.md](docs/cursor-acp.md) (中文).
 
 **Model:** the assistant needs a model before it can reply; the `LLM_*` lines in `env.example` are commented out by default. Without a model, the assistant's first turn fails with "任务已中断：未配置模型…" (task interrupted: no model configured). Uncomment and fill in these lines in `.env`, then restart the gateway:
 
@@ -179,7 +179,7 @@ LLM_API_KEY=                 # API key for that service
 
 These variables are the gateway's default model, used when a session has not selected a model provider of its own. Providers can also come from the llm plugin (LLM Switch) in the plugin store and be picked under "主 bot 模型" (main bot model) in the assistant settings. Without `GITLAB_*` there is no plugin store, so use the environment variables above.
 
-A database-backed default model can also be managed from the **Models** tab in any assistant's settings (or the `/settings/models` deep link; API: `/api/llm/providers`, `/api/llm/status`); the DB default takes precedence over `LLM_*` and applies without restarting the gateway. Keys are written only on save and never returned in plaintext by the list/status APIs; the default provider card carries a "当前默认" (current default) badge, and deleting it requires another provider as default first (deleting the only default clears the selection with a warning). See [docs/llm-config.md](docs/llm-config.md) for the UI/API contract and security boundaries, and [docs/llm-providers-secrets.md](docs/llm-providers-secrets.md) for the encryption design.
+A database-backed default model can also be managed from the **Models** tab in any assistant's settings (or the `/settings/models` deep link; API: `/api/llm/providers`, `/api/llm/status`); the DB default takes precedence over `LLM_*` and applies without restarting the gateway. Keys are written only on save and never returned in plaintext by the list/status APIs; the default provider card carries a "当前默认" (current default) badge, and deleting it requires another provider as default first (deleting the only default clears the selection with a warning). See [docs/llm-config.md](docs/llm-config.md) (中文) for the UI/API contract and security boundaries, and [docs/llm-providers-secrets.md](docs/llm-providers-secrets.md) (中文) for the encryption design.
 
 When a model call fails, the conversation appends a readable Chinese explanation (no model configured, upstream connection failure, empty output, over-long context, rate limited) while keeping the original reason code for debugging; the same error is not inserted twice.
 
@@ -223,11 +223,11 @@ Screenshots below are from a real local isolated deployment (its own port `8765`
 |---|---|---|
 | ![First-run onboarding](docs/images/onboarding.png) | ![Models settings](docs/images/model-settings.png) | ![Add provider](docs/images/model-provider-form.png) |
 
-For reproducible local steps and expected outputs see [docs/demo.md](docs/demo.md); architecture diagrams are in [docs/architecture.md](docs/architecture.md).
+For reproducible local steps and expected outputs see [docs/demo.md](docs/demo.md) (中文); architecture diagrams are in [docs/architecture.md](docs/architecture.md) (中文).
 
 ## Project layout
 
-See [docs/architecture.md](docs/architecture.md) for the component topology, data flows, and directory map (with Mermaid diagrams).
+See [docs/architecture.md](docs/architecture.md) (中文) for the component topology, data flows, and directory map (with Mermaid diagrams).
 
 ```
 apps/server/cmd/agent/     # Go gateway entry point
@@ -242,16 +242,16 @@ packages/agent/            # launcher for the RPM install layout (from source, r
 scripts/                   # build scripts (build:web / build:server / build:runtime)
 ```
 
-Most documentation under [docs/](docs/) is written in Chinese.
+Most documentation under [docs/](docs/) is written in Chinese, and links marked **(中文)** point to Chinese-only pages — currently only [quickstart](docs/quickstart.en.md) and [self-hosting](docs/self-hosting.en.md) have English versions.
 
 ## Roadmap
 
-Start with the 5-minute guide in [docs/quickstart.en.md](docs/quickstart.en.md). See [docs/self-hosting.en.md](docs/self-hosting.en.md) for long-term self-hosting — start with §1.1 "Choosing a deployment path" (Docker Compose §4.4, prebuilt release artifacts §4.5, prebuilt container image §4.6, source + systemd §3/§5.2; plus Nginx+HTTPS, backup/upgrade/rollback and §7 common deployment problems). Also see [docs/faq.md](docs/faq.md) for frequently asked questions, [docs/release-checklist.md](docs/release-checklist.md) for the release/deploy/rollback checklist (`scripts/smoke.sh` is a read-only post-deploy smoke check), [docs/roadmap.md](docs/roadmap.md) for the public roadmap and current status, [docs/launch.md](docs/launch.md) for the public launch overview, and [docs/llm-providers-secrets.md](docs/llm-providers-secrets.md) for the provider secret encryption design.
+Start with the 5-minute guide in [docs/quickstart.en.md](docs/quickstart.en.md). See [docs/self-hosting.en.md](docs/self-hosting.en.md) for long-term self-hosting — start with §1.1 "Choosing a deployment path" (Docker Compose §4.4, prebuilt release artifacts §4.5, prebuilt container image §4.6, source + systemd §3/§5.2; plus Nginx+HTTPS, backup/upgrade/rollback and §7 common deployment problems). Also see [docs/faq.md](docs/faq.md) (中文) for frequently asked questions, [docs/release-checklist.md](docs/release-checklist.md) (中文) for the release/deploy/rollback checklist (`scripts/smoke.sh` is a read-only post-deploy smoke check), [docs/roadmap.md](docs/roadmap.md) (中文) for the public roadmap and current status, [docs/launch.md](docs/launch.md) (中文) for the public launch overview, and [docs/llm-providers-secrets.md](docs/llm-providers-secrets.md) (中文) for the provider secret encryption design.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [.github/ISSUE_TEMPLATE](.github/ISSUE_TEMPLATE); open Pull Requests using [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md). Report security issues privately via [SECURITY.md](SECURITY.md) (GitHub Security Advisory). Code of conduct: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Third-party components: [NOTICE](NOTICE), [docs/licenses](docs/licenses/README.md), [docs/third-party-licenses.md](docs/third-party-licenses.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md) and [.github/ISSUE_TEMPLATE](.github/ISSUE_TEMPLATE); open Pull Requests using [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md). Report security issues privately via [SECURITY.md](SECURITY.md) (GitHub Security Advisory). Code of conduct: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). Third-party components: [NOTICE](NOTICE), [docs/licenses](docs/licenses/README.md), [docs/third-party-licenses.md](docs/third-party-licenses.md) (中文).
 
 ## License
 
-See [LICENSE](LICENSE) (MIT). Third-party components and the summarized license inventory: [NOTICE](NOTICE), [docs/licenses/third-party-inventory.md](docs/licenses/third-party-inventory.md); for a quick license-type overview read [docs/third-party-licenses.md](docs/third-party-licenses.md). H.264/AVC and WebRTC patent/export compliance notices: [NOTICE](NOTICE) and [docs/licenses/README.md](docs/licenses/README.md).
+See [LICENSE](LICENSE) (MIT). Third-party components and the summarized license inventory: [NOTICE](NOTICE), [docs/licenses/third-party-inventory.md](docs/licenses/third-party-inventory.md); for a quick license-type overview read [docs/third-party-licenses.md](docs/third-party-licenses.md) (中文). H.264/AVC and WebRTC patent/export compliance notices: [NOTICE](NOTICE) and [docs/licenses/README.md](docs/licenses/README.md).

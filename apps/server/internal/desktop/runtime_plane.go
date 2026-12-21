@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"fmt"
 	"io"
-	"io/fs"
 	"path/filepath"
 	"strings"
 	"time"
@@ -128,20 +127,6 @@ func (p runtimePlane) writeAbs(ctx context.Context, abs string, data []byte, app
 	return rpcErr(res)
 }
 
-// fsWriteTimeout 按写入字节数给 RPC 时间：基准 60s，超出 32MB 后按约 8MB/s 追加，上限 30 分钟。
-func fsWriteTimeout(n int) time.Duration {
-	const base = 60 * time.Second
-	const bytesPerSec = 8 << 20
-	if n <= 32<<20 {
-		return base
-	}
-	d := base + time.Duration(n/bytesPerSec)*time.Second
-	if d > 30*time.Minute {
-		return 30 * time.Minute
-	}
-	return d
-}
-
 func (p runtimePlane) Stat(ctx context.Context, path string) (FileInfo, error) {
 	abs, err := p.abs(path)
 	if err != nil {
@@ -250,23 +235,6 @@ func (p runtimePlane) KillTagged(key, value string) error {
 	return push(map[string]any{"type": "runtime.exec.killTagged", "key": key, "value": value})
 }
 
-// sessionExecEnv 只保留会话变量：身份与 shell 类变量（PATH/HOME/USER…）属于执行目标自身，由目标决定。
-func sessionExecEnv(env []string) []string {
-	out := make([]string, 0, len(env))
-	for _, kv := range env {
-		name, _, ok := strings.Cut(kv, "=")
-		if !ok {
-			continue
-		}
-		switch strings.TrimSpace(name) {
-		case "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TMP", "TEMP", "DISPLAY":
-			continue
-		}
-		out = append(out, kv)
-	}
-	return out
-}
-
 // ComputerAction 经控制面调用执行目标上的 Computer 原语（listApps/getState/act/dispose）。
 // act 前通知正在观看的远控页「AI 正在操作」。
 func (p runtimePlane) ComputerAction(ctx context.Context, action string, args map[string]any) (map[string]any, error) {
@@ -351,87 +319,6 @@ func (p runtimePlane) OpenPty(req PtyReq) (PtyIO, error) {
 		p.touch()
 	}
 	return relay, nil
-}
-
-func rpcErr(res map[string]any) error {
-	if res == nil {
-		return fmt.Errorf("empty rpc result")
-	}
-	if ok, _ := res["ok"].(bool); ok {
-		return nil
-	}
-	msg := asMapString(res, "message")
-	if msg == "" {
-		msg = asMapString(res, "error")
-	}
-	if msg == "" {
-		msg = "device rpc failed"
-	}
-	if asMapString(res, "code") == "notFound" {
-		return fmt.Errorf("%s: %w", msg, fs.ErrNotExist)
-	}
-	return fmt.Errorf("%s", msg)
-}
-
-func asMapString(m map[string]any, key string) string {
-	if m == nil {
-		return ""
-	}
-	s, _ := m[key].(string)
-	return s
-}
-
-func asMapInt(m map[string]any, key string) int {
-	if m == nil {
-		return 0
-	}
-	switch v := m[key].(type) {
-	case float64:
-		return int(v)
-	case int:
-		return v
-	case int64:
-		return int(v)
-	default:
-		return 0
-	}
-}
-
-// msToUnixNano 协议里的 modTime 是 Unix 毫秒，网关内部统一用纳秒。
-func msToUnixNano(ms int) int64 {
-	return int64(ms) * int64(time.Millisecond)
-}
-
-func parseFileInfo(v any) FileInfo {
-	m, _ := v.(map[string]any)
-	if m == nil {
-		return FileInfo{}
-	}
-	return FileInfo{
-		Name:    asMapString(m, "name"),
-		Size:    int64(asMapInt(m, "size")),
-		Mode:    uint32(asMapInt(m, "mode")),
-		ModTime: msToUnixNano(asMapInt(m, "modTime")),
-		IsDir:   m["isDir"] == true,
-	}
-}
-
-func parseDirEnts(v any) []DirEnt {
-	arr, _ := v.([]any)
-	out := make([]DirEnt, 0, len(arr))
-	for _, item := range arr {
-		m, _ := item.(map[string]any)
-		if m == nil {
-			continue
-		}
-		out = append(out, DirEnt{
-			Name:    asMapString(m, "name"),
-			IsDir:   m["isDir"] == true,
-			Size:    int64(asMapInt(m, "size")),
-			ModTime: msToUnixNano(asMapInt(m, "modTime")),
-		})
-	}
-	return out
 }
 
 // StartProc 在执行目标内起长驻管道进程（如 cursor-agent acp）：进程以目标运行时身份运行，

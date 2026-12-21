@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.72] - 2026-12-21
+
+Usability and structure batch: approving or denying a pending tool permission now explains *why* it failed and what to do next instead of echoing a raw browser error, and the runtime-plane RPC helpers moved into their own file without changing exported behavior. Docs also make the GHCR image path copy-paste runnable.
+
+### Usability
+
+- 工具权限应答（允许/拒绝）回传失败时不再只弹原始错误（过去是 `回传权限应答失败：Failed to fetch`，用户既不知道工具调用还在等，也不知道该重连、重新登录还是刷新页面）：新增 `permissionResponseFailureText.ts`（`apps/web/src/features/plugin-host/permissionResponseFailureText.ts`，64 行，导出 `permissionResponseFailureText(behavior, error)`），区分登录失效（提示重新登录）、会话连接断开（提示等待自动重连或刷新）、网络不可达（提示确认网关进程与网络）、超时、权限请求已结束（404/已取消，提示刷新看工具结果）、网关 5xx（带原文并提示看网关日志）与兜底；文案区分「允许」「拒绝」两种动作，且不写死版本号。
+- `AutoAIHostApp.tsx` 接线 1 处调用点（原 `toast.error('回传权限应答失败：' + errorText(err))`）。
+- 新增 `permissionResponseFailureText.test.ts`（5 测 / 20 断言），先红（`Cannot find module`）后绿；`bun x tsc --noEmit` 通过；相关目录（`src/features/plugin-host`）复跑 338 测 / 62 文件 / 1057 断言通过。
+
+### Changed
+
+- Structure: `apps/server/internal/desktop/runtime_plane.go` **548 → 435 行**，拆出 `runtime_plane_rpc.go`（139 行；文件写入超时、会话 exec 环境变量过滤、RPC 错误映射 `fs.ErrNotExist`、`asMapString`/`asMapInt`/`msToUnixNano`/`parseFileInfo`/`dirEntFromMap`/`parseDirEnts`）；导出声明 4 = 4（diff IDENTICAL），全包导出 funcs/methods 统计 149/195 vs 基线 142/195（+7 恰为本批新增测试函数）；新增 `runtime_plane_rpc_test.go`（120 行 / 7 测）覆盖数值类型转换、毫秒换算、notFound 映射、文件信息/目录项解析（跳过畸形项）、身份类环境变量剔除与写入超时随大小放大；`gofmt -l` 空、`go vet`、`go test ./...`（46 个包）全绿，并在 `env -i` 下复跑通过。
+- Dependencies: 本批未升级任何依赖；4 项 Go 间接模块（kr/pretty 0.3.1、objx 0.9.0、x/mod 0.44.0、x/tools 0.54.0）与 3 项 web 预发布/大版本（codicons 0.0.46-24、@vitejs/plugin-react 6.3.1、vite 8.4.4）仅记录。
+- 合规：12 个合规文件非空、Markdown 相对链接 missing 0、许可清单与锁文件逐项一致（mismatches 0）。
+
+### Docs
+
+- 版本钉与 quickstart / self-hosting / demo / roadmap 示例、README 中英最新动态更新到 v0.2.72（22 个文件，`pubspec.yaml` 为 `0.2.72+66`）。
+- `docs/self-hosting.md` / `docs/self-hosting.en.md` §4.6 的 `docker run` 示例补上 `-e WS_LOCAL_LOGIN=1`，照抄即可打开首页点「本地登录」（并保留「对外部署必须关闭」的警告）；新增 `docs/examples/compose.ghcr.yml`（`ghcr.io/songzhang-coder/autobot:latest`，只 pull 不 build，含 PostgreSQL 健康检查与 `WS_LOCAL_LOGIN`）。
+- `README.en.md` 给中文-only 的文档链接标注 `(中文)`，并说明目前只有 quickstart 与 self-hosting 有英文版。
+
 ## [0.2.71] - 2026-12-21
 
 Usability and structure batch: the login page now distinguishes "login methods request failed" from "nothing configured", and the device registry's PTY relay plus remote-control/voice attachments moved into dedicated files without changing exported behavior.
