@@ -1,0 +1,118 @@
+name: v2-ci
+
+# v2 独立分支门禁：只验证，不发布、不推镜像、不碰 Release。
+# 前提（已在 main）：release-assets/docker-image/arm64-verify 的 tag 触发收紧为 v0.*，
+# 因此 v2.0.0-alpha.N 不会命中 v0.2.x 的发布流水线。
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches:
+      - v2
+      - 'v2-*'
+  pull_request:
+    branches:
+      - v2
+
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: autoai
+          # Throwaway password for the disposable CI database only.
+          POSTGRES_PASSWORD: autoai
+          POSTGRES_DB: autoai_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U autoai -d autoai_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      TEST_DATABASE_URL: postgres://autoai:autoai@localhost:5432/autoai_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: apps/server/go.mod
+          cache-dependency-path: apps/server/go.sum
+      - name: Check gofmt
+        working-directory: apps/server
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "These Go files are not gofmt-clean (run: gofmt -w .):" >&2
+            echo "$unformatted" >&2
+            exit 1
+          fi
+      - name: Vet
+        working-directory: apps/server
+        run: go vet ./...
+      - name: Test
+        working-directory: apps/server
+        run: go test ./... -count=1
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Install
+        run: bun install
+      - name: Test web
+        working-directory: apps/web
+        run: bun test
+      - name: Typecheck web
+        working-directory: apps/web
+        run: bun x tsc --noEmit
+      - name: Build web
+        run: bun run build:web
+
+  runtime:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/runtime
+      # v0.2.x 路径回归：不启用 v2-bot 时现有行为必须照旧（v2 代码全部 feature 门控）。
+      - name: cargo check (headless, v0.2.x compatible)
+        working-directory: apps/runtime
+        run: cargo check --features headless
+      - name: cargo test (headless, v0.2.x compatible)
+        working-directory: apps/runtime
+        run: cargo test --features headless
+      # v2 新代码：编译 + 测试（含 mock LLM 的离线集成测试）。
+      # S0 阶段还没有 v2-bot feature，检测不到时跳过；M1 起自动生效。
+      - name: Detect v2-bot feature
+        id: v2bot
+        working-directory: apps/runtime
+        run: |
+          if grep -q '^v2-bot = \[' Cargo.toml; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "v2-bot feature present"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "v2-bot feature not present yet (S0) - skipping v2 steps"
+          fi
+      - name: cargo check (v2-bot)
+        if: steps.v2bot.outputs.enabled == 'true'
+        working-directory: apps/runtime
+        run: cargo check --features headless,v2-bot
+      - name: cargo test (v2-bot)
+        if: steps.v2bot.outputs.enabled == 'true'
+        working-directory: apps/runtime
+        run: cargo test --features headless,v2-bot
