@@ -9,6 +9,7 @@ pub mod cron;
 pub mod db;
 pub mod llm;
 pub mod onboarding;
+pub mod outbox;
 pub mod scheduler;
 pub mod selftest;
 pub mod tools;

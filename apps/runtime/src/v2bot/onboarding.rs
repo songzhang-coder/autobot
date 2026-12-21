@@ -332,6 +332,7 @@ mod tests {
             history_limit: 40,
             tool_rounds: 2,
             daemon: DaemonConfig::default(),
+            outbox: super::super::outbox::OutboxConfig::default(),
             bots,
             llm: super::super::config::LlmConfig {
                 base_url: "https://x/v1".into(),

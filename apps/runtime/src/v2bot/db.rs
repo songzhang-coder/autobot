@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::{V2Error, V2Result};
 
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -94,11 +94,22 @@ CREATE INDEX IF NOT EXISTS idx_bots_due ON bots(enabled, next_wake_at);
 CREATE INDEX IF NOT EXISTS idx_bots_retry ON bots(enabled, next_retry_at);
 "#;
 
-/// 按版本顺序执行的迁移表；新库执行 1+2+3，旧 v1 库执行 2+3，旧 v2 库只执行 3。
+/// M2.3：schema v3 → v4，outbox 增加投递尝试/退避/错误摘要，加到期索引。
+///
+/// 旧行按默认值 `attempts=0`、`next_attempt_at=NULL`、`last_error=NULL` 保留，`status` 不变。
+pub const MIGRATION_V4_SQL: &str = r#"
+ALTER TABLE outbox ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE outbox ADD COLUMN next_attempt_at INTEGER;
+ALTER TABLE outbox ADD COLUMN last_error TEXT;
+CREATE INDEX IF NOT EXISTS idx_outbox_due ON outbox(status, next_attempt_at, id);
+"#;
+
+/// 按版本顺序执行的迁移表；新库执行 1+2+3+4，旧库只执行缺的版本。
 pub const MIGRATIONS: &[(i64, &str)] = &[
     (1, SCHEMA_SQL),
     (2, MIGRATION_V2_SQL),
     (3, MIGRATION_V3_SQL),
+    (4, MIGRATION_V4_SQL),
 ];
 
 const BOT_COLUMNS: &str = "bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source, sleep_until, sleep_text, next_retry_at, retry_count, last_wake_at";
@@ -151,7 +162,34 @@ pub struct OutboxRow {
     pub session_id: String,
     pub payload: String,
     pub status: String,
+    /// 已尝试投递次数（`pending` 重试与 `sent`/`failed` 终态都保留）。
+    pub attempts: i64,
+    /// 下次可投递时刻（仅 `pending` 退避期间有值）。
+    pub next_attempt_at: Option<i64>,
+    /// 最近一次失败摘要（截断，不含密钥）。
+    pub last_error: Option<String>,
     pub created_at: i64,
+    pub sent_at: Option<i64>,
+}
+
+const OUTBOX_COLUMNS: &str =
+    "id, event_id, type, bot_id, session_id, payload, status, attempts, next_attempt_at, last_error, created_at, sent_at";
+
+fn map_outbox_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<OutboxRow> {
+    Ok(OutboxRow {
+        id: r.get(0)?,
+        event_id: r.get(1)?,
+        event_type: r.get(2)?,
+        bot_id: r.get(3)?,
+        session_id: r.get(4)?,
+        payload: r.get(5)?,
+        status: r.get(6)?,
+        attempts: r.get(7)?,
+        next_attempt_at: r.get(8)?,
+        last_error: r.get(9)?,
+        created_at: r.get(10)?,
+        sent_at: r.get(11)?,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -462,27 +500,129 @@ impl Db {
         Ok(rows)
     }
 
-    /// 按写入顺序列出 outbox 行（供测试与后续 outbox 状态机使用）。
+    /// 按写入顺序列出 outbox 行（供测试与 outbox 状态机使用）。
     pub fn outbox_rows(&self) -> V2Result<Vec<OutboxRow>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, event_id, type, bot_id, session_id, payload, status, created_at
-             FROM outbox ORDER BY id ASC",
-        )?;
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {OUTBOX_COLUMNS} FROM outbox ORDER BY id ASC"
+        ))?;
         let rows = stmt
-            .query_map([], |r| {
-                Ok(OutboxRow {
-                    id: r.get(0)?,
-                    event_id: r.get(1)?,
-                    event_type: r.get(2)?,
-                    bot_id: r.get(3)?,
-                    session_id: r.get(4)?,
-                    payload: r.get(5)?,
-                    status: r.get(6)?,
-                    created_at: r.get(7)?,
-                })
-            })?
+            .query_map([], map_outbox_row)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// 取单行（不存在返回 `None`）。
+    pub fn outbox_get(&self, id: i64) -> V2Result<Option<OutboxRow>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {OUTBOX_COLUMNS} FROM outbox WHERE id = ?1"
+        ))?;
+        Ok(stmt.query_row(params![id], map_outbox_row).optional()?)
+    }
+
+    /// 到期可投递事件：`pending` 且（无退避或退避到点），按 id 升序，最多 `limit` 条。
+    pub fn outbox_due(&self, now: i64, limit: i64) -> V2Result<Vec<OutboxRow>> {
+        let limit = limit.max(0);
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {OUTBOX_COLUMNS} FROM outbox
+             WHERE status = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at <= ?1)
+             ORDER BY id ASC LIMIT ?2"
+        ))?;
+        let rows = stmt
+            .query_map(params![now, limit], map_outbox_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// 按状态（可选）列出事件，按 id 升序，最多 `limit` 条；供 CLI dump 使用。
+    pub fn outbox_listing(&self, status: Option<&str>, limit: i64) -> V2Result<Vec<OutboxRow>> {
+        let limit = limit.max(0);
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let rows: Vec<OutboxRow> = match status {
+            Some(status) => {
+                let mut stmt = self.conn.prepare(&format!(
+                    "SELECT {OUTBOX_COLUMNS} FROM outbox WHERE status = ?1 ORDER BY id ASC LIMIT ?2"
+                ))?;
+                let rows = stmt.query_map(params![status, limit], map_outbox_row)?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            }
+            None => {
+                let mut stmt = self.conn.prepare(&format!(
+                    "SELECT {OUTBOX_COLUMNS} FROM outbox ORDER BY id ASC LIMIT ?1"
+                ))?;
+                let rows = stmt.query_map(params![limit], map_outbox_row)?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            }
+        };
+        Ok(rows)
+    }
+
+    /// 投递租约：把 `pending` 行的 `next_attempt_at` 推到 `lease_until`，
+    /// 避免同一租约窗口内重复 drain（租约到期仍未 ack 会重新可见）。
+    pub fn lease_outbox(&self, id: i64, lease_until: i64) -> V2Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE outbox SET next_attempt_at = ?2 WHERE id = ?1 AND status = 'pending'",
+            params![id, lease_until],
+        )?)
+    }
+
+    /// 标记已投递（只接受 `pending` 行），返回实际变更条数；重复 ack 返回 0。
+    pub fn mark_outbox_sent(&self, ids: &[i64], now: i64) -> V2Result<usize> {
+        let mut changed = 0usize;
+        for id in ids {
+            changed += self.conn.execute(
+                "UPDATE outbox SET status = 'sent', sent_at = ?2, next_attempt_at = NULL
+                 WHERE id = ?1 AND status = 'pending'",
+                params![id, now],
+            )?;
+        }
+        Ok(changed)
+    }
+
+    /// 记录一次可重试失败：`attempts` 与退避到点时间（`status` 保持 `pending`）。
+    pub fn mark_outbox_retry(
+        &self,
+        id: i64,
+        attempts: i64,
+        next_attempt_at: i64,
+        last_error: &str,
+    ) -> V2Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE outbox SET attempts = ?2, next_attempt_at = ?3, last_error = ?4
+             WHERE id = ?1 AND status = 'pending'",
+            params![id, attempts, next_attempt_at, last_error],
+        )?)
+    }
+
+    /// 标记永久失败（终态，不再参与 drain）。
+    pub fn mark_outbox_failed(&self, id: i64, attempts: i64, last_error: &str) -> V2Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE outbox SET status = 'failed', attempts = ?2, next_attempt_at = NULL, last_error = ?3
+             WHERE id = ?1",
+            params![id, attempts, last_error],
+        )?)
+    }
+
+    /// 裁剪已投递行：先按 `sent_at < cutoff`，再按最多保留 `max_rows` 条（按 sent_at 新→旧）。
+    /// `pending`/`failed` 永不被裁剪，返回删除条数。
+    pub fn prune_outbox_sent(&self, cutoff: i64, max_rows: i64) -> V2Result<usize> {
+        let mut removed = self.conn.execute(
+            "DELETE FROM outbox WHERE status = 'sent' AND sent_at IS NOT NULL AND sent_at < ?1",
+            params![cutoff],
+        )?;
+        let max_rows = max_rows.max(0);
+        removed += self.conn.execute(
+            "DELETE FROM outbox WHERE status = 'sent' AND id NOT IN (
+               SELECT id FROM outbox WHERE status = 'sent'
+               ORDER BY COALESCE(sent_at, 0) DESC, id DESC LIMIT ?1
+             )",
+            params![max_rows],
+        )?;
+        Ok(removed)
     }
 
     pub fn latest_session(&self, bot_id: &str) -> V2Result<Option<String>> {
@@ -790,7 +930,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 3);
+        assert_eq!(SCHEMA_VERSION, 4);
         let bot = db.get_bot("gw-bot").unwrap().unwrap();
         assert_eq!(bot.source, "gateway");
         assert_eq!(bot.name, "gw");
@@ -810,6 +950,52 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         assert_eq!(indexes, vec!["idx_bots_due", "idx_bots_retry"]);
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn v3_database_migrates_to_v4_preserving_outbox_rows() {
+        let path = temp_db_path("migrate-v3-outbox");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V2_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V3_SQL).unwrap();
+            conn.pragma_update(None, "user_version", 3).unwrap();
+            conn.execute(
+                "INSERT INTO outbox (event_id, type, bot_id, session_id, payload, status, created_at)
+                 VALUES ('e1', 'turn.message', 'b', 's', '{}', 'pending', 7)",
+                [],
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        let rows = db.outbox_rows().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].event_id, "e1");
+        assert_eq!(rows[0].status, "pending");
+        assert_eq!(rows[0].attempts, 0);
+        assert_eq!(rows[0].next_attempt_at, None);
+        assert_eq!(rows[0].last_error, None);
+        assert_eq!(rows[0].sent_at, None);
+        let indexes: Vec<String> = db
+            .conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_outbox_due'",
+            )
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(indexes, vec!["idx_outbox_due"]);
+        db.lease_outbox(rows[0].id, 99).unwrap();
+        assert_eq!(
+            db.outbox_get(rows[0].id).unwrap().unwrap().next_attempt_at,
+            Some(99)
+        );
         drop(db);
         let _ = std::fs::remove_file(&path);
     }
