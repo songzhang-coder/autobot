@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.79] - 2026-12-21
+
+Workflow scoping for the upcoming v2 line plus a usability and structure batch: the three release workflows now only fire on `v0.*` tags (and `ci`/`flutter` only run pull requests against `main`/`master`), two plugin-host failure paths explain the cause and the next step in Chinese, and `channel/session_file_changes.go` was split into a pure-parsing helper file with tests.
+
+### Workflows
+
+- **Tag scoping for v2**: `release-assets.yml`, `docker-image.yml` and `arm64-verify.yml` now trigger on `tags: ['v0.*']` instead of `tags: ['v*']`, so an eventual `v2` pre-release tag will not publish v0.x assets; the `docker-image.yml` build-push `tags:` metadata block is untouched. `ci.yml` and `flutter.yml` gained `pull_request.branches: [main, master]`, so a pull request against a v2 branch is not judged by the main-line checks (`check-version-pins.sh` and friends). Five workflow files, +6/−4; all five parse with `bun x js-yaml` and `bun.lock` is unchanged by the validation. This batch does **not** add a `v2` branch or `v2-ci.yml` — that follows on top of this scoping.
+
+### Usability
+
+- `botTaskFormMissingItemText()` (`apps/web/src/features/plugin-host/bot-timeline/botTaskFormMissingItemText.ts`, new 9 lines) replaces the bare 「缺少待决策事项 id，无法提交」 in `HostBotImForm.tsx` `finish` (259 lines, +2/−1): the message now says the pending-decision item has no id, asks to close the form and reopen it from the 「待决策」 card in the message, and falls back to refreshing the page if it keeps happening. New `botTaskFormMissingItemText.test.ts` (18 lines, 2 tests / 4 assertions) went red first (`Cannot find module`) then green.
+- `pluginSessionEnvUnavailableText()` (`apps/web/src/features/plugin-host/pluginSessionEnvUnavailableText.ts`, new 9 lines) replaces the bare 「当前不在聊天会话，无法写入会话环境」 toast in `HostPluginPane.tsx` `env.set` (210 lines, +2/−1): it tells the user to select a chat session on the left, then come back to the plugin tab and retry. New `pluginSessionEnvUnavailableText.test.ts` (18 lines, 2 tests / 4 assertions) went red first (`Cannot find module`) then green. Combined new tests: 4 pass / 0 fail / 8 assertions across 2 files.
+
+### Changed
+
+- Structure: `apps/server/internal/channel/session_file_changes.go` **504 → 375 lines** (+0/−129, pure move); the seven pure parsing helpers (`acpIsFileChange`, `acpFileChangePath`, `acpDiffLineStats`, `contentDiffLineStats`, `toolMutateFilePath`, `toolMutateLineStats`, `countTextLines`) moved to `session_file_changes_parse.go` (132 lines, `import "strings"` only, no Manager state). New `session_file_changes_parse_test.go` (47 lines / 2 tests / 9 subtests) locks the moved behaviour and passes; `go test ./internal/channel` ok. Exported declarations unchanged: `go doc -all ./internal/channel` sorted diff 0 (410 lines both sides) and source export list 83 = 83; `gofmt -l` empty.
+- Dependencies: no upgrades this batch; 4 outdated Go indirect modules (`kr/pretty` 0.3.0 → 0.3.1, `objx` 0.5.3 → 0.9.0, `x/mod` 0.43.0 → 0.44.0, `x/tools` 0.53.0 → 0.54.0) and 3 web prerelease/major versions (`@vscode/codicons` 0.0.45 → 0.0.46-24, `@vitejs/plugin-react` 4.7.0 → 6.3.1, `vite` 6.4.3 → 8.4.5) are only recorded. Open issues 4 (#14–#17) / PR 0 untouched; Dependabot alerts and traffic APIs returned 403 and are reported as-is.
+- Docs: version pins and quickstart / self-hosting / demo / roadmap examples plus README (zh/en) updated to v0.2.79 (`pubspec.yaml` is `0.2.79+73`); bug report template placeholder bumped to `v0.2.79`.
+- Compliance: 8 core compliance docs plus 5 issue/PR templates non-empty, Markdown relative links missing 0 (54 Markdown files, 239 relative + 26 external + 60 anchor-only), license inventory matches lock files (0 mismatches; Go 12, Cargo 370/341, Flutter 60 = 56 + 4, Bun 14).
+
 ## [0.2.78] - 2026-12-21
 
 Positioning and usability batch: the Chinese and English READMEs now lead with **resident bots — not one-shot agents** (per-bot duty, models, workspace, session ownership, channel and wake bindings), bot wake/history failures explain the cause and the next step, and `bots/life.go` was split into focused schedule helpers with tests.

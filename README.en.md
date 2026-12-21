@@ -12,7 +12,7 @@
 
 <p align="center"><a href="README.md">简体中文</a> · English · <a href="docs/quickstart.en.md">5-minute quickstart</a> · <a href="docs/production.en.md">Production deployment</a> · <a href="docs/roadmap.md">Roadmap</a> (中文) · <a href="docs/faq.md">FAQ</a> (中文) · <a href="docs/self-hosting.en.md">Self-hosting</a></p>
 
-> **Latest**: autobot v0.2.78 is out ([Release v0.2.78](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.78))
+> **Latest**: autobot v0.2.79 is out ([Release v0.2.79](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.79))
 
 **autobot is a set of resident bots (long-lived assistants), not a one-shot "ask once, get one answer" agent.**
 

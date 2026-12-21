@@ -3,7 +3,7 @@ name: release-assets
 on:
   push:
     tags:
-      - 'v*'
+      - 'v0.*'
   workflow_dispatch:
     inputs:
       tag:

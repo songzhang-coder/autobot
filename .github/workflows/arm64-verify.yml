@@ -4,13 +4,13 @@ name: arm64-verify
 #   1) 在 GitHub 公共 arm64 runner（ubuntu-24.04-arm）上拉取已发布 GHCR 镜像并 docker run，
 #      验证 healthz / runtime version / 首页哈希 / 登录周期 / 容器日志；
 #   2) 在同一 arm64 runner 下载 Release 的 linux-arm64 runtime 资产，校验 sha256 并跑 --help/--version。
-# 触发：push main、push tag v*（验证不依赖 workflow_dispatch；dispatch 仅便于手动重跑）。
+# 触发：push main、push tag v0.*（验证不依赖 workflow_dispatch；dispatch 仅便于手动重跑）。
 # 凭据：镜像与 Release 均为 Public，使用只读 GITHUB_TOKEN；不打印任何凭据。
 
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ['v0.*']
   workflow_dispatch:
     inputs:
       image_tag:

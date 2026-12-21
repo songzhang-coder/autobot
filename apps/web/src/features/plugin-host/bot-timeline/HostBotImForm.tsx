@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { runPluginAction } from '../pluginFetch'
 import { botTaskFormFailureText } from './botTaskFormFailureText'
+import { botTaskFormMissingItemText } from './botTaskFormMissingItemText'
 
 export type BotFormQuestion = {
   question?: string
@@ -114,7 +115,7 @@ export function HostBotImForm({ sessionId, callId, title, questions, onDone }: H
       if (submit) {
         const answers = itemAnswers()
         if (!answers.length) {
-          setError('缺少待决策事项 id，无法提交')
+          setError(botTaskFormMissingItemText())
           return
         }
         await runPluginAction({

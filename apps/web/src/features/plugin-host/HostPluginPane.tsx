@@ -20,6 +20,7 @@ import {
 import { HostSessionDetailPanel, sessionIdFromDetailType } from './widgets/HostSessionDetailTab'
 import { HostSessionChangesPanel, sessionIdFromChangesType } from './widgets/HostSessionChangesTab'
 import { PluginEmbedHost } from './widgets/PluginEmbedHost'
+import { pluginSessionEnvUnavailableText } from './pluginSessionEnvUnavailableText'
 
 /** 各插件页签最近一次随所属助手渲染的 view / ctx；切到其它助手后沿用，切回时 iframe 原样续用。 */
 export type PluginPaneSnapshot = {
@@ -191,7 +192,7 @@ export function HostPluginPane(props: HostPluginPaneProps) {
             if (!Object.keys(next).length) return
             const paneSid = pane.chatSid
             if (!paneSid) {
-              toast.error('当前不在聊天会话，无法写入会话环境')
+              toast.error(pluginSessionEnvUnavailableText())
               throw new Error('no session for env.set')
             }
             try {

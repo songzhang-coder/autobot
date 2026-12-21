@@ -10,6 +10,7 @@ on:
       - "apps/mobile/**"
       - ".github/workflows/flutter.yml"
   pull_request:
+    branches: [main, master]
     paths:
       - "apps/mobile/**"
       - ".github/workflows/flutter.yml"
