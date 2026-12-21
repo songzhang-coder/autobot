@@ -43,7 +43,9 @@ describe('hostBotSettingsForm', () => {
     expect(botWorkspaceValidationError(0, '')).toBe('请先在远控设置添加可用环境，再创建助手')
     expect(botWorkspaceValidationError(2, '')).toBe('请选择工作环境')
     expect(botWorkspaceValidationError(2, 'rt-1')).toBeNull()
-    expect(botSubmitErrorText('create', new Error('boom'))).toBe('创建失败: boom')
-    expect(botSubmitErrorText('edit', '')).toBe('保存失败: 未知错误')
+        // P86-A：保存失败文案改为「原因 + 下一步」，原文仍兜底（分支细节见 botSubmitFailureText.test.ts）。
+    expect(botSubmitErrorText('create', new Error('boom'))).toContain('创建助手失败：boom')
+    expect(botSubmitErrorText('create', new Error('boom'))).toContain('稍后重试')
+    expect(botSubmitErrorText('edit', '')).toContain('保存助手设置失败：未知错误')
   })
 })

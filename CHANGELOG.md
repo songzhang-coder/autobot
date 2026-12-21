@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.83] - 2026-12-22
+
+Usability and structure batch: saving an assistant in the bot list no longer surfaces the raw upstream error — the toast now names the cause and the next step in Chinese — and `internal/agentloop/loop.go` was split into tool-execution and turn-accounting siblings with the declaration list unchanged.
+
+### Usability
+
+- `botSubmitFailureText()` (`apps/web/src/features/plugin-host/widgets/botSubmitFailureText.ts`, new 49 lines) turns the create/save error into 「<创建助手|保存助手设置>失败：<中文原因>」 plus an actionable next step: 401 → 重新登录, 403 → 让管理员确认账号角色, 404 → 刷新列表重新选择, 409 同名冲突 → 换一个名称, 400/422 → 检查名称/工作环境/唤醒时段, 429 → 稍等再试, timeout / 断网 / 5xx → 稍后重试并看网关日志, and a raw-text fallback for anything else. A blank error never degrades into `Error:` noise.
+- `botSubmitErrorText()` (`apps/web/src/features/plugin-host/widgets/hostBotSettingsForm.ts`, 112 → 116 lines) now delegates to the new helper while keeping its name and signature, so the real toast call site (`HostBotList.tsx` 新建/编辑助手保存失败) needs no change and there is no uncalled code path.
+- `botSubmitFailureText.test.ts` (new 58 lines / 8 tests / 21 assertions) went red first (`Cannot find module './botSubmitFailureText'`, 0 pass / 1 fail / 1 error) then green (8 pass / 0 fail / 21 expect); the full web suite is 730 pass / 9 skip / 0 fail (2383 expect, 138 files), i.e. +8 tests over the 722-pass baseline, with `tsc` clean.
+
+### Changed
+
+- Structure: `apps/server/internal/agentloop/loop.go` **600 → 442 lines**; `runToolCalls`, `appendToolResult` and `failOpenTools` moved to `loop_tools.go` (98 lines) and `addUsage`, `beginTiming`, `addDurationMs` and `flushTimingSegment` moved to `loop_metrics.go` (76 lines). Behavior unchanged: extracted function-name set diff 0 (18 = 18), exported identifiers still exactly `RunTurn` / `RunTurnOpts`, `gofmt -l` empty, `go vet ./internal/agentloop` ok, `go test ./internal/agentloop` passes.
+- Dependencies: two indirect toolchain modules bumped — `golang.org/x/mod` 0.43.0 → 0.44.0 and `golang.org/x/tools` 0.53.0 → 0.54.0 — with the `go 1.26.0` directive unchanged and `go build ./...` plus `go test ./...` (36 ok packages) green afterwards. `github.com/kr/pretty` 0.3.0 → 0.3.1 (test-only) and `github.com/stretchr/objx` 0.5.3 → 0.9.0 (larger jump) were left alone and only recorded. `bun audit` reports no vulnerabilities (180 packages); `bun outdated` only offers a prerelease (`@vscode/codicons` 0.0.46-24) and majors (`vite` 8, `@vitejs/plugin-react` 6) that are out of scope for a patch batch. Open issues 4 (#14–#17) / PR 0 untouched; Dependabot alerts and traffic APIs returned 403 and are reported as-is.
+- Docs: version pins and quickstart / self-hosting / demo / roadmap examples plus README (zh/en) updated to v0.2.83 (`pubspec.yaml` is `0.2.83+77`); bug report template placeholder bumped to `v0.2.83`.
+
 ## [0.2.82] - 2026-12-21
 
 Usability and structure batch: model-service failures in the chat stream (`api_error`) now keep the upstream text and append a Chinese next step instead of showing raw English, and `internal/runtimepkg/workspace_cwd.go` was split into a file-operations sibling with the declaration list unchanged.

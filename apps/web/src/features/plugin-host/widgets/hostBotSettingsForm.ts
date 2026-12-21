@@ -11,6 +11,7 @@ import {
   botWorkspaceDeviceOf,
   type BotListItem,
 } from '../botListApi'
+import { botSubmitFailureText } from './botSubmitFailureText'
 
 export type HostBotFormValues = {
   title: string
@@ -106,7 +107,10 @@ export function botWorkspaceValidationError(
     : '请先在远控设置添加可用环境，再创建助手'
 }
 
+/**
+ * P86-A：保存失败文案改为委托 `botSubmitFailureText`，按错误特征给出中文原因与下一步；
+ * 函数名与签名保持不变（`HostBotList` 的 toast 调用点无需改动）。
+ */
 export function botSubmitErrorText(mode: 'create' | 'edit', error: unknown): string {
-  const raw = error instanceof Error && error.message.trim() ? error.message.trim() : String(error || '').trim()
-  return (mode === 'create' ? '创建失败: ' : '保存失败: ') + (raw || '未知错误')
+  return botSubmitFailureText(mode, error)
 }
