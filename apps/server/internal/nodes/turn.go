@@ -33,6 +33,8 @@ type turnEventFields struct {
 	BotID     string
 	SessionID string
 	PromptKey string
+	// Data 是 turn.event.data.data（事件正文），用于持久化/回放；审计不写正文。
+	Data map[string]any
 }
 
 // parseTurnEventData 校验 turn.event.data：`{eventId, runId, seq, kind, type, data}`。
@@ -53,7 +55,9 @@ func parseTurnEventData(data map[string]any, botID, sessionID, promptKey string)
 		return turnEventFields{}, errTurnEventInvalid
 	}
 	// terminal 事件可以把 prompt 的幂等键放在 data.data.promptIdempotencyKey（sync.push 路径）。
+	var eventData map[string]any
 	if inner, ok := data["data"].(map[string]any); ok {
+		eventData = inner
 		if key, ok := inner["promptIdempotencyKey"].(string); ok && strings.TrimSpace(key) != "" {
 			promptKey = strings.TrimSpace(key)
 		}
@@ -67,53 +71,28 @@ func parseTurnEventData(data map[string]any, botID, sessionID, promptKey string)
 		BotID:     botID,
 		SessionID: sessionID,
 		PromptKey: promptKey,
+		Data:      eventData,
 	}, nil
 }
 
-// acceptTurnEvent 做 eventId 去重 + 同 run 的 seq 单调校验（M3 进程内状态，重启后重新累积）。
-// 返回 duplicate=true 表示已见过（幂等忽略）；outOfOrder=true 表示 seq 非递增（拒绝）。
-func (m *Module) acceptTurnEvent(nodeID string, f turnEventFields) (duplicate bool, outOfOrder bool) {
-	m.eventMu.Lock()
-	defer m.eventMu.Unlock()
-	if m.seenEvents == nil {
-		m.seenEvents = map[string]map[string]struct{}{}
-	}
-	if m.runSeqs == nil {
-		m.runSeqs = map[string]int{}
-	}
-	seen := m.seenEvents[nodeID]
-	if seen == nil {
-		seen = map[string]struct{}{}
-		m.seenEvents[nodeID] = seen
-	}
-	if _, ok := seen[f.EventID]; ok {
-		return true, false
-	}
-	runKey := nodeID + "\x00" + f.RunID
-	last := m.runSeqs[runKey]
-	if f.Seq <= last {
-		return false, true
-	}
-	m.runSeqs[runKey] = f.Seq
-	seen[f.EventID] = struct{}{}
-	return false, false
-}
-
-// recordTurnEvent 记录一条 turn.event：校验/去重/seq 单调/审计；
+// recordTurnEvent 记录一条 turn.event：DB 幂等（跨重启）/seq 单调/审计；
 // terminal 带 prompt 幂等键时把对应 node_outbox 行标记 acked。
 func (m *Module) recordTurnEvent(ctx context.Context, nodeID string, f turnEventFields) error {
 	if nodeID == "" || f.EventID == "" {
 		return errTurnEventInvalid
 	}
-	dup, ooo := m.acceptTurnEvent(nodeID, f)
+	out, err := m.ingestTurnEvent(ctx, nodeID, f, f.Data)
+	if err != nil {
+		return err
+	}
 	owner := m.nodeOwner(ctx, nodeID)
 	switch {
-	case dup:
+	case out.Duplicate:
 		m.recordAudit(ctx, nodeID, owner, "turn.event.duplicate", map[string]any{
 			"eventId": f.EventID, "runId": f.RunID, "seq": f.Seq,
 		})
 		return nil
-	case ooo:
+	case out.OutOfOrder:
 		m.recordAudit(ctx, nodeID, owner, "turn.event.rejected", map[string]any{
 			"eventId": f.EventID, "runId": f.RunID, "seq": f.Seq, "reason": "seq_out_of_order",
 		})
@@ -126,8 +105,8 @@ func (m *Module) recordTurnEvent(ctx context.Context, nodeID string, f turnEvent
 	if f.BotID != "" {
 		detail["botId"] = f.BotID
 	}
-	if f.SessionID != "" {
-		detail["sessionId"] = f.SessionID
+	if out.SessionID != "" && out.SessionID != "-" {
+		detail["sessionId"] = out.SessionID
 	}
 	m.recordAudit(ctx, nodeID, owner, "turn.event", detail)
 	if f.Kind == turnEventKindTerm && f.PromptKey != "" {
@@ -199,6 +178,9 @@ func (m *Module) PromptNodeBot(ctx context.Context, nodeID, botID, sessionID, te
 			sess = "-"
 		}
 		key = fmt.Sprintf("%s:%s:%s", botID, sess, uuid.NewString())
+	}
+	if err := m.ensureV2Session(ctx, nodeID, botID, sessionID, text); err != nil {
+		return PromptNodeResult{}, err
 	}
 	data := map[string]any{
 		"botId":          botID,

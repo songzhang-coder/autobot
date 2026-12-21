@@ -714,6 +714,48 @@ check "网关审计有 turn.prompt（mode=online, idempotencyKey=e2e-turn-1）" 
 GW_ACK_AUDIT="$(pg_sql "SELECT count(*) FROM agent.node_audit WHERE event_type='turn.prompt.ack' AND detail::jsonb->>'idempotencyKey'='e2e-turn-1'")"
 check "网关审计有 turn.prompt.ack（terminal 带幂等键触发 ack）" test "$GW_ACK_AUDIT" = "1"
 
+# ---------- 10.1 M4.1 网关事件持久化、会话绑定与回放 ----------
+EVENT_ROWS="$(pg_sql "SELECT count(*) FROM agent.v2_node_events WHERE bot_id='bot-e2e'")"
+check "M4.1 v2_node_events 6 行（一次 turn 的事件全部落库）" test "$EVENT_ROWS" = "6"
+PROJ_ROWS="$(pg_sql "SELECT count(*) FROM agent.session_events WHERE session_id='sess-e2e-1' AND id LIKE 'v2:%'")"
+check "M4.1 session_events 投影 6 行（id=v2:<eventId>）" test "$PROJ_ROWS" = "6"
+SESSION_OWNER="$(pg_sql "SELECT owner_user_id || '|' || bot_id FROM agent.sessions WHERE id='sess-e2e-1'")"
+check "M4.1 会话绑定 sessions 行（owner|botId）" test "$SESSION_OWNER" = "local|bot-e2e"
+V2_SESSION_ROWS="$(pg_sql "SELECT count(*) FROM agent.v2_node_sessions WHERE session_id='sess-e2e-1' AND node_id='$NODE_ID' AND bot_id='bot-e2e' AND runtime_session_id='sess-e2e-1'")"
+check "M4.1 v2_node_sessions 绑定行（node/bot/runtime_session_id）" test "$V2_SESSION_ROWS" = "1"
+BOT_SEQ_MAX="$(pg_sql "SELECT max(bot_seq)::text || '|' || count(DISTINCT bot_seq)::text FROM agent.v2_node_events WHERE bot_id='bot-e2e'")"
+check "M4.1 bot_seq 连续（1..6 无重复）" test "$BOT_SEQ_MAX" = "6|6"
+gw_api "$GW_PORT" GET "/api/runtime/nodes/$NODE_UUID/events?botId=bot-e2e&sessionId=sess-e2e-1&limit=100" > "$EVIDENCE_DIR/checks/m4.1-replay.json"
+check "M4.1 回放 API 返回 6 条、seq 连续、terminal status=ok、无敏感串" python3 - "$EVIDENCE_DIR/checks/m4.1-replay.json" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+assert doc.get("ok") is True, doc
+data = doc["data"]
+items = data["items"]
+assert len(items) == 6, len(items)
+assert [i["seq"] for i in items] == [1, 2, 3, 4, 5, 6], [i["seq"] for i in items]
+assert [i["botSeq"] for i in items] == [1, 2, 3, 4, 5, 6], [i["botSeq"] for i in items]
+term = [i for i in items if i["kind"] == "terminal"]
+assert len(term) == 1 and term[0]["type"] == "turn.terminal" and term[0]["data"].get("status") == "ok", term
+assert data["nextSeq"] == 6 and data["hasMore"] is False, data
+assert all(i["eventId"] and i["runId"] and i["sessionId"] == "sess-e2e-1" for i in items)
+raw = json.dumps(doc)
+assert "nt_" not in raw and "nv1:" not in raw and "sk-" not in raw
+PY
+gw_api "$GW_PORT" GET "/api/sessions/replay?sessionId=sess-e2e-1&compact=0" > "$EVIDENCE_DIR/checks/m4.1-session-replay.json"
+check "M4.1 会话历史接口读到 6 条 v2: 事件（source=db）" python3 - "$EVIDENCE_DIR/checks/m4.1-session-replay.json" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+assert doc.get("ok") is True, doc
+data = doc["data"]
+envs = data.get("envelopes") or []
+assert len(envs) == 6, len(envs)
+assert data.get("compact") is False and data.get("envelopeCount") == 6, data
+assert data.get("source") == "db" and data.get("messageCount") == 6, data
+assert all(e.get("eventId") and e.get("sessionId") == "sess-e2e-1" and e.get("seq") == i + 1 for i, e in enumerate(envs)), envs
+assert any(e.get("kind") == "terminal" and (e.get("data") or {}).get("status") == "ok" for e in envs), envs
+PY
+
 # 幂等：重复 idempotencyKey 不重复执行
 MOCK_BEFORE="$(jq -s 'map(select(.event=="request")) | length' "$MOCK_LOG")"
 gw_api "$GW_PORT" POST "/api/runtime/nodes/$NODE_UUID/prompt" "$WORK/req-prompt1.json" > "$WORK/resp-prompt1-dup.json"
@@ -853,6 +895,138 @@ sys.exit(0 if not missing_in_gw and not extra_in_gw and dup_in_rt == 0 else 1)
 PY
 check "重连一致性：eventId 无重复/无丢失（runtime sent 集合 == 网关审计集合, seq 连续, 3 个 turn 均 ok）" grep -q "missing_in_gw=0 extra_in_gw=0" "$EVIDENCE_DIR/checks/reconnect-consistency.txt"
 check "重连后无 turn.event.duplicate 审计（旧事件未重复上送）" test "$(pg_sql "SELECT count(*) FROM agent.node_audit WHERE event_type='turn.event.duplicate'")" = "0"
+
+# ---------- 11.1 M4.1 网关重启后重复 sync.push：DB 幂等（accepted=0 duplicate=N，行数不变） ----------
+printf '{"nodeId":"rt-00000000000000a1","name":"m41-sync-dup"}' > "$WORK/req-node2.json"
+gw_api "$GW_PORT" POST /api/runtime/nodes "$WORK/req-node2.json" > "$WORK/resp-node2.json"
+NODE2_ID="$(jq -r '.data.node.nodeId // empty' "$WORK/resp-node2.json")"
+jq -r '.data.token.token // empty' "$WORK/resp-node2.json" > "$WORK/secrets/node2.token"
+chmod 600 "$WORK/secrets/node2.token"
+check "M4.1 创建第二个节点用于重复 sync.push（rt-00000000000000a1）" test -n "$NODE2_ID"
+EVENT_COUNT_BEFORE="$(pg_sql "SELECT count(*) FROM agent.v2_node_events WHERE bot_id='bot-e2e'")"
+BOT_SEQ_BEFORE="$(pg_sql "SELECT COALESCE(max(bot_seq),0) FROM agent.v2_node_events WHERE bot_id='bot-e2e'")"
+pg_sql "SELECT json_agg(json_build_object('eventId',event_id,'type','turn.event','seq',seq,'payload',payload_json) ORDER BY bot_seq) FROM agent.v2_node_events WHERE bot_id='bot-e2e'" > "$WORK/m41-events.json"
+python3 - "$WORK/secrets/node2.token" "$GW_PORT" "$WORK/m41-events.json" > "$EVIDENCE_DIR/checks/m4.1-duplicate-sync-ack.json" <<'PY'
+import base64, json, os, socket, struct, sys
+
+token = open(sys.argv[1], encoding="utf-8").read().strip()
+port = int(sys.argv[2])
+events = json.load(open(sys.argv[3], encoding="utf-8"))
+node_id = "rt-00000000000000a1"
+CRLF = "\r\n"
+
+sock = socket.create_connection(("127.0.0.1", port), timeout=20)
+sock.settimeout(20)
+key = base64.b64encode(os.urandom(16)).decode()
+req = CRLF.join([
+    "GET /ws/v2/node HTTP/1.1",
+    f"Host: 127.0.0.1:{port}",
+    "Upgrade: websocket",
+    "Connection: Upgrade",
+    f"Sec-WebSocket-Key: {key}",
+    "Sec-WebSocket-Version: 13",
+    f"Authorization: Bearer {token}",
+    "",
+    "",
+])
+sock.sendall(req.encode())
+buf = b""
+while b"\r\n\r\n" not in buf:
+    chunk = sock.recv(4096)
+    if not chunk:
+        raise SystemExit("handshake closed")
+    buf += chunk
+head, rest = buf.split(b"\r\n\r\n", 1)
+assert head.startswith(b"HTTP/1.1 101"), head[:200]
+pending = bytearray(rest)
+
+def read_exact(n):
+    while len(pending) < n:
+        chunk = sock.recv(4096)
+        if not chunk:
+            raise SystemExit("socket closed")
+        pending.extend(chunk)
+    out = bytes(pending[:n])
+    del pending[:n]
+    return out
+
+def send_text(text):
+    data = text.encode()
+    header = bytearray([0x81])
+    n = len(data)
+    if n < 126:
+        header.append(0x80 | n)
+    elif n < 65536:
+        header.append(0x80 | 126)
+        header.extend(struct.pack("!H", n))
+    else:
+        header.append(0x80 | 127)
+        header.extend(struct.pack("!Q", n))
+    mask = os.urandom(4)
+    header.extend(mask)
+    sock.sendall(bytes(header) + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+def recv_text():
+    while True:
+        b1, b2 = read_exact(2)
+        opcode = b1 & 0x0F
+        n = b2 & 0x7F
+        masked = bool(b2 & 0x80)
+        if n == 126:
+            n = struct.unpack("!H", read_exact(2))[0]
+        elif n == 127:
+            n = struct.unpack("!Q", read_exact(8))[0]
+        mask = read_exact(4) if masked else b""
+        data = read_exact(n)
+        if masked:
+            data = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+        if opcode == 1:
+            return json.loads(data.decode())
+        if opcode == 8:
+            raise SystemExit("server closed")
+        if opcode == 9:
+            pong = bytearray([0x8A])
+            if len(data) < 126:
+                pong.append(0x80 | len(data))
+            else:
+                pong.append(0x80 | 126)
+                pong.extend(struct.pack("!H", len(data)))
+            mask = os.urandom(4)
+            pong.extend(mask)
+            sock.sendall(bytes(pong) + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+hello = {
+    "v": 2, "type": "node.hello", "id": "hello-m41-dup", "ts": "2026-12-21T22:00:00Z",
+    "nodeId": node_id,
+    "data": {"protocolVersion": 2, "nodeVersion": "e2e", "platform": "linux-x64", "capabilities": ["bot.host"], "bots": []},
+}
+send_text(json.dumps(hello, separators=(",", ":")))
+welcome = recv_text()
+assert welcome.get("type") == "node.welcome", welcome
+push = {
+    "v": 2, "type": "sync.push", "id": "sync-m41-dup", "ts": "2026-12-21T22:00:00Z",
+    "nodeId": node_id,
+    "data": {"botId": "bot-e2e", "cursor": 0, "events": events},
+}
+send_text(json.dumps(push, separators=(",", ":")))
+ack = None
+for _ in range(10):
+    frame = recv_text()
+    if frame.get("type") == "sync.ack":
+        ack = frame
+        break
+assert ack is not None, "no sync.ack"
+print(json.dumps(ack, ensure_ascii=False))
+sock.close()
+PY
+ACCEPTED_DUP="$(jq -r '.data.accepted' "$EVIDENCE_DIR/checks/m4.1-duplicate-sync-ack.json")"
+DUPLICATE_DUP="$(jq -r '.data.duplicate' "$EVIDENCE_DIR/checks/m4.1-duplicate-sync-ack.json")"
+EVENT_COUNT_AFTER="$(pg_sql "SELECT count(*) FROM agent.v2_node_events WHERE bot_id='bot-e2e'")"
+BOT_SEQ_AFTER="$(pg_sql "SELECT COALESCE(max(bot_seq),0) FROM agent.v2_node_events WHERE bot_id='bot-e2e'")"
+note "M4.1 duplicate sync.push: accepted=$ACCEPTED_DUP duplicate=$DUPLICATE_DUP rows_before=$EVENT_COUNT_BEFORE rows_after=$EVENT_COUNT_AFTER bot_seq_before=$BOT_SEQ_BEFORE bot_seq_after=$BOT_SEQ_AFTER"
+check "M4.1 网关重启后重复 sync.push accepted=0 且全部 duplicate（N=$EVENT_COUNT_BEFORE）" test "$ACCEPTED_DUP" = "0" -a "$DUPLICATE_DUP" = "$EVENT_COUNT_BEFORE"
+check "M4.1 重复事件不新增行、不消耗 bot_seq" test "$EVENT_COUNT_AFTER" = "$EVENT_COUNT_BEFORE" -a "$BOT_SEQ_AFTER" = "$BOT_SEQ_BEFORE"
+check "M4.1 重复上送审计记录 turn.event.duplicate（N 条）" test "$(pg_sql "SELECT count(*) FROM agent.node_audit WHERE event_type='turn.event.duplicate'")" = "$EVENT_COUNT_BEFORE"
 CURSOR_AFTER="$(rt_sql "SELECT COALESCE(MAX(last_sent_id),0) AS c FROM node_cursor" | jq -r '.[0].c')"
 note "cursor after reconnect: before=$CURSOR_BEFORE after=$CURSOR_AFTER"
 check "重连后 node_cursor 单调推进（after >= before）" test "$CURSOR_AFTER" -ge "$CURSOR_BEFORE"

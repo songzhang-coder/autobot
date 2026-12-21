@@ -126,10 +126,15 @@
 - 丢失语义：超限时只保 terminal 事件，中间 delta 允许丢弃（规划 §3.4）。
 - M3 本地权限策略（M3-D6）：runtime 按 `v2bot.node.permissionPolicy` 本地决策并立即回 `permission.response` 占位帧（`{requestId, tool, decision, policy, placeholder:true}`，不执行工具、不等待浏览器）；取值 `deny`（默认，全部拒绝）/ `readonly`（仅 `read_file`/`list_dir`/`stat` 放行）/ `allow`（全部放行）。
 - M3 runtime 上送路径：`turn.event` 一律先写入本地 `outbox`（`type='turn.event'`，`eventId` 为唯一业务键），由 `sync.push` 批量上送；`:memory:` 测试库同步执行，文件库在独立线程用第二个 SQLite 连接执行，`turn.cancel` 可置位取消令牌（terminal `status:"cancelled"`）。
+- M4.1 网关持久化（PG 迁移 `070_v2_node_events.sql`）：直发 `turn.event` 与 `sync.push` 共用 `ingestTurnEvent`，写入 `v2_node_events`（主日志，`event_id` 主键 + `UNIQUE(bot_id,bot_seq)`）与 `v2_node_sessions` / `v2_node_bot_cursor`；`bot_seq` 由 `v2_node_bot_cursor` 行锁串行分配，重复 `eventId` 只返回 duplicate（跨网关重启仍成立）且不消耗 `bot_seq`；同 `(bot_id, run_id)` 的 `seq` 必须大于库内 `MAX(seq)`，否则 `seq_out_of_order` 拒绝。
+- 规范化 `payload_json`：`{eventId,runId,seq,kind,type,sessionId,data}`（`data` 为 runtime `turn.event.data.data` 原样；`botSeq` 为表列，回放 API 输出）；`session_events` 投影 `id="v2:"+eventId`、`session_id` 同网关会话、`event_type=type`、`payload` 额外加 `v2:true`/`botId`/`nodeId`，`ON CONFLICT (id) DO NOTHING`。
+- 会话绑定：`POST /api/runtime/nodes/<ref>/prompt` 未传 `sessionId` 时用 `bot.SessionID` 并确保 `sessions` 与 `v2_node_sessions` 行（标题回退 bot 名或「v2 会话 <时间>」）；事件未带 `sessionId`（如 `sync.push` 经 outbox 上送）时按以下顺序回退：事件正文 `data.sessionId` → 该节点该 bot 最新 `v2_node_sessions` 绑定 → `bots.session_id` → `"-"`。
+- 回放 API：`GET /api/runtime/nodes/<ref>/events?botId=&sessionId=&afterSeq=<botSeq>&limit=<1..200>`（Web 鉴权；`sessionId`/`botId` 至少一个必填、非本人 404；返回 `{items:[{eventId,botSeq,runId,seq,kind,type,sessionId,data,createdAt}],nextSeq,hasMore}`）；既有 `GET /api/sessions/replay` 通过 `session_events` 投影读到同一批 `v2:` 事件。
+- 审计仅保留元信息（`eventId/runId/seq/kind/type/botId/sessionId/via`），不写 `data` 正文或凭据；审计里的 `turn.event.duplicate` / `turn.event.rejected` 分别对应 DB 去重与乱序拒绝。
 
 ## 9. 同步与幂等
 
-- `sync.push.data`：`{botId, cursor, events:[{eventId,type,seq,payload}]}`；网关校验 seq 单调、eventId 去重后回 `sync.ack{cursor, ackedIds[]}`。
+- `sync.push.data`：`{botId, cursor, events:[{eventId,type,seq,payload}]}`；网关按 PG `v2_node_events` 做 eventId 去重与同 run seq 单调校验（跨网关重启仍生效）后回 `sync.ack{cursor, ackedIds[], accepted, duplicate, rejected}`；重复 eventId 仍回 ack（幂等）且不消耗 `bot_seq`。
 - `node.hello.data.resumeCursor`：`{botId, lastAckedOutboxId}`；网关不重复下发已 ack 区间。
 - 去重保留窗口：runtime `processed_prompts` 默认保留 7 天（可配）；网关 `node_outbox` ack 后可清理。
 - M3 runtime 游标口径：每批 `sync.push` 最多 50 条（按 outbox `id` 升序、按 `botId` 分组，事件携带 `outboxId`）；`sync.ack.ackedIds` 命中的行标 `sent` 并以其中最大 `outboxId` 单调推进 `node_cursor`（`MAX(...)`，不回退）；已发出未 ack 的事件 5s 后可重发（网关按 `eventId` 去重），连接断开时清空 in-flight 跟踪，重连后 `node.hello.data.resumeCursor` 带最新 `{botId,lastAckedOutboxId}` 并立即补发未 ack 区间。
@@ -184,3 +189,18 @@ Go 测试：`cd apps/server && go test ./internal/common/v2proto -count=1`；Rus
 由 Go/Rust 双端 fixtures 单测与 `v2proto` 包测试覆盖；close code `4001 replaced`、`4002 auth_revoked`、
 `4003 unsupported_version`、`4004 heartbeat_timeout` 由 `internal/nodes` 单测覆盖，e2e 只实测了正常重连与开关/
 坏 token，未强行制造踢连接/版本不匹配/心跳超时场景。`sync.pull` 仍为占位（M4 扩展）。
+
+## 13. M4.1 实测冻结（2026-12-22，隔离环境 e2e）
+
+取自 `scripts/v2-node-e2e.sh` 在隔离环境（临时 PG 15439/`agent_v2_e2e`、网关 18082、反向开关网关 18084、
+mock LLM 18083）的实跑（`/home/autoai/v2-m41-evidence/e2e-run3`，**85 项 PASS / 0 FAIL**，含既有 M3 的
+74 项回归与本节 M4.1 断言）：
+
+| 项 | 实测冻结值 |
+|---|---|
+| 事件持久化 | 单轮 turn 后 `v2_node_events` 6 行（`bot_seq` 1..6 连续、`event_id` 唯一、`session_id=sess-e2e-1`）、`session_events` 投影 6 行（`id LIKE 'v2:%'`）且与主表一一对应 |
+| 会话绑定 | `sessions` 行 `owner_user_id=local`、`bot_id=bot-e2e`；`v2_node_sessions` 行 `runtime_session_id=sess-e2e-1`、`node_id` 为该节点、`bot_id=bot-e2e`；`prompt` 未传 `sessionId` 时按 `bot.SessionID` 绑定 |
+| 回放 API | `GET /api/runtime/nodes/<ref>/events?sessionId=sess-e2e-1&limit=100` 返回 6 条，`seq` 与 `botSeq` 均 1..6 连续、无跳号，`hasMore=false`，terminal 项 `data.status="ok"` |
+| 会话历史 | `GET /api/sessions/replay?sessionId=sess-e2e-1&compact=0` 读到 6 条 `v2:` 事件（`source="db"`、`messageCount=6`、`envelopeCount=6`、`compact=false`，每条 `sessionId=sess-e2e-1`、`seq` 1..6） |
+| 跨重启去重 | 停网关重启后以同一批事件重复 `sync.push` → `sync.ack` 实测 `{accepted:0, duplicate:19, rejected:0, cursor:19, ackedIds:[]}`；`v2_node_events` 行数与 `MAX(bot_seq)` 均不变；`node_audit` 的 `turn.event.duplicate` 计数等于重复事件数 |
+| 脱敏 | 回放 API 响应、会话历史响应、网关日志、审计与证据目录扫描 `nt_`/`nv1:`/`sk-` 明文 **0 命中** |
