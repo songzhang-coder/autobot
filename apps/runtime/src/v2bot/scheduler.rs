@@ -540,6 +540,7 @@ mod tests {
             tool_rounds: 2,
             daemon: super::super::config::DaemonConfig::default(),
             outbox: super::super::outbox::OutboxConfig::default(),
+            tools: super::super::tools::ToolPolicy::new("/tmp"),
             bots: Vec::new(),
             llm: super::super::config::LlmConfig {
                 base_url: "https://a".into(),

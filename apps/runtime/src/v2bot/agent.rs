@@ -87,7 +87,7 @@ pub fn run_wake(
     } else {
         bot.model.clone()
     };
-    let tools = tools::tool_specs();
+    let tools = tools::tool_specs(&cfg.tools);
     let mut rounds = 0usize;
     let mut tool_calls_total = 0usize;
 
@@ -143,7 +143,7 @@ pub fn run_wake(
         };
         messages.push(assistant);
         for call in &resp.tool_calls {
-            let result = tools::run_tool(&call.name, &call.arguments, &cfg.workspace_root)
+            let result = tools::run_tool(&cfg.tools, &call.name, &call.arguments)
                 .map(|s| truncate_chars(&s, TOOL_RESULT_MAX_CHARS))
                 .unwrap_or_else(|e| format!("ERROR: {e}"));
             db.insert_message(
@@ -299,6 +299,7 @@ mod tests {
             tool_rounds: 2,
             daemon: super::super::config::DaemonConfig::default(),
             outbox: super::super::outbox::OutboxConfig::default(),
+            tools: super::super::tools::ToolPolicy::new("/tmp/ws"),
             bots: Vec::new(),
             llm: super::super::config::LlmConfig {
                 base_url: "https://a".into(),
