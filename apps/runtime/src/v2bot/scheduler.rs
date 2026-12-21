@@ -103,6 +103,18 @@ pub fn backoff_delay_sec(base_sec: u64, retry_count_after: i64) -> i64 {
     (base.saturating_mul(multiplier)).min(3600) as i64
 }
 
+/// M3.3：gateway bot 的本地租约是否已过期（含 `node.leaseGraceSec` 宽限）。
+///
+/// `source='local'` 的 bot 永远返回 false，不受网关租约影响。
+pub fn lease_expired(bot: &BotRow, now: i64, grace_sec: i64) -> bool {
+    if bot.source != "gateway" {
+        return false;
+    }
+    let grace = grace_sec.max(0);
+    bot.lease_expires_at
+        .is_some_and(|expires| expires.saturating_add(grace) <= now)
+}
+
 /// 处理当前所有到期唤醒；返回本轮统计。可重复调用（幂等）。
 ///
 /// 每个 bot 每 tick 默认最多跑 1 次（`catchUpMax=1`）；`catchUpMax>1` 时允许同一 tick
@@ -120,7 +132,13 @@ pub fn run_due_wakes_once(db: &Db, cfg: &V2BotConfig, now: i64) -> V2Result<RunR
     let max_runs = cfg.daemon.catch_up_max.max(1) as usize;
     let tick_started = Instant::now();
     let poll_budget = Duration::from_secs(cfg.daemon.poll_sec.max(1));
+    let lease_grace = cfg.node.lease_grace_sec as i64;
     for bot in due_bots {
+        if lease_expired(&bot, now, lease_grace) {
+            report.skipped += 1;
+            log_line("skip", &bot.bot_id, "-", 1, 0, "lease-expired");
+            continue;
+        }
         let mut current = Some(bot);
         for run_idx in 0..max_runs {
             let Some(bot) = current.take() else { break };
@@ -634,6 +652,9 @@ mod tests {
             next_retry_at: None,
             retry_count: 0,
             last_wake_at: None,
+            owner_node_id: String::new(),
+            lease_expires_at: None,
+            lease_sec: 0,
         }
     }
 

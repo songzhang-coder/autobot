@@ -366,6 +366,9 @@ pub fn sync_bots_from_config(
             next_retry_at: prev.and_then(|p| p.next_retry_at),
             retry_count: prev.map(|p| p.retry_count).unwrap_or(0),
             last_wake_at: prev.and_then(|p| p.last_wake_at),
+            owner_node_id: prev.map(|p| p.owner_node_id.clone()).unwrap_or_default(),
+            lease_expires_at: prev.and_then(|p| p.lease_expires_at),
+            lease_sec: prev.map(|p| p.lease_sec).unwrap_or(0),
         };
         db.upsert_bot(&row)?;
         match prev {
@@ -517,6 +520,9 @@ mod tests {
             next_retry_at: None,
             retry_count: 0,
             last_wake_at: None,
+            owner_node_id: "rt-node-a".into(),
+            lease_expires_at: Some(now + 90),
+            lease_sec: 90,
         };
         db.upsert_bot(&gw).unwrap();
         let cfg = test_cfg(vec![bot_cfg("gw", true, vec![])]);

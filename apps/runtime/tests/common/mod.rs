@@ -246,6 +246,9 @@ pub fn bot(next_wake_at: Option<i64>, cron: &str) -> BotRow {
         next_retry_at: None,
         retry_count: 0,
         last_wake_at: None,
+        owner_node_id: String::new(),
+        lease_expires_at: None,
+        lease_sec: 0,
     }
 }
 

@@ -264,17 +264,38 @@ func (m *Module) handleNodeWS(w http.ResponseWriter, r *http.Request) {
 	if old != nil {
 		old.Close(closeReplaced, closeReasonReplaced)
 	}
+	// 5) 补发该节点名下已分配的 bot：welcome.assignedBots + bot.assign/bot.config（重连全量下发）。
+	owned, ownedErr := m.botsOwnedByNode(r.Context(), hello.NodeID)
+	if ownedErr != nil && m.ctx != nil && m.ctx.Logger != nil {
+		m.ctx.Logger.Warn("list assigned bots failed", "nodeId", hello.NodeID, "error", ownedErr)
+	}
+	assignedIDs := make([]string, 0, len(owned))
+	for _, b := range owned {
+		assignedIDs = append(assignedIDs, b.ID)
+	}
 	welcomeData := map[string]any{
 		"protocolVersion": v2proto.ProtocolVersion,
 		"heartbeatSec":    m.opts.HeartbeatSec,
 		"features":        features,
 		"maxFrameBytes":   v2proto.MaxFrameBytes,
 		"rateLimitPerSec": m.opts.RateLimitPerSec,
-		"assignedBots":    []string{},
+		"assignedBots":    assignedIDs,
 	}
 	if err := m.sendEnvelope(wc, v2proto.MsgNodeWelcome, hello.NodeID, welcomeData); err != nil {
 		m.finishConnection(hello.NodeID, wc, 0, "")
 		return
+	}
+	for _, b := range owned {
+		frames, ferr := m.encodeBotFrames(r.Context(), hello.NodeID, b)
+		if ferr != nil {
+			continue
+		}
+		for _, raw := range frames {
+			if err := wc.Send(raw); err != nil {
+				m.finishConnection(hello.NodeID, wc, 0, "")
+				return
+			}
+		}
 	}
 	if m.ctx != nil && m.ctx.Logger != nil {
 		m.ctx.Logger.Info("v2 node connected",
@@ -334,6 +355,13 @@ func (m *Module) readLoop(wc *wsConn, nodeID string) {
 			if err := m.store.TouchHeartbeat(ctx, nodeID); err != nil && m.ctx != nil && m.ctx.Logger != nil {
 				m.ctx.Logger.Warn("v2 node heartbeat update failed", "nodeId", nodeID, "error", err)
 			}
+			// 心跳续租 + 回收过期租约（M3.3）。
+			if err := m.renewNodeLeases(ctx, nodeID); err != nil && m.ctx != nil && m.ctx.Logger != nil {
+				m.ctx.Logger.Warn("renew bot leases failed", "nodeId", nodeID, "error", err)
+			}
+			if _, err := m.ReclaimExpiredLeases(ctx); err != nil && m.ctx != nil && m.ctx.Logger != nil {
+				m.ctx.Logger.Warn("reclaim expired bot leases failed", "error", err)
+			}
 			cancel()
 		case v2proto.MsgPing:
 			data := map[string]any{}
@@ -350,8 +378,13 @@ func (m *Module) readLoop(wc *wsConn, nodeID string) {
 			cancel()
 		case v2proto.MsgNodeHello:
 			// 重复 hello：忽略（握手已完成）。
+		case v2proto.MsgBotState, v2proto.MsgScheduleReport:
+			// runtime 上报的 bot 运行态/本地计划仅作展示（不覆盖网关计划），此处由后续审计/展示层消费。
+			if m.ctx != nil && m.ctx.Logger != nil {
+				m.ctx.Logger.Debug("v2 node bot report", "nodeId", nodeID, "type", env.Type)
+			}
 		default:
-			// M3.2 只完成身份与握手；bot/provider/turn/sync 业务帧由后续切片在 hub 上消费。
+			// provider/turn/sync 业务帧由后续切片在 hub 上消费。
 		}
 	}
 }

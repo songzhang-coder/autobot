@@ -29,6 +29,8 @@ type Options struct {
 	HeartbeatTimeout   time.Duration
 	ServerCapabilities []string
 	RateLimitPerSec    int
+	// LeaseSec 是 bot 分配租约时长（秒），默认 90（M3-D5）。
+	LeaseSec int
 }
 
 // Module 提供 node 身份 API（Web 鉴权）与 /ws/v2/node 握手端点。
@@ -191,8 +193,12 @@ func writeStoreError(w http.ResponseWriter, err error) {
 		httpx.Error(w, http.StatusBadRequest, err)
 	case errors.Is(err, ErrNodeExists):
 		httpx.Error(w, http.StatusConflict, err)
-	case errors.Is(err, ErrNotFound):
+	case errors.Is(err, ErrNotFound), errors.Is(err, ErrBotNotFound):
 		httpx.Error(w, http.StatusNotFound, err)
+	case errors.Is(err, ErrBotForbidden):
+		httpx.Error(w, http.StatusForbidden, err)
+	case errors.Is(err, ErrBotAssigned), errors.Is(err, ErrBotNotAssigned):
+		httpx.Error(w, http.StatusConflict, err)
 	default:
 		httpx.Error(w, http.StatusInternalServerError, err)
 	}
@@ -279,13 +285,18 @@ func (m *Module) handleNodeItem(w http.ResponseWriter, r *http.Request) {
 				writeStoreError(w, err)
 				return
 			}
-			// 删除节点后在线连接立即失效。
+			// 删除节点后在线连接立即失效，并释放该节点名下的 bot 绑定。
+			m.releaseNodeBots(r.Context(), node.NodeID)
 			m.hub.Kick(node.NodeID, closeAuthRevoked, closeReasonAuthRevoked)
 			httpx.Success(w, map[string]any{"deleted": true, "nodeId": node.NodeID})
 		default:
 			httpx.Error(w, http.StatusMethodNotAllowed, errors.New("方法不支持"))
 		}
 	case 2:
+		if parts[1] == "bots" {
+			m.handleNodeBots(w, r, user, ref)
+			return
+		}
 		if parts[1] != "tokens" {
 			httpx.Error(w, http.StatusNotFound, ErrNotFound)
 			return
@@ -329,6 +340,10 @@ func (m *Module) handleNodeItem(w http.ResponseWriter, r *http.Request) {
 		tok.Token = issued.Secret
 		httpx.Created(w, map[string]any{"token": tok})
 	case 3:
+		if parts[1] == "bots" {
+			m.handleNodeBotItem(w, r, user, ref, parts[2])
+			return
+		}
 		if parts[1] != "tokens" {
 			httpx.Error(w, http.StatusNotFound, ErrNotFound)
 			return
