@@ -194,11 +194,18 @@ pub fn read_request(stream: TcpStream) -> Result<(String, Value), String> {
 }
 
 pub fn temp_path(name: &str) -> PathBuf {
+    // M3.6：并行测试同进程内只靠纳秒可能撞名，补原子序号保证唯一。
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    std::env::temp_dir().join(format!("autobot-v2-{name}-{}-{nanos}", std::process::id()))
+    let seq = SEQ.fetch_add(1, Ordering::SeqCst);
+    std::env::temp_dir().join(format!(
+        "autobot-v2-{name}-{}-{nanos}-{seq}",
+        std::process::id()
+    ))
 }
 
 pub fn workspace(name: &str) -> PathBuf {

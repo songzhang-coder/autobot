@@ -222,11 +222,19 @@ fn truncate(s: &str, max: usize) -> String {
 }
 
 fn write_curl_conf(url: &str, api_key: &str, timeout_sec: u64) -> V2Result<PathBuf> {
+    // M3.6：并发线程可能读到同一纳秒时间戳（CI 实测 v2bot_wake 的 T1/T4 撞名互相覆盖
+    // curl conf，导致请求打到另一个测试的 mock）；文件名补 pid + 进程内原子序号保证唯一。
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let path = std::env::temp_dir().join(format!("autobot-v2-curl-{nanos}.conf"));
+    let seq = SEQ.fetch_add(1, Ordering::SeqCst);
+    let path = std::env::temp_dir().join(format!(
+        "autobot-v2-curl-{}-{nanos}-{seq}.conf",
+        std::process::id()
+    ));
     let conf = format!(
         "url = \"{}\"\nheader = \"Authorization: Bearer {}\"\nheader = \"Content-Type: application/json\"\nsilent\nshow-error\nfail-with-body\nmax-time = {}\n",
         escape_conf(url),
@@ -338,5 +346,32 @@ mod tests {
             assert_eq!(mode, 0o600);
         }
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn curl_conf_paths_are_unique_under_concurrency() {
+        // M3.6：多个线程同时写 curl conf 时路径不能碰撞（各自内容也要独立）。
+        let mut handles = Vec::new();
+        for i in 0..16 {
+            handles.push(std::thread::spawn(move || {
+                let url = format!("http://127.0.0.1:{}/v1/chat/completions", 18000 + i);
+                let path = write_curl_conf(&url, "k", 30).unwrap();
+                let text = std::fs::read_to_string(&path).unwrap();
+                let _ = std::fs::remove_file(&path);
+                (path, url, text)
+            }));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for h in handles {
+            let (path, url, text) = h.join().unwrap();
+            assert!(
+                seen.insert(path.clone()),
+                "duplicate curl conf path: {path:?}"
+            );
+            assert!(
+                text.contains(&format!("url = \"{url}\"")),
+                "conf content mixed up for {url}: {text}"
+            );
+        }
     }
 }
