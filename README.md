@@ -12,7 +12,7 @@
 
 <p align="center">简体中文 · <a href="README.en.md">English</a> · <a href="docs/quickstart.md">5 分钟上手</a> · <a href="docs/production.md">正式环境部署</a> · <a href="docs/roadmap.md">路线图</a> · <a href="docs/faq.md">FAQ</a> · <a href="docs/self-hosting.md">自托管</a></p>
 
-> **最新动态**：autobot v0.2.84 已发布（[Release v0.2.84](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.84)）
+> **最新动态**：autobot v0.2.85 已发布（[Release v0.2.85](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.85)）
 
 **autobot 是一组常驻的 bot（长期助手），不是「你问一句、它答一句」的一次性 agent。**
 

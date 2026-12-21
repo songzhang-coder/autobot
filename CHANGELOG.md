@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.85] - 2026-12-22
+
+Usability and structure batch: the first-run onboarding card's 「添加本机」 step now explains a failed installation-command request in Chinese with the next step instead of surfacing a generic error, and `internal/gateway/gateway.go` was split with a device WebSocket handler sibling while its function set stayed unchanged.
+
+### Usability
+
+- `localInstallFailureText()` (`apps/web/src/features/llm-config/localInstallFailureText.ts`, new 53 lines) maps an onboarding "添加本机" failure onto a Chinese cause plus next step: 401 / unauthorized → 刷新并重新登录后再点「添加本机」; 403 → 确认账号角色或联系管理员授权; missing/invalid runtime token → 刷新后重新生成安装命令; 404 / not found → 确认网关版本与页面一致后刷新重试; timeout → 确认网关与网络可达后重试; network / fetch failed → 确认网关进程在运行、网络可达; 5xx → 稍后重试并查看网关日志; unknown errors keep the raw text in the fallback, and blank errors never render `undefined`.
+- `OnboardingCard.tsx` (277 lines) — the `addLocalMachine` catch branch now calls `localInstallFailureText(err)`; it previously fell back to the generic `userFacingError(err)` which left 401/403/404/token/5xx server strings untranslated.
+- `localInstallFailureText.test.ts` (new 69 lines / 8 tests / 26 assertions) went red first (`Cannot find module './localInstallFailureText'`, 0 pass / 1 fail / 1 error) then green (8 pass / 0 fail / 26 expect); the full web suite is 746 pass / 9 skip / 0 fail (2429 expect, 755 tests / 140 files), i.e. +8 tests over the 738-pass baseline, with `tsc` clean.
+
+### Changed
+
+- Structure: `apps/server/internal/gateway/gateway.go` **515 → 384 lines**; the four device WebSocket handlers (`handleDeviceWS`, `handleDeviceRCWS`, `handleDeviceLiveWS`, `handleDeviceAudioWS`) and `resolveDevicePeer` moved to `device_ws_handlers.go` (144 lines). Behavior unchanged: function-name set diff 0 (18 = 18), exported identifiers unchanged, `gofmt -l` empty, `go vet` ok, and `go test -count=1 ./...` in `apps/server` is 36 ok packages (47 packages total, 11 with no test files, 0 failed).
+- Dependencies: no upgrades this batch; 5 outdated Go modules are only recorded (`go-cmp` 0.6.0 → 0.7.0, `kr/pretty` 0.3.0 → 0.3.1 test-only, `objx` 0.5.3 → 0.9.0, `goldmark` 1.4.13 → 1.8.8, `x/telemetry` pseudo-version), as `x/mod`/`x/tools` were already bumped in v0.2.83. `bun audit` reports no vulnerabilities (180 packages); `bun outdated` only offers a prerelease (`@vscode/codicons` 0.0.46-24) and majors (`vite` 8, `@vitejs/plugin-react` 6) that are out of scope for a patch batch. Open issues 4 (#14–#17) / PR 0 untouched; Dependabot alerts, traffic, and actions:write APIs returned 403 and are reported as-is.
+- Docs: version pins and quickstart / self-hosting / demo / roadmap examples plus README (zh/en) updated to v0.2.85 (`pubspec.yaml` is `0.2.85+79`); bug report template placeholder bumped to `v0.2.85`.
+
 ## [0.2.84] - 2026-12-22
 
 Usability and structure batch: failed plugin terminal calls in the bot detail pane now explain the cause and the next step in Chinese instead of dumping the raw server error into the details column, and `internal/channel/stdout_dispatch.go` was split with a turn-stream sibling while its function set stayed unchanged.

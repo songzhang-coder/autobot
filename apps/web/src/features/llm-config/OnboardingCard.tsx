@@ -7,7 +7,7 @@ import {
   fetchRuntimeArtifactStatus,
   runtimeArtifactReadinessText,
 } from '@/features/plugin-center/runtimeArtifactStatus'
-import { userFacingError } from '@/shared/api'
+import { localInstallFailureText } from './localInstallFailureText'
 import { createTerminalOnlineProbe, type TerminalOnlineProbe } from './onboardingTerminalProbe'
 import {
   copyCommandHint,
@@ -116,7 +116,7 @@ export function OnboardingCard({ onOpenModelSettings, onCreateAssistant, onDismi
       ].filter((row) => row.cmd))
       startProbe()
     } catch (err) {
-      setInstallError(userFacingError(err))
+      setInstallError(localInstallFailureText(err))
     } finally {
       setAddingLocal(false)
     }
