@@ -25,8 +25,11 @@ describe('resolveTerminalOutcome', () => {
     })
     expect(out.status).toBe('failed')
     expect(out.aborted).toBe(false)
-    expect(out.message).toBe('upstream 401: invalid key\nsecond line')
-    expect(out.notice).toBe('任务失败：upstream 401: invalid key\nsecond line')
+    // P92-A：resultText 仍优先于 reason 映射，但英文错误会本地化成中文原因 + 下一步（保留原文与次行）。
+    expect(out.message).toContain('登录状态或权限不足（upstream 401: invalid key）')
+    expect(out.message).toContain('重新登录')
+    expect(out.message.endsWith('\nsecond line')).toBe(true)
+    expect(out.notice).toBe('任务失败：' + out.message)
   })
 
   test('缺少 resultText 时把原因码映射成可读文案', () => {

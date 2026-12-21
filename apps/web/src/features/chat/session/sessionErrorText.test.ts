@@ -13,10 +13,14 @@ describe('humanizeSessionError', () => {
     expect(humanizeSessionError('rate_limited')).toBe('模型请求过于频繁，请稍后再试')
   })
 
-  it('keeps a plain resultText untouched', () => {
+    it('本地化未识别的英文运行期错误，并保留中文 resultText 原文', () => {
+    // P92-A：连接被拒绝曾原样回显裸英文，现在给中文原因 + 下一步。
     const result =
       'Post "http://127.0.0.1:9/v1/chat/completions": dial tcp 127.0.0.1:9: connect: connection refused'
-    expect(humanizeSessionError(result)).toBe(result)
+    const text = humanizeSessionError(result)
+    expect(text).toContain('无法连接模型服务或网关')
+    expect(text).toContain('重新发送')
+    expect(humanizeSessionError('模型返回内容为空，请重试')).toBe('模型返回内容为空，请重试')
   })
 
   it('only humanizes the first line when firstLineOnly is set', () => {

@@ -214,8 +214,13 @@ describe('ChatSession turn state', () => {
       runId: 'main',
       data: { status: 'failed', reason: 'model_error', resultText },
     })
-    expect(systemTexts(registry, 's1')).toEqual([resultText])
-    expect(registry.snapshot('s1').notice).toBe('任务失败：' + resultText)
+    // P92-A：resultText 仍是首选来源（不落到 reason 的 model_error 文案），但英文错误会本地化。
+    const texts = systemTexts(registry, 's1')
+    expect(texts).toHaveLength(1)
+    expect(texts[0]).toContain('无法连接模型服务或网关')
+    expect(texts[0]).toContain('重新发送')
+    expect(texts[0]).not.toContain('模型调用失败')
+    expect(registry.snapshot('s1').notice).toBe('任务失败：' + texts[0])
   })
 
   it('does not duplicate the visible error delivered before turn.terminal', async () => {
@@ -282,7 +287,10 @@ describe('ChatSession turn state', () => {
       data: { message: 'boom' },
     })
     expect(registry.snapshot('s1').turn).toBe('idle')
-    expect(registry.snapshot('s1').notice).toBe('任务已中断：boom')
+    // P92-A：未识别的英文消息不再裸回显，补中文原因与下一步。
+    const notice = registry.snapshot('s1').notice
+    expect(notice.startsWith('任务已中断：会话执行失败：boom')).toBe(true)
+    expect(notice).toContain('重新发送')
   })
 
   it('fail() ends a locally started turn', async () => {

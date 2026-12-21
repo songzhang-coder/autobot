@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.89] - 2026-12-22
+
+Usability and structure batch: unrecognised English runner errors in chat now explain the cause and next step in Chinese instead of surfacing raw text, and `internal/agentloop/session.go` was split with a turn-control sibling while its function and exported sets stayed unchanged.
+
+### Usability
+
+- `runnerFailureText()` (`apps/web/src/features/chat/session/runnerFailureText.ts`, new 46 lines) maps unmapped runner errors onto a Chinese cause plus next step: timeout → 模型或工具长时间没有响应（请求超时）；请重新发送…; connection refused / reset / EOF / TLS / dial tcp → 无法连接模型服务或网关（连接被拒绝/中断）；请确认网关进程在运行、网络可达，然后重新发送; 401 / 403 / permission denied → 登录状态或权限不足（保留原文）；请刷新页面重新登录，或换一个有权限的工作环境后再试; 429 → 请求过于频繁（被限流）；请稍等片刻后重新发送; ENOSPC → 工作区磁盘空间不足；请清理文件后重新发送; OOM / killed → 会话进程被系统终止；请缩小任务规模后重新发送（按词边界匹配，`boom` 这类含 OOM 子串的词不会误判）; canceled → 本次执行已被取消；如需继续请重新发送一条消息; 5xx → 网关暂时不可用（服务端错误）；请稍后重试; unknown English errors keep the raw text with a Chinese next-step suffix, Chinese text passes through unchanged, and blank errors never render `undefined`.
+- `sessionErrorText.ts` (43 → 48 lines) — `humanizeSessionErrorHeadline()` now falls back to `runnerFailureText(raw)` instead of returning raw English, and abort reason codes (`interrupted` / `aborted_streaming` / `aborted_tools`) pass through so the `任务已中断：` prefix is not wrapped twice. The real call path is `ChatSession.ts` → `chatSessionEvents.ts` (`resolveTerminalOutcome` / `resolveSessionErrorOutcome`) → `humanizeSessionError()`.
+- Tests: `runnerFailureText.test.ts` (new 40 lines / 5 tests / 15 assertions) went red first (module missing: 0 pass / 1 fail / 1 error) then green; `sessionErrorText.test.ts` (30 → 34 lines / 3 tests) went red first (1 fail / 7 expect) then green; wired run is 8 pass / 0 fail / 24 expect across 2 files. Three existing assertions that encoded the old raw-English passthrough were updated to the new Chinese output (`ChatSession.test.ts` 614 → 622 lines, `chatSessionEvents.test.ts` 204 → 207 lines); full web suite is 775 pass / 9 skip / 0 fail (2518 expect, 784 tests / 144 files).
+
+### Changed
+
+- Structure: `apps/server/internal/agentloop/session.go` **538 → 426 lines**; the steer / tool-cancel / end-turn / cancel-control block moved to `session_control.go` (122 lines). Behavior unchanged: symbol set diff 0 (34 = 34), exported identifiers unchanged (21 = 21), `gofmt -l` empty, `go vet` ok, and `go test -count=1 ./internal/agentloop/...` all ok; the full `go test -count=1 ./...` in `apps/server` is 36 ok packages (47 packages total, 11 with no test files, 0 failed).
+- Dependencies: no upgrades this batch. `bun audit` reports no vulnerabilities (180 packages checked); `bun outdated` lists no outdated packages. Open issues 4 (#14–#17) / PR 0 untouched; Dependabot alerts and traffic APIs returned 403 and are reported as-is.
+- Docs: version pins, quickstart / self-hosting / demo / roadmap examples and README (zh/en) updated to v0.2.89 (`pubspec.yaml` is `0.2.89+83`); bug report template placeholder bumped to `v0.2.89`.
+
 ## [0.2.88] - 2026-12-22
 
 Usability and structure batch: failed chat composer attachment uploads now explain the cause and next step in Chinese instead of surfacing the raw English error, and `internal/runner/process.go` was split with a process-lifecycle sibling while its function and exported sets stayed unchanged.
