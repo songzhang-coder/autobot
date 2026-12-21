@@ -1,0 +1,357 @@
+package nodes
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"autoai/agent/internal/common/httpx"
+	"autoai/agent/internal/common/v2proto"
+
+	"github.com/google/uuid"
+	"github.com/gorilla/websocket"
+)
+
+const (
+	closeReplaced            = 4001
+	closeAuthRevoked         = 4002
+	closeUnsupportedVersion  = 4003
+	closeHeartbeatTimeout    = 4004
+	closePolicyViolation     = 1008
+	closeReasonReplaced      = "replaced"
+	closeReasonAuthRevoked   = "auth_revoked"
+	closeReasonHelloTimeout  = "hello_timeout"
+	closeReasonUnsupported   = "unsupported_version"
+	closeReasonHeartbeatTO   = "heartbeat_timeout"
+	closeReasonProtocolError = "protocol_error"
+)
+
+// wsConn 是一条 /ws/v2/node 连接：写操作串行化，Close 幂等。
+type wsConn struct {
+	conn   *websocket.Conn
+	mu     sync.Mutex
+	closed bool
+	nodeID string
+}
+
+func (c *wsConn) Send(frame []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return errors.New("connection closed")
+	}
+	_ = c.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return c.conn.WriteMessage(websocket.TextMessage, frame)
+}
+
+func (c *wsConn) Close(code int, reason string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return
+	}
+	c.closed = true
+	_ = c.conn.WriteControl(websocket.CloseMessage,
+		websocket.FormatCloseMessage(code, reason), time.Now().Add(2*time.Second))
+	_ = c.conn.Close()
+}
+
+func bearerToken(header string) string {
+	raw := strings.TrimSpace(header)
+	if len(raw) < len("Bearer ") || !strings.EqualFold(raw[:len("Bearer ")], "Bearer ") {
+		return ""
+	}
+	return strings.TrimSpace(raw[len("Bearer "):])
+}
+
+func dbCtx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 5*time.Second)
+}
+
+func numberToInt(v any) (int, bool) {
+	switch n := v.(type) {
+	case float64:
+		if math.IsNaN(n) || math.IsInf(n, 0) || n != math.Trunc(n) {
+			return 0, false
+		}
+		return int(n), true
+	case int:
+		return n, true
+	case int64:
+		return int(n), true
+	default:
+		return 0, false
+	}
+}
+
+func stringList(v any) []string {
+	arr, ok := v.([]any)
+	if !ok {
+		return nil
+	}
+	out := make([]string, 0, len(arr))
+	for _, item := range arr {
+		if s, ok := item.(string); ok {
+			if s = strings.TrimSpace(s); s != "" {
+				out = append(out, s)
+			}
+		}
+	}
+	return out
+}
+
+func truncateField(v string, max int) string {
+	v = strings.TrimSpace(v)
+	if len(v) > max {
+		return v[:max]
+	}
+	return v
+}
+
+func (m *Module) sendEnvelope(wc *wsConn, msgType v2proto.MessageType, nodeID string, data map[string]any) error {
+	if data == nil {
+		data = map[string]any{}
+	}
+	env := &v2proto.Envelope{
+		V:      v2proto.ProtocolVersion,
+		Type:   msgType,
+		ID:     uuid.NewString(),
+		TS:     time.Now().UTC().Format(time.RFC3339),
+		NodeID: nodeID,
+		Data:   data,
+	}
+	raw, err := v2proto.Encode(env)
+	if err != nil {
+		return err
+	}
+	return wc.Send(raw)
+}
+
+func (m *Module) sendReject(wc *wsConn, nodeID, reason, message string, supported []int) {
+	data := map[string]any{"reason": reason, "message": message}
+	if len(supported) > 0 {
+		data["supportedVersions"] = supported
+	}
+	if nodeID == "" {
+		nodeID = "unknown"
+	}
+	_ = m.sendEnvelope(wc, v2proto.MsgNodeReject, nodeID, data)
+}
+
+// handleNodeWS 是 /ws/v2/node 的握手与读循环（仅 WS_V2_NODE=1 时注册）。
+func (m *Module) handleNodeWS(w http.ResponseWriter, r *http.Request) {
+	headerToken := bearerToken(r.Header.Get("Authorization"))
+	var headerAuth TokenAuth
+	if headerToken != "" {
+		auth, err := m.store.VerifyToken(r.Context(), headerToken)
+		if err != nil {
+			// 令牌无效在 HTTP Upgrade 前返回 401；不返回具体原因与令牌内容。
+			httpx.Error(w, http.StatusUnauthorized, errors.New("invalid node token"))
+			return
+		}
+		headerAuth = auth
+	}
+	rawConn, err := m.upgrader.Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	wc := &wsConn{conn: rawConn}
+	defer func() {
+		wc.Close(closePolicyViolation, closeReasonProtocolError)
+	}()
+
+	// 1) 握手首帧：必须在 HelloTimeout 内发 node.hello。
+	rawConn.SetReadLimit(int64(v2proto.MaxFrameBytes))
+	_ = rawConn.SetReadDeadline(time.Now().Add(m.opts.HelloTimeout))
+	msgType, raw, err := rawConn.ReadMessage()
+	if err != nil {
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			wc.Close(closePolicyViolation, closeReasonHelloTimeout)
+		}
+		return
+	}
+	if msgType != websocket.TextMessage {
+		m.sendReject(wc, "", "invalid_json", "binary frames are not supported", nil)
+		wc.Close(closePolicyViolation, closeReasonProtocolError)
+		return
+	}
+	hello, perr := v2proto.Decode(raw)
+	if perr != nil {
+		code := v2proto.ErrorCode(perr)
+		supported := []int(nil)
+		if code == "unsupported_version" {
+			supported = []int{v2proto.ProtocolVersion}
+		}
+		m.sendReject(wc, "", code, perr.Error(), supported)
+		if code == "unsupported_version" {
+			wc.Close(closeUnsupportedVersion, closeReasonUnsupported)
+		} else {
+			wc.Close(closePolicyViolation, closeReasonProtocolError)
+		}
+		return
+	}
+	if hello.Type != v2proto.MsgNodeHello {
+		m.sendReject(wc, hello.NodeID, "unexpected_message", "first frame must be node.hello", nil)
+		wc.Close(closePolicyViolation, closeReasonProtocolError)
+		return
+	}
+
+	// 2) 鉴权：Bearer 头优先，否则接受首帧 node.hello.data.auth。
+	nodeAuth := headerAuth
+	if nodeAuth.TokenID == "" {
+		rawAuth, _ := hello.Data["auth"].(string)
+		rawAuth = strings.TrimSpace(rawAuth)
+		if rawAuth == "" {
+			m.sendReject(wc, hello.NodeID, "unauthorized", "node token is required", nil)
+			wc.Close(closeAuthRevoked, closeReasonAuthRevoked)
+			return
+		}
+		parsed, err := m.store.VerifyToken(r.Context(), rawAuth)
+		if err != nil {
+			m.sendReject(wc, hello.NodeID, "unauthorized", "invalid node token", nil)
+			wc.Close(closeAuthRevoked, closeReasonAuthRevoked)
+			return
+		}
+		nodeAuth = parsed
+	}
+	if hello.NodeID != nodeAuth.NodeID {
+		m.sendReject(wc, hello.NodeID, "node_id_mismatch", "hello.nodeId does not match token node", nil)
+		wc.Close(closePolicyViolation, "node_id_mismatch")
+		return
+	}
+
+	// 3) 协议版本与能力协商。
+	protoVer, ok := numberToInt(hello.Data["protocolVersion"])
+	if !ok || protoVer != v2proto.ProtocolVersion {
+		m.sendReject(wc, hello.NodeID, "unsupported_version",
+			fmt.Sprintf("protocolVersion %d not supported", protoVer), []int{v2proto.ProtocolVersion})
+		wc.Close(closeUnsupportedVersion, closeReasonUnsupported)
+		return
+	}
+	clientCaps := stringList(hello.Data["capabilities"])
+	features, err := v2proto.NegotiateCapabilities(m.opts.ServerCapabilities, clientCaps)
+	if err != nil {
+		m.sendReject(wc, hello.NodeID, v2proto.ErrorCode(err), err.Error(), nil)
+		wc.Close(closePolicyViolation, closeReasonProtocolError)
+		return
+	}
+	platform, _ := hello.Data["platform"].(string)
+	nodeVersion, _ := hello.Data["nodeVersion"].(string)
+	upsertCtx, cancel := dbCtx()
+	err = m.store.UpsertOnHello(upsertCtx, hello.NodeID, HelloInfo{
+		Platform:        truncateField(platform, 128),
+		Version:         truncateField(nodeVersion, 128),
+		ProtocolVersion: protoVer,
+		Capabilities:    features,
+	})
+	cancel()
+	if err != nil {
+		m.sendReject(wc, hello.NodeID, "unknown_node", "node not registered", nil)
+		wc.Close(closePolicyViolation, closeReasonProtocolError)
+		return
+	}
+
+	// 4) 单节点单连接：先登记新连接，再踢旧连接（旧连接清理时不会误删新连接）。
+	wc.nodeID = hello.NodeID
+	old := m.hub.Register(hello.NodeID, nodeAuth.TokenID, wc)
+	if old != nil {
+		old.Close(closeReplaced, closeReasonReplaced)
+	}
+	welcomeData := map[string]any{
+		"protocolVersion": v2proto.ProtocolVersion,
+		"heartbeatSec":    m.opts.HeartbeatSec,
+		"features":        features,
+		"maxFrameBytes":   v2proto.MaxFrameBytes,
+		"rateLimitPerSec": m.opts.RateLimitPerSec,
+		"assignedBots":    []string{},
+	}
+	if err := m.sendEnvelope(wc, v2proto.MsgNodeWelcome, hello.NodeID, welcomeData); err != nil {
+		m.finishConnection(hello.NodeID, wc, 0, "")
+		return
+	}
+	if m.ctx != nil && m.ctx.Logger != nil {
+		m.ctx.Logger.Info("v2 node connected",
+			"nodeId", hello.NodeID, "tokenPrefix", nodeAuth.TokenPrefix,
+			"platform", truncateField(platform, 64), "version", truncateField(nodeVersion, 64),
+			"features", features)
+	}
+	m.readLoop(wc, hello.NodeID)
+}
+
+func (m *Module) finishConnection(nodeID string, wc *wsConn, closeCode int, closeReason string) {
+	if m.hub.RemoveIfCurrent(nodeID, wc) {
+		ctx, cancel := dbCtx()
+		_ = m.store.SetOnline(ctx, nodeID, false)
+		cancel()
+		if closeCode != 0 {
+			wc.Close(closeCode, closeReason)
+		} else {
+			wc.Close(closePolicyViolation, closeReasonProtocolError)
+		}
+	}
+}
+
+func (m *Module) readLoop(wc *wsConn, nodeID string) {
+	for {
+		_ = wc.conn.SetReadDeadline(time.Now().Add(m.opts.HeartbeatTimeout))
+		msgType, raw, err := wc.conn.ReadMessage()
+		if err != nil {
+			var ne net.Error
+			if errors.As(err, &ne) && ne.Timeout() {
+				m.finishConnection(nodeID, wc, closeHeartbeatTimeout, closeReasonHeartbeatTO)
+				return
+			}
+			// 客户端正常关闭/被替换/连接断开：仅在仍是当前连接时标记离线。
+			m.finishConnection(nodeID, wc, 0, "")
+			return
+		}
+		if msgType != websocket.TextMessage {
+			m.sendReject(wc, nodeID, "invalid_json", "binary frames are not supported", nil)
+			m.finishConnection(nodeID, wc, closePolicyViolation, closeReasonProtocolError)
+			return
+		}
+		env, perr := v2proto.Decode(raw)
+		if perr != nil {
+			m.sendReject(wc, nodeID, v2proto.ErrorCode(perr), perr.Error(), nil)
+			m.finishConnection(nodeID, wc, closePolicyViolation, closeReasonProtocolError)
+			return
+		}
+		if env.NodeID != nodeID {
+			m.sendReject(wc, nodeID, "node_id_mismatch", "nodeId does not match connection", nil)
+			m.finishConnection(nodeID, wc, closePolicyViolation, "node_id_mismatch")
+			return
+		}
+		switch env.Type {
+		case v2proto.MsgNodeHeartbeat:
+			ctx, cancel := dbCtx()
+			if err := m.store.TouchHeartbeat(ctx, nodeID); err != nil && m.ctx != nil && m.ctx.Logger != nil {
+				m.ctx.Logger.Warn("v2 node heartbeat update failed", "nodeId", nodeID, "error", err)
+			}
+			cancel()
+		case v2proto.MsgPing:
+			data := map[string]any{}
+			if nonce, ok := env.Data["nonce"]; ok && nonce != nil {
+				data["nonce"] = nonce
+			}
+			if err := m.sendEnvelope(wc, v2proto.MsgPong, nodeID, data); err != nil {
+				m.finishConnection(nodeID, wc, 0, "")
+				return
+			}
+		case v2proto.MsgPong:
+			ctx, cancel := dbCtx()
+			_ = m.store.TouchHeartbeat(ctx, nodeID)
+			cancel()
+		case v2proto.MsgNodeHello:
+			// 重复 hello：忽略（握手已完成）。
+		default:
+			// M3.2 只完成身份与握手；bot/provider/turn/sync 业务帧由后续切片在 hub 上消费。
+		}
+	}
+}

@@ -25,6 +25,7 @@ import (
 	"autoai/agent/internal/kernel"
 	"autoai/agent/internal/live"
 	"autoai/agent/internal/llmconfig"
+	"autoai/agent/internal/nodes"
 	"autoai/agent/internal/plugingit"
 	"autoai/agent/internal/runtimepkg"
 	"autoai/agent/internal/secretbox"
@@ -88,6 +89,12 @@ func main() {
 	})
 	authMod := auth.NewModule()
 	llmConfigMod := llmconfig.NewModule()
+	var nodesMod *nodes.Module
+	if cfg.V2Node {
+		nodesMod = nodes.NewModule(nodes.Options{Enabled: true, HeartbeatSec: cfg.V2NodeHeartbeatSec})
+	} else {
+		nodesMod = nodes.NewModule(nodes.Options{Enabled: false, HeartbeatSec: cfg.V2NodeHeartbeatSec})
+	}
 	deskMod := desktop.NewModule(deskManager, runtimeManager)
 	deskMod.SetFleetHost(runtimeManager.LinuxHost())
 	deskMod.SetBuildVersion(version)
@@ -95,6 +102,7 @@ func main() {
 	modules := []app.AppModule{
 		authMod,
 		llmConfigMod,
+		nodesMod,
 		botsMod,
 		session.NewModule(pluginKernel),
 		runtimeMod,

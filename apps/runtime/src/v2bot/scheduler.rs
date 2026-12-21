@@ -606,6 +606,7 @@ mod tests {
             context: super::super::context::ContextPolicy::default(),
             memory_file: "MEMORY.md".into(),
             log_json: false,
+            node: super::super::config::NodeConfig::default(),
             bots: Vec::new(),
             llm: super::super::config::LlmConfig {
                 base_url: "https://a".into(),

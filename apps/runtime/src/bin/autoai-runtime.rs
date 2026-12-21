@@ -562,6 +562,10 @@ fn print_usage() {
     eprintln!("  --v2-doctor [--config PATH]  离线自检（配置/DB/workspace/curl/LLM/锁），全 PASS 退出 0，否则 1");
     eprintln!("  --v2-log-json  把 v2bot 唤醒日志输出为单行 JSON（等价 v2bot.logJson=true；不打印密钥）");
   }
+  #[cfg(feature = "v2-node")]
+  {
+    eprintln!("  --v2-node --config PATH  连接 v2 节点通道（hello 握手后心跳保活；令牌从环境变量或 0600 文件读取，不打印）");
+  }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -620,6 +624,10 @@ fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
       #[cfg(feature = "v2-bot")]
       "--v2-init" | "--v2-check-config" | "--v2-daemon" | "--v2-sessions" | "--v2-status"
       | "--v2-doctor" => {
+        out.command = Some(arg.to_string());
+      }
+      #[cfg(feature = "v2-node")]
+      "--v2-node" => {
         out.command = Some(arg.to_string());
       }
       #[cfg(feature = "v2-bot")]
@@ -1107,6 +1115,77 @@ fn dispatch_cli(command: &str, cli: &CliOptions) -> ! {
     "--v2-doctor" => {
       dispatch_doctor(cli);
     }
+    #[cfg(feature = "v2-node")]
+    "--v2-node" => {
+      let Some(path) = cli.config.as_deref() else {
+        eprintln!("autoai-runtime: --v2-node requires --config PATH");
+        std::process::exit(2);
+      };
+      let cfg = match autoai_runtime::v2bot::config::V2BotConfig::load_from_file(
+        std::path::Path::new(path),
+        true,
+      ) {
+        Ok(Some(cfg)) => cfg,
+        Ok(None) => {
+          eprintln!("autoai-runtime: --v2-node 配置缺少 v2bot 段: {path}");
+          std::process::exit(2);
+        }
+        Err(err) => {
+          eprintln!("autoai-runtime: --v2-node 读取配置失败: {err}");
+          std::process::exit(2);
+        }
+      };
+      if !cfg.node.enabled {
+        eprintln!("autoai-runtime: --v2-node 需要 v2bot.node.enabled=true");
+        std::process::exit(2);
+      }
+      let node_id = match compute_device_id() {
+        Ok(id) => id,
+        Err(err) => {
+          eprintln!("autoai-runtime: --v2-node 计算 deviceId 失败: {err}");
+          std::process::exit(2);
+        }
+      };
+      let token = match autoai_runtime::v2bot::node::resolve_token(&cfg.node) {
+        Ok(Some(token)) => token,
+        Ok(None) => {
+          eprintln!(
+            "autoai-runtime: --v2-node 缺少节点令牌（请设置 {} 或用 0600 的 tokenFile）",
+            cfg.node.token_env
+          );
+          std::process::exit(2);
+        }
+        Err(err) => {
+          eprintln!("autoai-runtime: {err}");
+          std::process::exit(2);
+        }
+      };
+      println!(
+        "autoai-runtime: v2-node starting nodeId={node_id} url={} token=configured",
+        cfg.node.url
+      );
+      let mut client = autoai_runtime::v2bot::node::NodeClient::new(
+        cfg.node.clone(),
+        node_id,
+        token,
+        Box::new(autoai_runtime::v2bot::node::WsConnector),
+      );
+      match client.run_forever(None) {
+        Ok(summary) => {
+          println!(
+            "autoai-runtime: v2-node exited sessions={} connectFailures={} lastError={}",
+            summary.sessions,
+            summary.connect_failures,
+            summary.last_error.as_deref().unwrap_or("-")
+          );
+          std::process::exit(0);
+        }
+        Err(err) => {
+          eprintln!("autoai-runtime: v2-node stopped: {err}");
+          std::process::exit(1);
+        }
+      }
+    }
     #[cfg(feature = "v2-bot")]
     "--v2-daemon" => {
       let Some(path) = cli.config.as_deref() else {
@@ -1370,6 +1449,23 @@ mod tests {
     let cli = parse_cli(&args(&["--v2-selftest", "--v2-log-json", "--config", "/tmp/c.json"])).unwrap();
     assert_eq!(cli.command.as_deref(), Some("--v2-selftest"));
     assert!(cli.log_json);
+  }
+
+  #[cfg(feature = "v2-node")]
+  #[test]
+  fn parse_cli_accepts_v2_node_with_feature() {
+    let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let cli = parse_cli(&args(&["--v2-node", "--config", "/tmp/c.json"])).unwrap();
+    assert_eq!(cli.command.as_deref(), Some("--v2-node"));
+    assert_eq!(cli.config.as_deref(), Some("/tmp/c.json"));
+  }
+
+  #[cfg(all(feature = "v2-bot", not(feature = "v2-node")))]
+  #[test]
+  fn v2_node_is_unknown_without_v2_node_feature() {
+    let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let err = parse_cli(&args(&["--v2-node", "--config", "/tmp/c.json"])).unwrap_err();
+    assert!(err.contains("unknown argument"), "{err}");
   }
 
     #[cfg(not(feature = "v2-bot"))]
