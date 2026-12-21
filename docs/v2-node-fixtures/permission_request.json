@@ -1,0 +1,18 @@
+{
+  "v": 2,
+  "type": "permission.request",
+  "id": "00000000-0000-4000-8000-000000000010",
+  "ts": "2026-12-21T15:00:00Z",
+  "nodeId": "rt-6c2112a44e224a4e",
+  "botId": "bot-1",
+  "sessionId": "s-1",
+  "data": {
+    "requestId": "perm-1",
+    "tool": "exec",
+    "argv": [
+      "echo",
+      "hi"
+    ],
+    "reason": "exec disabled"
+  }
+}

@@ -193,6 +193,7 @@ dependencies = [
  "rusqlite",
  "rustls",
  "screencapturekit",
+ "serde",
  "serde_json",
  "sha2",
  "time",

@@ -1,0 +1,20 @@
+{
+  "v": 2,
+  "type": "provider.config",
+  "id": "00000000-0000-4000-8000-000000000006",
+  "ts": "2026-12-21T15:00:00Z",
+  "nodeId": "rt-6c2112a44e224a4e",
+  "data": {
+    "providerId": "prov-1",
+    "configVersion": 1,
+    "protocol": "openai-chat",
+    "baseUrl": "http://127.0.0.1:18090/v1",
+    "model": "mock-b1",
+    "authScheme": "bearer",
+    "sealed": {
+      "apiKey": "nv1:AAAAAAAAAAAAAAAA:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB",
+      "authToken": "nv1:AAAAAAAAAAAAAAAA:CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+    },
+    "keyVersion": 1
+  }
+}

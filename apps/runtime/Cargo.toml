@@ -24,7 +24,9 @@ x11 = ["dep:x11rb"]
 audio = ["dep:cpal"]
 linux-audio = ["audio"]
 # v2 bot 宿主（M1 起）：本地 SQLite + 调度 + 最小 agentloop。v0.2.x 不启用时零影响。
-v2-bot = ["dep:rusqlite", "dep:time"]
+v2-bot = ["dep:rusqlite", "dep:time", "dep:serde"]
+# v2-node（M3 起）：网关↔runtime 节点连接；M3.1 先定义 feature，M3.2 起启用 WS 客户端依赖。
+v2-node = ["v2-bot"]
 
 [dependencies]
 base64 = "0.22"
@@ -51,7 +53,9 @@ bytes = { version = "1", optional = true }
 tokio-util = { version = "0.7", optional = true, features = ["rt"] }
 rusqlite = { version = "0.44.0", features = ["bundled"], optional = true }
 # 仅用于 v2 日志/selftest 的 RFC3339 格式化（0.3.55 已在 Cargo.lock 中）。
-time = { version = "0.3.55", features = ["formatting"], optional = true }
+time = { version = "0.3.55", features = ["formatting", "parsing"], optional = true }
+# M3.1：v2-node 协议信封（derive 序列化；serde 1.0.229 已在 Cargo.lock 中）。
+serde = { version = "1", features = ["derive"], optional = true }
 
 [target.'cfg(target_os = "android")'.dependencies]
 png = "0.17"

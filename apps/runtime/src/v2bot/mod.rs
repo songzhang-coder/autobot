@@ -11,6 +11,7 @@ pub mod db;
 pub mod llm;
 pub mod onboarding;
 pub mod outbox;
+pub mod protocol;
 pub mod scheduler;
 pub mod selftest;
 pub mod status;

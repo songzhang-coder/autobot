@@ -1,0 +1,24 @@
+{
+  "v": 2,
+  "type": "node.hello",
+  "id": "00000000-0000-4000-8000-000000000001",
+  "ts": "2026-12-21T15:00:00Z",
+  "nodeId": "rt-6c2112a44e224a4e",
+  "data": {
+    "protocolVersion": 2,
+    "nodeVersion": "0.2.81",
+    "platform": "linux-x64",
+    "capabilities": [
+      "bot.host",
+      "provider.push",
+      "session.sync"
+    ],
+    "bots": [
+      "bot-1"
+    ],
+    "resumeCursor": {
+      "botId": "bot-1",
+      "lastAckedOutboxId": 0
+    }
+  }
+}

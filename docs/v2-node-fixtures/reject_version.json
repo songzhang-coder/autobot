@@ -1,0 +1,14 @@
+{
+  "v": 2,
+  "type": "node.reject",
+  "id": "00000000-0000-4000-8000-000000000003",
+  "ts": "2026-12-21T15:00:00Z",
+  "nodeId": "rt-6c2112a44e224a4e",
+  "data": {
+    "reason": "unsupported_version",
+    "supportedVersions": [
+      2
+    ],
+    "message": "protocolVersion 1 not supported"
+  }
+}

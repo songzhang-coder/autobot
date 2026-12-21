@@ -1,0 +1,17 @@
+{
+  "v": 2,
+  "type": "turn.prompt",
+  "id": "00000000-0000-4000-8000-000000000007",
+  "ts": "2026-12-21T15:00:00Z",
+  "nodeId": "rt-6c2112a44e224a4e",
+  "botId": "bot-1",
+  "sessionId": "s-1",
+  "idempotencyKey": "bot-1:s-1:0001",
+  "data": {
+    "botId": "bot-1",
+    "sessionId": "s-1",
+    "text": "你好，汇报一下待办",
+    "trigger": "web",
+    "idempotencyKey": "bot-1:s-1:0001"
+  }
+}

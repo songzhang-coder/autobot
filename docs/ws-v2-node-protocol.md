@@ -1,0 +1,157 @@
+# WS v2-node 协议（网关 ↔ runtime）
+
+本协议是 v2 分支新增的**控制面**通道 `/ws/v2/node`，用于网关向 runtime 下发 bot 分配/配置、模型服务商凭据加密载荷，以及 runtime 在线接收 `turn.prompt` 并回传 `turn.event`。浏览器使用的 v4 协议（`docs/ws-v4-protocol.md`）与 v1 执行面 `/ws/device` 均**不变**；runtime 仍可用 `/ws/device` 提供远控执行面（M3-D8：`/ws/v2/node` 由网关环境变量 `WS_V2_NODE=1` 开启，默认关闭）。
+
+- 协议主版本：`v = 2`（信封字段 `v`）
+- 单帧上限：`1048576` 字节（1 MiB，按 UTF-8 编码后 JSON 字节数）
+- 共享 fixtures：`docs/v2-node-fixtures/*.json`（12 个；Go 与 Rust 两侧测试读取同一目录解码对比）
+- 双端实现：Go `apps/server/internal/common/v2proto/envelope.go`；Rust `apps/runtime/src/v2bot/protocol.rs`
+
+## 1. 信封
+
+```json
+{
+  "v": 2,
+  "type": "node.hello",
+  "id": "00000000-0000-4000-8000-000000000001",
+  "ts": "2026-12-21T15:00:00Z",
+  "nodeId": "rt-6c2112a44e224a4e",
+  "botId": "bot-1",
+  "sessionId": "s-1",
+  "seq": 12,
+  "ack": false,
+  "idempotencyKey": "bot-1:s-1:0001",
+  "data": {}
+}
+```
+
+| 字段 | 必填 | 说明 |
+|---|---|---|
+| `v` | 是 | 协议主版本，必须为 `2`；否则 `unsupported_version` |
+| `type` | 是 | 消息类型（见 §2 白名单）；未知类型 **整帧拒绝** `unknown_type` |
+| `id` | 是 | 消息唯一 id（UUID）；1–128 字符、不含空白 |
+| `ts` | 是 | 发送时间，RFC3339（UTC，`Z` 或带偏移） |
+| `nodeId` | 是 | 节点标识：直接复用 runtime 稳定 `deviceId`（`rt-` + sha256 前 16 hex）。1–128 字符、不含空白 |
+| `botId` | 可选 | 与某个 bot 相关的消息必带 |
+| `sessionId` | 可选 | 与某会话相关的消息必带 |
+| `seq` | 可选 | 同方向/同业务流的单调序号（`>= 0`）；负数 `invalid_seq` |
+| `ack` | 可选 | 仅需要显式确认的帧使用；默认 `false`（编码时 `false` 不输出） |
+| `idempotencyKey` | 可选 | 业务幂等键（见 §8） |
+| `data` | 是 | JSON **对象**（不能是数组/null/字符串）；缺失或非对象 `invalid_data` |
+
+## 2. 消息类型（白名单）
+
+| 方向 | `type` | 用途 | `data` 关键字段 |
+|---|---|---|---|
+| runtime→gw | `node.hello` | 首帧注册：协议版本、节点版本、能力、bot 列表、续传游标 | `protocolVersion`, `nodeVersion`, `platform`, `capabilities[]`, `bots[]`, `resumeCursor{botId,lastAckedOutboxId}` |
+| runtime→gw | `node.heartbeat` | 心跳/续租（默认 20s） | `lastSeenAt?` |
+| gw→runtime | `node.welcome` | 协商成功：心跳间隔、能力交集、限流、已分配 bot | `protocolVersion`, `heartbeatSec`, `features[]`, `maxFrameBytes`, `rateLimitPerSec`, `assignedBots[]` |
+| gw→runtime | `node.reject` | 拒绝握手/鉴权失败 | `reason`, `supportedVersions[]`, `message` |
+| gw→runtime | `bot.assign` | 把 bot 分配给该节点（整包配置） | `botId`, `configVersion`, `bot{name,enabled,model,wakeText,wakeCron[],tools,context}` |
+| gw→runtime | `bot.revoke` | 撤销 bot 分配 | `botId`, `reason` |
+| gw→runtime | `bot.config` | bot 配置增量（`configVersion` 严格递增） | `botId`, `configVersion`, `patch{}` |
+| gw→runtime | `provider.config` | 下发模型服务商配置与加密凭据 | `providerId`, `configVersion`, `protocol`, `baseUrl`, `model`, `authScheme`, `sealed{apiKey,authToken}`, `keyVersion` |
+| gw→runtime | `provider.revoke` | 撤销服务商配置 | `providerId`, `reason` |
+| gw→runtime | `turn.prompt` | 在线触发一轮模型执行 | `botId`, `sessionId?`, `text`, `trigger`, `idempotencyKey` |
+| gw→runtime | `turn.cancel` | 取消进行中的 turn | `botId`, `sessionId`, `runId` |
+| gw→runtime | `permission.response` | 人工权限答复（浏览器转发留 M4） | `requestId`, `decision`, `by?` |
+| runtime→gw | `turn.event` | turn 过程事件（对齐 v4 item 生命周期与 terminal） | `eventId`, `runId`, `seq`, `kind`, `type`, `data{}` |
+| runtime→gw | `permission.request` | 需要确认的权限请求（M3 本地策略响应） | `requestId`, `tool`, `argv?`, `reason?` |
+| runtime→gw | `bot.state` | bot 运行态 | `botId`, `state`, `nextWakeAt?`, `lastWakeAt?`, `retryCount`, `configVersion` |
+| runtime→gw | `schedule.report` | 本地计划展示（不覆盖本地调度） | `botId`, `nextWakeAt?`, `retryCount`, `sleepUntil?` |
+| runtime→gw | `sync.push` | 离线 outbox 批量上送 | `botId`, `cursor`, `events[{eventId,type,seq,payload}]` |
+| gw→runtime | `sync.pull` | 拉取缺失区间（M3 占位，M4 扩展） | `botId`, `afterSeq`, `limit` |
+| 双向 | `sync.ack` | 游标确认（单调） | `botId`, `cursor`, `ackedIds[]` |
+| 双向 | `ping` / `pong` | 保活 | `nonce?` |
+
+## 3. 能力协商
+
+- `CAPABILITIES`（规范顺序）：`bot.host`、`bot.offline`、`provider.push`、`channel.relay`、`session.sync`。
+- `bot.host` 为必须能力；协商结果 = 双方都支持且在能力表内的项，按规范顺序输出；缺少 `bot.host` 返回 `missing_capability`（握手阶段回 `node.reject`）。
+- 未知能力位被忽略（便于前向兼容）。
+
+## 4. 校验规则与错误码
+
+| 错误码 | 触发条件 |
+|---|---|
+| `frame_too_large` | 原始字节数 > 1 MiB |
+| `invalid_json` | 非法 JSON / 根不是对象 |
+| `unsupported_version` | `v` 缺失或 != 2 |
+| `unknown_type` | `type` 不在白名单 |
+| `missing_id` | `id` 缺失或空白 |
+| `missing_node_id` | `nodeId` 缺失或空白 |
+| `invalid_field` | `id`/`nodeId` 超长或含空白；`seq`/`ack`/可选字符串类型错误；1–128 字符限制 |
+| `invalid_data` | `data` 缺失、为 null、不是 JSON 对象 |
+| `invalid_ts` | `ts` 缺失或非 RFC3339 |
+| `invalid_seq` | `seq < 0` |
+| `missing_capability` | 能力协商缺少 `bot.host` |
+
+- 错误对象仅包含错误码与字段名，不包含任何凭据/密文。
+- 脱敏辅助 `Redact`：敏感键（`apiKey`/`authToken`/`token`/`key`/`secret`/`password`/`authorization`，忽略大小写与 `_`/`-`）下的值若不是以 `nv1:` 开头则替换为 `"***"`；`nv1:` 密文保留以便排障；非敏感字段原样。两侧实现与测试一致（`RedactValue`/`RedactEnvelope`、`redact_value`/`Envelope::redacted`）。
+
+## 5. 连接与鉴权
+
+- 端点：`GET /ws/v2/node`（WebSocket，子协议无额外要求），仅在网关 `WS_V2_NODE=1` 时注册；未开启返回 404。
+- 鉴权：`Authorization: Bearer <node_token>`，或首帧 `node.hello.data.auth`；`node_token` 明文只在签发 API 响应出现一次，网关库内只存 `SHA-256(token)` 与 `token_prefix`（前 8 字符）。日志/审计只记前缀。
+- 握手：连接建立后 10s 内必须发 `node.hello`，否则服务端关闭；网关校验 `protocolVersion == 2`：
+  - 成功 → `node.welcome`（`heartbeatSec=20`、`features[]`、`maxFrameBytes=1048576`、`rateLimitPerSec=50`、`assignedBots[]`）；
+  - 版本不支持 → `node.reject{reason:"unsupported_version",supportedVersions:[2]}` 后关闭；token 无效在 HTTP Upgrade 前返回 401。
+- 心跳：runtime 每 20s 发 `node.heartbeat`；网关 60s 未收到心跳断开。任一方可发 `ping`，对端回 `pong`。
+- 单节点单连接：同一 `nodeId` 新连接建立时，网关踢掉旧连接（close code `4001`，reason `replaced`）；服务端映射以新连接为准。
+- 关闭码约定（应用层）：`4001 replaced`、`4002 auth_revoked`、`4003 unsupported_version`、`4004 heartbeat_timeout`。
+
+## 6. bot 分配与配置
+
+- `nodeId` 复用 runtime `deviceId`（`rt-<16hex>`）；`runtime_nodes.id` 为 UUID（M3-D4）。
+- `bot.assign.data`：`{botId, configVersion, bot{name,enabled,model,wakeText,wakeCron:[{id,expr,tz,text}],tools:{allowWrite,allowListDir,allowStat,exec:{enabled,allow,timeoutSec?,maxOutputBytes?,path?}},context:{maxChars,toolResultChars,memoryMaxChars,titleMaxChars}}}`；字段与 runtime 本地 v2bot 配置一致。
+- `bot.config.data`：`{botId, configVersion, patch{...}}`；`configVersion` 必须严格递增，旧版本 runtime 忽略并回 `bot.state` 标记。
+- `bot.revoke.data`：`{botId, reason}`；runtime 停止该 bot 调度但保留会话/消息。
+- 租约（M3-D5）：心跳 20s、租约 90s；节点离线超租约后网关允许重新指派；runtime 对 `source='gateway'` 的 bot 在租约过期后暂停调度，本地 `source='local'` bot 不受影响。
+
+## 7. 模型凭据加密载荷（`provider.config`）
+
+- 格式（M3-D3 定稿）：`nv1:<base64(12B random nonce)>:<base64(ciphertext||16B tag)>`，算法 AES-256-GCM。
+- 会话密钥派生：`HKDF-SHA256(ikm=rawNodeToken, salt=nodeId, info="autobot-v2-node-session-v1")` → 32 字节 key；仅存于网关连接内存（不落库、不写日志），断线即丢，重连重新派生。
+- AAD：`node:<nodeId>:provider:<providerId>:<field>`（`field` 为 `apiKey` 或 `authToken`）。
+- `provider.config.data`：`{providerId, configVersion, protocol:"openai-chat", baseUrl, model, authScheme:"bearer", sealed:{apiKey:"nv1:…",authToken:"nv1:…"}, keyVersion}`；`authToken` 为空时字段可省略。
+- runtime 本地存储：`providers` 表只存 `nv1:` 密文 + 非敏感元数据（protocol/baseUrl/model/providerId）；解锁密钥由 node token 再派生 `HKDF(token, info="autobot-v2-provider-v1")`；token 不写 DB。
+- 禁止输出：明文 key/token、任何 `nv1:` 密文不得进入日志、status、outbox、audit、dump（协议帧与本地加密列除外）。
+- 离线兜底（D2）：无 node 连接或未收到 provider 下发时，runtime 使用本地 `llm.apiKey`/`apiKeyEnv`；两者并存时 gateway provider 优先（按 bot.model 匹配，匹配不到回退本地）。
+
+## 8. turn 与事件
+
+- `turn.prompt.data`：`{botId, sessionId?, text, trigger:"web", idempotencyKey}`；`idempotencyKey` 规则：`<botId>:<sessionId>:<uuid>`（外部渠道可用渠道消息 id），网关 `node_outbox` 唯一约束 `(node_id, idempotency_key)`，runtime `processed_prompts` 去重。
+- `turn.event.data`：`{eventId, runId, seq, kind, type, data}`，`kind ∈ snapshot|delta|terminal`，`type` 取 v4 事件名（`item.started`/`item.delta`/`item.completed`/`turn.terminal`/`permission.request` 等），`eventId`/`runId`/`seq` 与 v4 同语义（M4 翻译层可直接映射）；信封 `seq` 镜像同一 run 的序号。
+- 断线期间 `turn.event` 写入 runtime 本地 `outbox`（`eventId` 为业务键），重连后 `sync.push` 批量上送，网关按 `eventId` 去重并回 `sync.ack{cursor}`，runtime `mark_sent`。
+- 丢失语义：超限时只保 terminal 事件，中间 delta 允许丢弃（规划 §3.4）。
+
+## 9. 同步与幂等
+
+- `sync.push.data`：`{botId, cursor, events:[{eventId,type,seq,payload}]}`；网关校验 seq 单调、eventId 去重后回 `sync.ack{cursor, ackedIds[]}`。
+- `node.hello.data.resumeCursor`：`{botId, lastAckedOutboxId}`；网关不重复下发已 ack 区间。
+- 去重保留窗口：runtime `processed_prompts` 默认保留 7 天（可配）；网关 `node_outbox` ack 后可清理。
+
+## 10. 共享 fixtures（`docs/v2-node-fixtures/`）
+
+| 文件 | 消息类型 | 断言要点 |
+|---|---|---|
+| `hello_ok.json` | `node.hello` | `protocolVersion=2`、`capabilities[0]="bot.host"` |
+| `welcome_ok.json` | `node.welcome` | `heartbeatSec=20` |
+| `reject_version.json` | `node.reject` | `reason="unsupported_version"`、`supportedVersions=[2]` |
+| `bot_assign.json` | `bot.assign` | `botId="bot-1"`、`configVersion=1`、`data.bot` 对象 |
+| `bot_config.json` | `bot.config` | `configVersion=2`、`patch.model="mock-b2"` |
+| `provider_config.json` | `provider.config` | `sealed.apiKey`/`authToken` 均为 `nv1:` 假密文 |
+| `turn_prompt.json` | `turn.prompt` | 信封 `idempotencyKey="bot-1:s-1:0001"` |
+| `turn_event_item.json` | `turn.event` | `seq=1`、`kind="delta"`、`eventId="evt-0001"` |
+| `turn_terminal.json` | `turn.event` | `kind="terminal"`、`type="turn.terminal"` |
+| `permission_request.json` | `permission.request` | `tool="exec"` |
+| `sync_push.json` | `sync.push` | `events` 长度 2 |
+| `sync_ack.json` | `sync.ack` | `cursor=2` |
+
+Go 测试：`cd apps/server && go test ./internal/common/v2proto -count=1`；Rust 测试：`cd apps/runtime && cargo test --features headless,v2-bot --test v2bot_protocol`。
+
+## 11. 版本与变更
+
+- `v` 是主版本硬切；不兼容改动递增主版本并在 `node.reject.supportedVersions` 协商。
+- 能力位用于增量特性（未知能力忽略），避免频繁跳主版本。
+- 本文件与 fixtures、Go/Rust 实现必须同 PR 更新；任一侧不一致由共享 fixtures 测试直接报红。

@@ -1,0 +1,21 @@
+{
+  "v": 2,
+  "type": "turn.event",
+  "id": "00000000-0000-4000-8000-000000000009",
+  "ts": "2026-12-21T15:00:00Z",
+  "nodeId": "rt-6c2112a44e224a4e",
+  "botId": "bot-1",
+  "sessionId": "s-1",
+  "seq": 2,
+  "data": {
+    "eventId": "evt-0002",
+    "runId": "turn-0001",
+    "seq": 2,
+    "kind": "terminal",
+    "type": "turn.terminal",
+    "data": {
+      "status": "ok",
+      "reason": ""
+    }
+  }
+}
