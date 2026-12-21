@@ -19,7 +19,9 @@ type Conn interface {
 type hubEntry struct {
 	conn    Conn
 	tokenID string
-	since   time.Time
+	// sessionKey 是握手时由 node token 派生的 32B 会话密钥（只在内存，不落库/不写日志，断线即丢）。
+	sessionKey []byte
+	since      time.Time
 }
 
 // Hub 进程内节点连接表：单节点单连接，新连接注册时返回旧连接由调用方踢掉。
@@ -35,13 +37,18 @@ func NewHub() *Hub {
 
 // Register 登记（或替换）节点连接；返回被替换的旧连接（无则 nil）。
 // 先写入新连接再返回旧连接，调用方踢旧连接时不会误删新连接。
-func (h *Hub) Register(nodeID, tokenID string, conn Conn) Conn {
+// token 是握手拿到的原始 node token，只用于当场派生会话密钥，不保存明文。
+func (h *Hub) Register(nodeID, tokenID, token string, conn Conn) Conn {
+	key, err := deriveNodeSessionKey(token, nodeID)
+	if err != nil {
+		key = nil
+	}
 	h.mu.Lock()
 	var old Conn
 	if prev, ok := h.conns[nodeID]; ok && prev.conn != nil {
 		old = prev.conn
 	}
-	h.conns[nodeID] = &hubEntry{conn: conn, tokenID: tokenID, since: time.Now()}
+	h.conns[nodeID] = &hubEntry{conn: conn, tokenID: tokenID, sessionKey: key, since: time.Now()}
 	h.mu.Unlock()
 	return old
 }
@@ -91,6 +98,19 @@ func (h *Hub) KickToken(nodeID, tokenID string, code int, reason string) bool {
 	}
 	entry.conn.Close(code, reason)
 	return true
+}
+
+// SessionKey 返回当前连接的会话密钥副本（离线/未派生返回 nil,false）。
+func (h *Hub) SessionKey(nodeID string) ([]byte, bool) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	entry, ok := h.conns[nodeID]
+	if !ok || entry.conn == nil || len(entry.sessionKey) != 32 {
+		return nil, false
+	}
+	key := make([]byte, len(entry.sessionKey))
+	copy(key, entry.sessionKey)
+	return key, true
 }
 
 // Online 节点当前是否有连接。

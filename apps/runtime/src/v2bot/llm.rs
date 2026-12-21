@@ -171,6 +171,36 @@ pub fn call(cfg: &LlmConfig, req: &ChatRequest) -> V2Result<ChatResponse> {
     parse_response(&value)
 }
 
+/// M3.4：按 `providerId` 取本地解密后的 `LlmConfig` 再调用（保持 [`call`] 兼容 M2 测试）。
+#[cfg(feature = "v2-node")]
+pub fn call_with_provider(
+    db: &crate::v2bot::db::Db,
+    token: &str,
+    provider_id: &str,
+    fallback: &LlmConfig,
+    req: &ChatRequest,
+) -> V2Result<ChatResponse> {
+    let resolved =
+        crate::v2bot::provider_store::resolve_llm_config(db, token, provider_id, fallback)
+            .map_err(V2Error::Llm)?;
+    call(&resolved, req)
+}
+
+/// M3.4：按模型名选择 gateway provider（匹配不到回退本地 `fallback`）再调用。
+#[cfg(feature = "v2-node")]
+pub fn call_for_model(
+    db: &crate::v2bot::db::Db,
+    token: &str,
+    model: &str,
+    fallback: &LlmConfig,
+    req: &ChatRequest,
+) -> V2Result<ChatResponse> {
+    let resolved =
+        crate::v2bot::provider_store::resolve_llm_config_by_model(db, token, model, fallback)
+            .map_err(V2Error::Llm)?;
+    call(&resolved, req)
+}
+
 fn classify_exit(code: i32) -> &'static str {
     match code {
         22 => "http_error",

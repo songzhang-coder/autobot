@@ -17,6 +17,7 @@ use crate::v2bot::{format_ts, V2Error, V2Result};
 
 use super::assign::{apply_bot_frame, AssignAction};
 use super::client::{NodeError, SessionHandler};
+use super::provider::{apply_provider_frame, ProviderAction};
 
 /// 推导 `bot.state.state`：`idle | running | sleeping`。
 pub fn derive_state(bot: &BotRow, running: bool, now: i64) -> &'static str {
@@ -172,6 +173,14 @@ pub struct SessionStats {
     pub duplicates: usize,
     pub state_frames: usize,
     pub schedule_frames: usize,
+    /// M3.4：成功写入本地 `providers` 表的次数（created/updated）。
+    pub providers_applied: usize,
+    /// M3.4：`provider.revoke` 实际禁用次数。
+    pub provider_revokes: usize,
+    /// M3.4：同版本/同密钥版本重发（幂等）或重复撤销次数。
+    pub provider_duplicates: usize,
+    /// M3.4：低版本配置被忽略次数。
+    pub provider_stale: usize,
 }
 
 /// 绑定本地库的 v2-node 会话处理器（M3.3）：应用分配帧 + 续租 + 去抖上报。
@@ -182,6 +191,8 @@ pub struct NodeSession {
     tz_offset_minutes: i32,
     reporter: StateReporter,
     stats: SessionStats,
+    /// 节点原始令牌（仅内存，用于解密 `provider.config`；不写 DB/日志）。
+    token: String,
 }
 
 impl NodeSession {
@@ -194,7 +205,14 @@ impl NodeSession {
             tz_offset_minutes,
             reporter,
             stats: SessionStats::default(),
+            token: String::new(),
         }
+    }
+
+    /// 注入节点令牌（M3.4：解密 `provider.config` 并派生本地 provider 加密密钥）。
+    pub fn with_token(mut self, token: impl Into<String>) -> Self {
+        self.token = token.into();
+        self
     }
 
     pub fn db(&self) -> &Db {
@@ -207,6 +225,27 @@ impl NodeSession {
 
     /// 处理一帧入站消息并返回要回发的帧（M3.3 关注 bot.assign/config/revoke）。
     pub fn apply_frame(&mut self, env: &Envelope, now: i64) -> V2Result<Vec<Envelope>> {
+        if matches!(
+            env.msg_type,
+            MessageType::ProviderConfig | MessageType::ProviderRevoke
+        ) {
+            if let Some(outcome) =
+                apply_provider_frame(&self.db, &self.token, &self.node_id, env, now)?
+            {
+                match outcome.action {
+                    ProviderAction::Created | ProviderAction::Updated => {
+                        if env.msg_type == MessageType::ProviderConfig {
+                            self.stats.providers_applied += 1;
+                        }
+                    }
+                    ProviderAction::Revoked => self.stats.provider_revokes += 1,
+                    ProviderAction::Unchanged => self.stats.provider_duplicates += 1,
+                    ProviderAction::Stale => self.stats.provider_stale += 1,
+                    ProviderAction::Ignored => {}
+                }
+            }
+            return Ok(Vec::new());
+        }
         let Some(outcome) =
             apply_bot_frame(&self.db, &self.node_id, env, now, self.tz_offset_minutes)?
         else {

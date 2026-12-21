@@ -20,10 +20,31 @@ import (
 	"github.com/google/uuid"
 )
 
+// ChangeHook 是服务商变更的可选回调；event ∈ created / updated / deleted / default。
+// 回调不阻塞主流程：出错或 panic 被吞掉，不影响 API 响应。
+type ChangeHook func(userID, providerID, event string)
+
 // Module 提供平台默认模型服务商的 CRUD、默认切换、连通性测试与状态 API。
 type Module struct {
 	app.BaseModule
-	ctx *app.AppContext
+	ctx        *app.AppContext
+	changeHook ChangeHook
+}
+
+// SetChangeHook 设置服务商变更回调（供 v2-node 等模块订阅；传 nil 取消）。
+func (m *Module) SetChangeHook(hook ChangeHook) {
+	m.changeHook = hook
+}
+
+func (m *Module) notifyChange(r *http.Request, providerID, event string) {
+	if m == nil || m.changeHook == nil {
+		return
+	}
+	user, _ := auth.ResolveWebUser(r)
+	func() {
+		defer func() { _ = recover() }()
+		m.changeHook(strings.TrimSpace(user), providerID, event)
+	}()
 }
 
 // NewModule 构造模型配置模块。
@@ -196,6 +217,7 @@ func (m *Module) createProvider(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusInternalServerError, errors.New("创建后读取模型服务商失败"))
 		return
 	}
+	m.notifyChange(r, created.ID, "created")
 	httpx.Created(w, viewOf(created))
 }
 
@@ -250,6 +272,7 @@ func (m *Module) updateProvider(w http.ResponseWriter, r *http.Request, id strin
 		httpx.Error(w, http.StatusInternalServerError, errors.New("更新后读取模型服务商失败"))
 		return
 	}
+	m.notifyChange(r, updated.ID, "updated")
 	httpx.Success(w, viewOf(updated))
 }
 
@@ -284,6 +307,7 @@ func (m *Module) deleteProvider(w http.ResponseWriter, r *http.Request, id strin
 		httpx.Error(w, http.StatusInternalServerError, fmt.Errorf("删除模型服务商失败: %w", err))
 		return
 	}
+	m.notifyChange(r, id, "deleted")
 	httpx.NoContent(w)
 }
 
@@ -310,6 +334,7 @@ func (m *Module) setDefault(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	updated, _, _ := m.ctx.Store.GetLLMProvider(r.Context(), id)
+	m.notifyChange(r, id, "default")
 	httpx.Success(w, viewOf(updated))
 }
 

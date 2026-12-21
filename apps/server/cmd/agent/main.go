@@ -95,6 +95,7 @@ func main() {
 	} else {
 		nodesMod = nodes.NewModule(nodes.Options{Enabled: false, HeartbeatSec: cfg.V2NodeHeartbeatSec})
 	}
+	llmConfigMod.SetChangeHook(nodesMod.OnProviderChange)
 	deskMod := desktop.NewModule(deskManager, runtimeManager)
 	deskMod.SetFleetHost(runtimeManager.LinuxHost())
 	deskMod.SetBuildVersion(version)

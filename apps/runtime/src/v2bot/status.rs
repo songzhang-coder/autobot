@@ -97,6 +97,8 @@ pub struct StatusReport {
     pub api_key_configured: bool,
     /// v2-node 配置摘要（M3.2）。
     pub node: Option<NodeStatus>,
+    /// M3.4：本地 `providers` 表已启用的 provider id（只列 id，不含凭据/密文）。
+    pub providers: Vec<String>,
 }
 
 impl StatusReport {
@@ -159,6 +161,7 @@ impl StatusReport {
                 "baseUrl": self.llm_base_url,
                 "model": self.llm_model,
                 "apiKeyConfigured": self.api_key_configured,
+                "providers": self.providers,
             },
             "node": match &self.node {
                 Some(n) => json!({
@@ -210,13 +213,18 @@ impl StatusReport {
         lines.push(format!("nextWakeAt={}", fmt_ts_opt(self.next_wake_at)));
         lines.push(format!("lockPresent={}", self.lock_present));
         lines.push(format!(
-            "llm: baseUrl={} model={} apiKey={}",
+            "llm: baseUrl={} model={} apiKey={} providers={}",
             self.llm_base_url,
             self.llm_model,
             if self.api_key_configured {
                 "configured"
             } else {
                 "missing"
+            },
+            if self.providers.is_empty() {
+                "-".to_string()
+            } else {
+                self.providers.join(",")
             }
         ));
         if let Some(n) = &self.node {
@@ -286,6 +294,7 @@ pub fn collect_status(config_path: &str, cfg: &V2BotConfig) -> V2Result<StatusRe
         llm_model: cfg.llm.model.clone(),
         api_key_configured: !cfg.llm.api_key.is_empty(),
         node: Some(NodeStatus::from_config(cfg)),
+        providers: Vec::new(),
     };
     if db_path == ":memory:" || !Path::new(&db_path).exists() {
         return Ok(report);
@@ -318,6 +327,7 @@ pub fn collect_status(config_path: &str, cfg: &V2BotConfig) -> V2Result<StatusRe
     report.bots = bots.iter().map(StatusBot::from_row).collect();
     report.outbox = db.outbox_summary()?;
     report.recent_wake_runs = db.latest_wake_runs(RECENT_WAKE_RUNS_LIMIT)?;
+    report.providers = db.provider_ids(true)?;
     Ok(report)
 }
 
@@ -619,6 +629,7 @@ mod tests {
             llm_model: "m".into(),
             api_key_configured: true,
             node: None,
+            providers: Vec::new(),
         };
         let value = report.to_value();
         for key in [

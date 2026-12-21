@@ -324,6 +324,27 @@ impl Db {
             .query_row("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))?)
     }
 
+    /// 内部只读连接访问（M3.4：`provider_store` 读写 `providers` 表）。
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    /// M3.4：列出本地 `providers` 表 id（按 provider_id 升序；只返回 id，不含密文/凭据）。
+    pub fn provider_ids(&self, only_enabled: bool) -> V2Result<Vec<String>> {
+        let sql = if only_enabled {
+            "SELECT provider_id FROM providers WHERE enabled = 1 ORDER BY provider_id ASC"
+        } else {
+            "SELECT provider_id FROM providers ORDER BY provider_id ASC"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
     pub fn upsert_bot(&self, bot: &BotRow) -> V2Result<()> {
         self.conn.execute(
             r#"INSERT INTO bots (bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source, sleep_until, sleep_text, next_retry_at, retry_count, last_wake_at, owner_node_id, lease_expires_at, lease_sec)
