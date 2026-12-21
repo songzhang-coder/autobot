@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability / 安全漏洞（私下披露）
+    url: https://github.com/songzhang-coder/autobot/security/advisories/new
+    about: 请勿在公开 Issue 中披露漏洞细节；通过 GitHub Security Advisory 私下报告，详见 SECURITY.md。
+  - name: 使用与配置 FAQ / FAQ
+    url: https://github.com/songzhang-coder/autobot/blob/main/docs/faq.md
+    about: 提交 Issue 前先查阅常见问题与文档（含 WS_LOCAL_LOGIN、模型配置、自托管排障）。

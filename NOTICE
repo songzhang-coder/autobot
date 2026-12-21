@@ -24,6 +24,10 @@ Attribution notices for bundled third-party assets:
   the `@vscode/codicons` package).
 - caniuse-lite browser support data (build-time dependency) — Copyright (c)
   Alexis Deveria and contributors, licensed under CC-BY-4.0.
+- termios 0.2.2 (vendored source in `apps/runtime/third_party/termios`, used
+  via Cargo `[patch.crates-io]` for Android compatibility) — Copyright (c)
+  2015 David Cuddeback, licensed under the MIT License; the upstream license
+  text is kept at `apps/runtime/third_party/termios/LICENSE`.
 - Independent JPEG Group (IJG): the runtime depends on `jpeg-encoder` 0.6.1,
   which includes code based in part on the work of the Independent JPEG Group.
   "This software is based in part on the work of the Independent JPEG Group."

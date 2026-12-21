@@ -3,7 +3,7 @@
 > **非法律意见声明**：本文件是工程侧对依赖清单的自动化汇总与初步分类，**不构成法律意见**，也不能替代针对具体分发方式（源码、二进制、镜像、移动端安装包）或司法辖区的专业法律意见。已完成工程合规自查结论，见文末「合规自查结论与分发义务」及仓库根 `NOTICE`；如有具体专利、出口或再分发疑问，请咨询专业律师。
 
 - 基线：`97079d5fcf69472509ffaaea845e921708c05db9`（2026-12-21 P76 复核，v0.2.73 发布前的依赖扫描）：Go 12 项（6 直接 + 6 间接）、Cargo 直接依赖 26 行（锁文件 370 个包 / 341 个唯一包名）、Bun 直接依赖 14 行、Flutter 锁 60 条（hosted 56 + sdk 4）与当前 `apps/server/go.mod` / `apps/runtime/Cargo.lock` / `bun.lock` / `apps/mobile/pubspec.lock` 逐项比对一致（Bun：TypeScript 7.1.2、react-router-dom 7.18.8、`@types/react` 19.3.4、`@types/react-dom` 19.3.0；Go 与 Flutter 依赖无变化）。2026-12-20 P58 曾补入 Go 间接依赖 `testify`、`go.yaml.in/yaml/v3` 并更新 Cargo/Bun 版本（`apple-cf` 0.12.0、`cpal` 0.18.2、`screencapturekit` 12.0.2）。
-- 范围：`apps/runtime/Cargo.lock`（Rust）、`apps/server/go.mod` / `go.sum`（Go）、`apps/web/package.json` 与根 `package.json` / `bun.lock`（Bun/JS）、`apps/mobile/pubspec.yaml` / `pubspec.lock`（Flutter 移动端）。
+- 范围：`apps/runtime/Cargo.lock`（Rust）、`apps/server/go.mod` / `go.sum`（Go）、`apps/web/package.json` 与根 `package.json` / `bun.lock`（Bun/JS）、`apps/mobile/pubspec.yaml` / `pubspec.lock`（Flutter 移动端）；Rust 侧包含内嵌源码 `apps/runtime/third_party/termios`（`termios 0.2.2`，MIT，经 Cargo `[patch.crates-io]` 供 `portable-pty → serial-unix` 使用，已计入 370 个 Cargo 包，原 `LICENSE` 随源码保留并在根 `NOTICE` 署名）。
 - 不在本表范围：构建机工具链与 SDK 本身（Go/Bun/Rust/Flutter SDK/Android SDK/Gradle 等；Flutter SDK/引擎声明见 Flutter 章节提示）、用户自行安装的 Cursor CLI 等专有二进制。
 - 本文件只保留汇总结论；自动生成的逐包全文（HTML/CSV）体积较大，不提交到仓库，按 [README.md](README.md) 的命令在本地重现。
 
@@ -19,6 +19,8 @@
 ## Rust（`apps/runtime`）
 
 统计命令：`cargo metadata --manifest-path apps/runtime/Cargo.toml --format-version 1 --locked --all-features`（覆盖 `Cargo.lock` 全部 370 个包；`--all-features` 包含 `headless` / `x11` / `audio` 与各目标平台可选依赖）。
+
+内嵌源码说明：`termios 0.2.2`（MIT，Copyright (c) 2015 David Cuddeback）来自 `apps/runtime/third_party/termios`（上游 `dcuddeback/termios-rs`），通过 `[patch.crates-io]` 覆盖 crates.io 版本以兼容 Android；其 `LICENSE` 随源码保留，根 `NOTICE` 已加入署名。该包在上表 370 个 Cargo 包与 369 个外部包中按 `MIT` 计 1 个。
 
 ### 许可证表达式分布（369 个外部包）
 

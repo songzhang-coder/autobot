@@ -18,6 +18,8 @@
 
 370 个包（369 个外部包）全部为宽松许可，无 GPL / AGPL / SSPL。主要表达式：`MIT OR Apache-2.0`（205）、`MIT`（37）、`Apache-2.0 OR MIT`（34）、`Unicode-3.0`（18）、`MIT/Apache-2.0`（16）、`Unlicense OR MIT`（9）、`Zlib OR Apache-2.0 OR MIT`（9），其余为 BSD / ISC / Zlib / CDLA 等单表达式。
 
+内嵌源码：`termios 0.2.2`（MIT，Copyright (c) 2015 David Cuddeback）位于 `apps/runtime/third_party/termios`，经 Cargo `[patch.crates-io]` 供 `portable-pty → serial-unix` 使用（兼容 Android），已计入 370 个包；原 `LICENSE` 随源码保留，并在根 `NOTICE` 署名。
+
 需要保留署名或特别说明的直接依赖：
 
 | 项目 | 版本 | 许可证 | 说明 |

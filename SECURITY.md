@@ -37,3 +37,64 @@
 ## 贡献边界
 
 请勿在 Issue / PR 中上传或请求附带 **Cursor CLI**、密钥、安装令牌或其它专有二进制；执行面制品请用本仓库 `apps/runtime` 自行编译。
+
+---
+
+# Security Policy (English)
+
+## Supported versions
+
+Security fixes are accepted for the latest commit on the default branch `main`
+and the latest GitHub Release.
+
+## How to report
+
+Please use GitHub's private disclosure channel first: repository **Security →
+Advisories → Report a vulnerability**
+(<https://github.com/songzhang-coder/autobot/security/advisories/new>), i.e. a
+GitHub Security Advisory. If that entry is unavailable, open an Issue whose
+title contains `security`, but **do not** include vulnerability details,
+reproduction steps, exploit code or any secret in the Issue; a maintainer will
+reply there with a private follow-up channel.
+
+When following up privately, please include:
+
+- the affected component (gateway / web / runtime / mobile)
+- reproduction steps and environment
+- expected impact (information disclosure, privilege escalation, etc.)
+
+Maintainers will acknowledge receipt and agree on a disclosure timeline with
+the reporter. Do not paste API keys, device install tokens, cookies, private
+keys or proprietary binaries such as Cursor CLI into public channels or Issues.
+
+## Scope
+
+The following are in scope for security disclosure:
+
+- authentication bypass, session hijacking, broken CSRF / origin checks
+- plugin isolation failures leading to unauthorized access
+- remote code execution, path traversal, sensitive configuration disclosure
+- leakage of model-provider keys or local development login state
+
+Please use a regular Issue for feature requests, documentation typos and
+discussion of logged-in business use cases.
+
+## Deployment notes
+
+- **SSH hosts**: the platform only issues device tokens and install commands;
+  it does **not** store SSH passwords/private keys or connect to hosts on your
+  behalf. Run the command yourself on the target machine.
+- **Runtime tokens**: stored in the user's private directory (mode 0600) and
+  revoked when unbound. Do not commit install commands to public repositories.
+- **Local dev login**: `WS_LOCAL_LOGIN=1` is for local development only; never
+  enable it on an externally reachable service.
+- **Model-provider keys**: stored only on the server; API responses and logs do
+  not output plaintext. They are currently stored in plaintext database columns
+  (protected by DB access control); see `docs/llm-providers-secrets.md` for the
+  encryption design.
+
+## Contribution boundaries
+
+Do not upload or request **Cursor CLI**, secrets, install tokens or other
+proprietary binaries in Issues / PRs; build the runtime yourself from
+`apps/runtime` in this repository.

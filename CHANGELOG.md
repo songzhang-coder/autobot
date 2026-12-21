@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Docs
+
+- Compliance docs: add `.github/ISSUE_TEMPLATE/config.yml` (disable blank issues; route vulnerability reports to GitHub Security Advisories and usage questions to the FAQ), add an English section to `SECURITY.md`, and document the vendored `termios 0.2.2` (MIT, `apps/runtime/third_party/termios`) attribution in `NOTICE`, `docs/licenses/third-party-inventory.md` and `docs/third-party-licenses.md`. No code, version or release changes.
+
 ## [0.2.73] - 2026-12-21
 
 Usability and structure batch: opening the remote-control view (`打开远控`) now explains the real cause and a concrete next step instead of echoing a raw browser error, and the kernel environment helpers were split into focused files without changing exported behavior. Dependency audit found no security updates to apply, and docs make it explicit that `WS_LOCAL_LOGIN=1` is for local evaluation only.
