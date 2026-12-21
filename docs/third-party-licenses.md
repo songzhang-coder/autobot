@@ -67,7 +67,7 @@
 | `@types/bun`（根） | 1.5.0 | MIT |
 | `@vitejs/plugin-react` | 4.7.0 | MIT |
 | `typescript`（web 与根） | 7.1.2 | Apache-2.0 |
-| `vite` | 6.4.3 | MIT |
+| `vite` | 6.4.6 | MIT |
 
 传递依赖（安装树 111 个包/版本组合）：MIT 93、ISC 12、Apache-2.0 3、BSD-3-Clause 1、CC-BY-4.0 2；无 GPL / AGPL / SSPL。
 
