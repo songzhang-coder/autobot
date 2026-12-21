@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.81] - 2026-12-21
+
+Usability and structure batch: loading older IM messages in the assistant chat pane no longer fails silently — the pane shows a Chinese cause plus a retry button — and `internal/bots/module.go` was split into handler and prompt files with the exported API unchanged.
+
+### Usability
+
+- `botImFailureText()` (`apps/web/src/features/plugin-host/bot-timeline/botImFailureText.ts`, 54 → 57 lines) gains an `older` scope for the "load older messages" path: 401/403 get 重新登录 guidance, 429 gets 请求过于频繁 + 重试, network failures get 网络不可达, and every branch ends with a concrete next step (请稍后点「重试」继续向上翻…). Previously `HostBotImPane.loadOlder` swallowed the error (`catch { return false }`) and the user saw nothing.
+- `HostBotImPane.tsx` (432 → 448 lines) now keeps a separate `olderError` state, renders a `host-inline-error` row with a 重试 button above the message list, and clears it on session switch and on each new attempt.
+- `botImFailureText.test.ts` 54 → 80 lines (+3 tests, 8 assertions on the `older` scope) went red first (`older` scope missing → 3 fail) then green (12 pass / 0 fail / 27 expect across the file).
+
+### Changed
+
+- Structure: `apps/server/internal/bots/module.go` **626 → 262 lines**; HTTP handlers moved to `module_handlers.go` (326 lines, `handleRoot` … `handleBotWake`), prompt constants to `module_prompt.go` (49 lines). Behavior unchanged; `go doc -all ./internal/bots` export list diff 0, `gofmt -l` empty, `go vet` ok, `go test ./internal/bots` 76 tests pass.
+- Dependencies: `vite` 6.4.3 → 6.4.6 (web dev dependency, patch) with lockfile transitive `semver` 6.3.1 → 6.3.2 and `source-map-js` 1.2.1 → 1.2.2; `bun audit` now reports no vulnerabilities (180 packages). Open issues 4 (#14–#17) / PR 0 untouched; Dependabot alerts and traffic APIs returned 403 and are reported as-is.
+- Docs: version pins and quickstart / self-hosting / demo / roadmap examples plus README (zh/en) updated to v0.2.81 (`pubspec.yaml` is `0.2.81+75`); bug report template placeholder bumped to `v0.2.81`.
+
 ## [0.2.80] - 2026-12-21
 
 Usability and structure batch: directory picker failures now explain the cause and next step in Chinese instead of exposing raw HTTP/English errors, and `llmconfig` connectivity probe helpers were split out of `module.go` with unit tests.

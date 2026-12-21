@@ -226,6 +226,7 @@ export function HostBotImPane({
   const [messages, setMessages] = useState<BotImMessage[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [olderError, setOlderError] = useState('')
   const [hasMore, setHasMore] = useState(false)
   const [nextBefore, setNextBefore] = useState('')
   const listRef = useRef<HTMLUListElement | null>(null)
@@ -251,6 +252,7 @@ export function HostBotImPane({
     setHasMore(false)
     setNextBefore('')
     setError('')
+    setOlderError('')
     if (!sid) {
       setLoading(false)
       return
@@ -278,6 +280,7 @@ export function HostBotImPane({
   const loadOlder = useCallback(async (): Promise<boolean> => {
     if (!sid || !hasMore || !nextBefore || loadingOlder.current || loading) return false
     loadingOlder.current = true
+    setOlderError('')
     const my = gen.current
     const el = listRef.current
     if (el) {
@@ -306,8 +309,9 @@ export function HostBotImPane({
       setHasMore(page.hasMore)
       setNextBefore(page.nextBefore)
       return true
-    } catch {
+    } catch (err) {
       scrollAnchor.current = null
+      if (my === gen.current) setOlderError(botImFailureText('older', err))
       return false
     } finally {
       loadingOlder.current = false
@@ -372,6 +376,18 @@ export function HostBotImPane({
       {error ? <EmptyState className="host-bot-timeline-empty">{error}</EmptyState> : null}
       {!loading && !error && !shown.length && !live ? (
         <EmptyState className="host-bot-timeline-empty">在下方输入，消息会出现在这里</EmptyState>
+      ) : null}
+      {olderError ? (
+        <div className="host-inline-error" role="alert">
+          <span>{olderError}</span>
+          <button
+            type="button"
+            className="host-inline-error-btn"
+            onClick={() => void loadOlder()}
+          >
+            重试
+          </button>
+        </div>
       ) : null}
       <ul className="host-bot-im host-bot-im-list" ref={listRef} onClick={handleChatFileLinkClick}>
         {shown.map((msg) => {
