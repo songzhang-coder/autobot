@@ -180,7 +180,8 @@ curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
   http://127.0.0.1:18080/api/runtime/nodes/<ref>/cancel
 ```
 
-- 幂等：`idempotencyKey` 缺省为 `<botId>:<sessionId|->:<uuid>`；网关 `node_outbox UNIQUE(node_id, idempotency_key)`，
+- 幂等：`idempotencyKey` 缺省为 `<botId>:<sessionId|->:<uuid>`；`sessionId` 缺省取 `bots.session_id` 并绑定
+  `sessions` / `v2_node_sessions` 行；网关 `node_outbox UNIQUE(node_id, idempotency_key)`，
   重复请求返回 `duplicate:true` 且不重发；runtime `processed_prompts` 去重，重复 `turn.prompt` 不重跑并回
   `turn.terminal{status:"duplicate",reason:"already_processed"}`。
 - runtime 执行时 `turn.event` 一律先写本地 `outbox`（`type='turn.event'`，`eventId` 唯一），由 `sync.push`
@@ -188,10 +189,22 @@ curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
   terminal 事件带 `promptIdempotencyKey` 时网关把对应 `node_outbox` 行标 `acked`。
 - 断线重连：runtime `node.hello.data.resumeCursor` 携带最新 `{botId,lastAckedOutboxId}`；网关补发未 ack 的
   `turn.prompt`（重发安全，靠 runtime 幂等去重）；runtime 清空 in-flight 跟踪并立即重送未 ack 事件。
+- 事件持久化与回放（M4.1）：网关把直发 `turn.event` 与 `sync.push` 事件经 `ingestTurnEvent` 幂等写入
+  `agent.v2_node_events`（`event_id` 唯一、`bot_seq` 按 bot 单调，重复 eventId 跨网关重启仍判 duplicate 且
+  不消耗 `bot_seq`；同 run 的 `seq` 必须大于库内最大值否则拒绝）；每条 accepted 事件同时投影到
+  `agent.session_events`（`id='v2:'+eventId`，payload 附 `v2:true/botId/nodeId`），会话行落
+  `agent.sessions` 与 `agent.v2_node_sessions`。
+  回放接口（Web 鉴权）：`GET /api/runtime/nodes/<ref>/events?botId=<id>&sessionId=<id>&afterSeq=<botSeq>&limit=<1..200>`
+  → `{items:[{eventId,botSeq,runId,seq,kind,type,sessionId,data,createdAt}],nextSeq,hasMore}`；
+  `botId` 与 `sessionId` 至少一个必填，非本人节点/会话返回 404；既有 `/api/sessions/replay` 通过
+  `session_events` 投影可读到同一批 `v2:` 事件。
 - 观测（只读 SQL）：
   - 网关：`SELECT node_id,status,protocol_version FROM agent.runtime_nodes;`
     `SELECT event_type,detail FROM agent.node_audit ORDER BY id DESC LIMIT 50;`
     `SELECT kind,idempotency_key,status,acked_at FROM agent.node_outbox ORDER BY id DESC LIMIT 50;`
+    `SELECT bot_id,count(*),max(bot_seq) FROM agent.v2_node_events GROUP BY bot_id;`
+    `SELECT session_id,event_count FROM agent.sessions WHERE bot_id IS NOT NULL ORDER BY updated_at DESC LIMIT 20;`
+    `SELECT session_id,node_id,bot_id,runtime_session_id,updated_at FROM agent.v2_node_sessions ORDER BY updated_at DESC LIMIT 20;`
   - runtime：`autoai-runtime --v2-outbox dump --status pending --config ...`；
     `autoai-runtime --v2-sessions --bot <id> --json --config ...`。
   - 审计 `detail` 只含元信息（`eventId/runId/seq/kind/type/botId/sessionId/idempotencyKey/providerId` 等），

@@ -85,23 +85,31 @@ func (m *Module) ProcessSyncPush(ctx context.Context, nodeID string, env *v2prot
 			})
 			continue
 		}
-		dup, ooo := m.acceptTurnEvent(nodeID, f)
-		if dup {
+		ingest, ingestErr := m.ingestTurnEvent(ctx, nodeID, f, f.Data)
+		if ingestErr != nil {
+			out.Rejected++
+			m.recordAudit(ctx, nodeID, owner, "sync.event.rejected", map[string]any{
+				"eventId": f.EventID, "type": typ, "reason": "invalid_turn_event",
+			})
+			continue
+		}
+		switch {
+		case ingest.Duplicate:
 			out.Duplicate++
 			m.recordAudit(ctx, nodeID, owner, "turn.event.duplicate", map[string]any{
 				"eventId": f.EventID, "runId": f.RunID, "seq": f.Seq, "via": "sync.push",
 			})
 			// 重复事件仍回 ack（幂等），游标保持单调，便于 runtime mark_sent。
-			if f.Seq > out.Cursor {
-				out.Cursor = f.Seq
+			if ingest.BotSeq > int64(out.Cursor) {
+				out.Cursor = int(ingest.BotSeq)
 			}
-		} else if ooo {
+		case ingest.OutOfOrder:
 			out.Rejected++
 			m.recordAudit(ctx, nodeID, owner, "turn.event.rejected", map[string]any{
 				"eventId": f.EventID, "runId": f.RunID, "seq": f.Seq, "reason": "seq_out_of_order",
 			})
 			continue
-		} else {
+		default:
 			out.Accepted++
 			detail := map[string]any{
 				"eventId": f.EventID, "runId": f.RunID, "seq": f.Seq,
@@ -110,12 +118,12 @@ func (m *Module) ProcessSyncPush(ctx context.Context, nodeID string, env *v2prot
 			if f.BotID != "" {
 				detail["botId"] = f.BotID
 			}
-			if f.SessionID != "" {
-				detail["sessionId"] = f.SessionID
+			if ingest.SessionID != "" && ingest.SessionID != "-" {
+				detail["sessionId"] = ingest.SessionID
 			}
 			m.recordAudit(ctx, nodeID, owner, "turn.event", detail)
-			if f.Seq > out.Cursor {
-				out.Cursor = f.Seq
+			if ingest.BotSeq > int64(out.Cursor) {
+				out.Cursor = int(ingest.BotSeq)
 			}
 			if f.Kind == turnEventKindTerm && f.PromptKey != "" {
 				if n := m.ackNodeOutboxByKey(ctx, nodeID, f.PromptKey); n > 0 {
