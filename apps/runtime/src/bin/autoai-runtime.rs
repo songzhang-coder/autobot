@@ -557,6 +557,7 @@ fn print_usage() {
     eprintln!("  --v2-check-config --config PATH  校验 v2bot 配置并打印脱敏摘要");
     eprintln!("  --v2-daemon --config PATH        前台常驻：同步配置 bots → 单进程锁 → 恢复 → 定时调度");
     eprintln!("  --v2-outbox status|dump|ack|prune --config PATH [--limit N] [--status S] [--ids a,b]  离线发件箱状态/导出/确认/裁剪");
+    eprintln!("  --v2-sessions [--bot ID] [--json] [--config PATH]  列出本地会话（只读 DB；库不存在输出空列表/退出 0）");
   }
 }
 
@@ -579,6 +580,10 @@ struct CliOptions {
   outbox_status: Option<String>,
   #[cfg(feature = "v2-bot")]
   outbox_ids: Option<Vec<i64>>,
+  #[cfg(feature = "v2-bot")]
+  sessions_bot: Option<String>,
+  #[cfg(feature = "v2-bot")]
+  sessions_json: bool,
 }
 
 fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
@@ -608,9 +613,19 @@ fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
         out.command = Some(arg.to_string());
       }
       #[cfg(feature = "v2-bot")]
-      "--v2-init" | "--v2-check-config" | "--v2-daemon" => {
+      "--v2-init" | "--v2-check-config" | "--v2-daemon" | "--v2-sessions" => {
         out.command = Some(arg.to_string());
       }
+      #[cfg(feature = "v2-bot")]
+      "--bot" => {
+        i += 1;
+        let Some(value) = args.get(i).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+          return Err("--bot requires a value".into());
+        };
+        out.sessions_bot = Some(value.to_string());
+      }
+      #[cfg(feature = "v2-bot")]
+      "--json" => out.sessions_json = true,
       #[cfg(feature = "v2-bot")]
       "--bot-id" => {
         i += 1;
@@ -683,6 +698,88 @@ fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
     i += 1;
   }
   Ok(out)
+}
+
+#[cfg(feature = "v2-bot")]
+fn dispatch_sessions(cli: &CliOptions) -> ! {
+  use autoai_runtime::v2bot::{config::V2BotConfig, db::Db};
+
+  let path = config_path(cli);
+  let cfg = match V2BotConfig::load_from_file_lenient(&path, false) {
+    Ok(Some(cfg)) => cfg,
+    Ok(None) => {
+      eprintln!(
+        "autoai-runtime: --v2-sessions 配置缺少 v2bot 段: {}",
+        path.display()
+      );
+      std::process::exit(2);
+    }
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-sessions 读取配置失败: {err}");
+      std::process::exit(2);
+    }
+  };
+  // 只读语义：DB 文件不存在时不创建库/目录，直接输出空列表并退出 0。
+  let db_exists = cfg.db_path == ":memory:" || std::path::Path::new(&cfg.db_path).exists();
+  let rows = if !db_exists {
+    Vec::new()
+  } else {
+    let db = match Db::open(&cfg.db_path) {
+      Ok(db) => db,
+      Err(err) => {
+        eprintln!("autoai-runtime: --v2-sessions 打开本地库失败: {err}");
+        std::process::exit(1);
+      }
+    };
+    match db.list_sessions(cli.sessions_bot.as_deref(), 100) {
+      Ok(rows) => rows,
+      Err(err) => {
+        eprintln!("autoai-runtime: --v2-sessions 读取会话失败: {err}");
+        std::process::exit(1);
+      }
+    }
+  };
+  if cli.sessions_json {
+    let items: Vec<serde_json::Value> = rows
+      .iter()
+      .map(|r| {
+        serde_json::json!({
+          "sessionId": r.session_id,
+          "botId": r.bot_id,
+          "title": r.title,
+          "titleSource": r.title_source,
+          "messages": r.message_count,
+          "createdAt": r.created_at,
+          "updatedAt": r.updated_at,
+          "lastTurnAt": r.last_turn_at,
+        })
+      })
+      .collect();
+    match serde_json::to_string_pretty(&serde_json::Value::Array(items)) {
+      Ok(text) => println!("{text}"),
+      Err(err) => {
+        eprintln!("autoai-runtime: --v2-sessions JSON 输出失败: {err}");
+        std::process::exit(1);
+      }
+    }
+  } else if rows.is_empty() {
+    println!("sessions: 0");
+  } else {
+    println!("sessions: {}", rows.len());
+    for r in &rows {
+      println!(
+        "{} bot={} title={} titleSource={} messages={} updatedAt={} ({})",
+        r.session_id,
+        r.bot_id,
+        if r.title.is_empty() { "-" } else { r.title.as_str() },
+        r.title_source,
+        r.message_count,
+        r.updated_at,
+        autoai_runtime::v2bot::format_ts(r.updated_at)
+      );
+    }
+  }
+  std::process::exit(0);
 }
 
 #[cfg(feature = "v2-bot")]
@@ -943,6 +1040,10 @@ fn dispatch_cli(command: &str, cli: &CliOptions) -> ! {
       dispatch_outbox(cli);
     }
     #[cfg(feature = "v2-bot")]
+    "--v2-sessions" => {
+      dispatch_sessions(cli);
+    }
+    #[cfg(feature = "v2-bot")]
     "--v2-daemon" => {
       let Some(path) = cli.config.as_deref() else {
         eprintln!("autoai-runtime: --v2-daemon requires --config PATH");
@@ -1180,6 +1281,18 @@ mod tests {
     let cli = parse_cli(&args(&["--v2-outbox", "--config", "/tmp/c.json"])).unwrap();
     assert_eq!(cli.outbox_action, None);
     assert!(parse_cli(&args(&["--v2-outbox", "ack", "--ids", "1,x"])).is_err());
+
+    let cli = parse_cli(&args(&[
+      "--v2-sessions", "--bot", "bot-a", "--json", "--config", "/tmp/c.json",
+    ]))
+    .unwrap();
+    assert_eq!(cli.command.as_deref(), Some("--v2-sessions"));
+    assert_eq!(cli.sessions_bot.as_deref(), Some("bot-a"));
+    assert!(cli.sessions_json);
+    let cli = parse_cli(&args(&["--v2-sessions", "--config", "/tmp/c.json"])).unwrap();
+    assert_eq!(cli.sessions_bot, None);
+    assert!(!cli.sessions_json);
+    assert!(parse_cli(&args(&["--v2-sessions", "--bot"])).is_err());
   }
 
   #[test]

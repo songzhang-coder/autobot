@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use super::config::{DaemonConfig, V2BotConfig, DEFAULT_API_KEY_ENV, DEFAULT_DB_PATH};
+use super::context::ContextPolicy;
 use super::cron::{self, CronEntry};
 use super::db::{BotRow, Db};
 use super::scheduler::{self, LockGuard};
@@ -45,12 +46,14 @@ pub struct ConfigCheck {
     pub tz_offset_minutes: i32,
     pub daemon: DaemonConfig,
     pub tools: ToolPolicy,
+    pub context: ContextPolicy,
+    pub memory_file: String,
 }
 
 impl ConfigCheck {
     pub fn to_text(&self) -> String {
         let mut text = format!(
-            "config={}\nenabled={}\ndbPath={}\nworkspaceRoot={}\nbots={} (cronEntries={})\nmodel={}\nbaseUrl={}\napiKey={}\ntzOffsetMinutes={}\ndaemon.pollSec={} catchUpMax={} retryMax={} retryBackoffSec={}\ntools.read=true write={} list={} stat={} maxWriteBytes={} maxListEntries={}\ntools.exec.enabled={} allow=[{}] timeoutSec={} maxOutputBytes={}",
+            "config={}\nenabled={}\ndbPath={}\nworkspaceRoot={}\nbots={} (cronEntries={})\nmodel={}\nbaseUrl={}\napiKey={}\ntzOffsetMinutes={}\ndaemon.pollSec={} catchUpMax={} retryMax={} retryBackoffSec={}\ntools.read=true write={} list={} stat={} maxWriteBytes={} maxListEntries={}\ntools.exec.enabled={} allow=[{}] timeoutSec={} maxOutputBytes={}\ncontext.maxChars={} toolResultChars={} memoryMaxChars={} titleMaxChars={} memoryFile={} mode={}",
             self.config_path,
             self.enabled,
             self.db_path,
@@ -74,6 +77,12 @@ impl ConfigCheck {
             self.tools.exec.allow.join(","),
             self.tools.exec.timeout_sec,
             self.tools.exec.max_output_bytes,
+            self.context.max_chars,
+            self.context.tool_result_chars,
+            self.context.memory_max_chars,
+            self.context.title_max_chars,
+            self.memory_file,
+            if self.context.explicit { "charBudget" } else { "historyLimit" },
         );
         if self.tools.exec.enabled {
             text.push_str(
@@ -144,6 +153,13 @@ pub fn init_config(
                 "retryMax": 2,
                 "retryBackoffSec": 60
             },
+            "context": {
+                "maxChars": 24000,
+                "toolResultChars": 4000,
+                "memoryMaxChars": 4000,
+                "titleMaxChars": 24
+            },
+            "memoryFile": "MEMORY.md",
             "bots": [{
                 "botId": bot_id,
                 "name": "常驻助手",
@@ -198,6 +214,8 @@ pub fn check_config(path: &Path) -> V2Result<ConfigCheck> {
         tz_offset_minutes: cfg.tz_offset_minutes,
         daemon: cfg.daemon.clone(),
         tools: cfg.tools.clone(),
+        context: cfg.context.clone(),
+        memory_file: cfg.memory_file.clone(),
     })
 }
 
@@ -352,6 +370,8 @@ mod tests {
             daemon: DaemonConfig::default(),
             outbox: super::super::outbox::OutboxConfig::default(),
             tools: super::super::tools::ToolPolicy::new("/tmp"),
+            context: super::super::context::ContextPolicy::default(),
+            memory_file: "MEMORY.md".into(),
             bots,
             llm: super::super::config::LlmConfig {
                 base_url: "https://x/v1".into(),

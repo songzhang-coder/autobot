@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use super::context::{
+    ContextPolicy, DEFAULT_MEMORY_FILE, LIMIT_MAX_CHARS, LIMIT_MEMORY_MAX_CHARS,
+    LIMIT_TITLE_MAX_CHARS, LIMIT_TOOL_RESULT_CHARS,
+};
 use super::cron::{self, CronEntry};
 use super::outbox::OutboxConfig;
 use super::tools::{
@@ -90,6 +94,10 @@ pub struct V2BotConfig {
     pub outbox: OutboxConfig,
     /// 工具权限边界（M2.4）：路径工具开关/上限，exec 默认关闭。
     pub tools: ToolPolicy,
+    /// 上下文预算（M2.5）：字符预算、工具结果上限、记忆上限、标题长度。
+    pub context: ContextPolicy,
+    /// 工作区记忆文件（相对 `workspaceRoot`，默认 `MEMORY.md`；只读注入）。
+    pub memory_file: String,
     pub bots: Vec<BotConfig>,
     pub llm: LlmConfig,
 }
@@ -186,6 +194,14 @@ impl V2BotConfig {
         let daemon = parse_daemon(section.get("daemon"))?;
         let outbox = parse_outbox(section.get("outbox"))?;
         let tools = parse_tools(section.get("tools"), &workspace_root)?;
+        let context = parse_context(section.get("context"))?;
+        let memory_file = section
+            .get("memoryFile")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(DEFAULT_MEMORY_FILE)
+            .to_string();
         let bots = parse_bots(section.get("bots"))?;
 
         let llm_section = section.get("llm").cloned().unwrap_or(Value::Null);
@@ -216,6 +232,8 @@ impl V2BotConfig {
             daemon,
             outbox,
             tools,
+            context,
+            memory_file,
             bots,
             llm,
         }))
@@ -361,6 +379,35 @@ fn parse_exec(section: Option<&Value>) -> V2Result<ExecPolicy> {
         }
     }
     Ok(exec)
+}
+
+/// `v2bot.context`（M2.5）：缺省/null 时返回默认值且 `explicit=false`（回退 M1 `historyLimit`）；
+/// 显式提供对象时 `explicit=true` 并按字符预算裁剪；越界值收敛到固定范围。
+fn parse_context(section: Option<&Value>) -> V2Result<ContextPolicy> {
+    let mut ctx = ContextPolicy::default();
+    let Some(value) = section else {
+        return Ok(ctx);
+    };
+    if value.is_null() {
+        return Ok(ctx);
+    }
+    let Some(obj) = value.as_object() else {
+        return Err(V2Error::Config("v2bot.context must be an object".into()));
+    };
+    ctx.explicit = true;
+    if let Some(v) = obj.get("maxChars").and_then(Value::as_u64) {
+        ctx.max_chars = (v as usize).clamp(100, LIMIT_MAX_CHARS);
+    }
+    if let Some(v) = obj.get("toolResultChars").and_then(Value::as_u64) {
+        ctx.tool_result_chars = (v as usize).clamp(1, LIMIT_TOOL_RESULT_CHARS);
+    }
+    if let Some(v) = obj.get("memoryMaxChars").and_then(Value::as_u64) {
+        ctx.memory_max_chars = (v as usize).min(LIMIT_MEMORY_MAX_CHARS);
+    }
+    if let Some(v) = obj.get("titleMaxChars").and_then(Value::as_u64) {
+        ctx.title_max_chars = (v as usize).clamp(1, LIMIT_TITLE_MAX_CHARS);
+    }
+    Ok(ctx)
 }
 
 fn parse_bots(section: Option<&Value>) -> V2Result<Vec<BotConfig>> {
