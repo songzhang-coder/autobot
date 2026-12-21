@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.84] - 2026-12-22
+
+Usability and structure batch: failed plugin terminal calls in the bot detail pane now explain the cause and the next step in Chinese instead of dumping the raw server error into the details column, and `internal/channel/stdout_dispatch.go` was split with a turn-stream sibling while its function set stayed unchanged.
+
+### Usability
+
+- `terminalCallFailureText()` (`apps/web/src/features/plugin-center/terminalCallFailureText.ts`, new 42 lines) maps a terminal-call error onto a Chinese cause plus next step: 401 / unauthorized → 登录状态已失效，请重新登录; 403 → 确认账号角色或插件归属; 404 / not found → 在商店确认插件已安装后刷新; offline / disconnected → 确认工作环境已启动并重新登录终端 (checked before timeout so neither swallows the other); 429 → 稍等片刻后重试; timeout / deadline exceeded → 检查网络后重试; network / fetch failed → 确认网关与网络状态; 5xx → 服务暂时不可用，请稍后重试; unknown errors keep the raw text in the fallback, and blank errors never render `undefined`.
+- `MyPluginsView.tsx` (153 lines) — the `TerminalCallRows` details cell now uses `call.error ? terminalCallFailureText(call.error) : terminalResultText(call.result)`; the raw `call.error` string was previously rendered verbatim.
+- `terminalCallFailureText.test.ts` (new 59 lines / 8 tests / 20 assertions) went red first (`Cannot find module './terminalCallFailureText'`, 0 pass / 1 fail / 1 error) then green (8 pass / 0 fail / 20 expect); the full web suite is 738 pass / 9 skip / 0 fail (2403 expect, 747 tests / 139 files), i.e. +8 tests over the 730-pass baseline, with `tsc` clean.
+
+### Changed
+
+- Structure: `apps/server/internal/channel/stdout_dispatch.go` **511 → 422 lines**; the six prompt-turn stream helpers (`resetPromptTurnStream`, `clearPromptTurnDelta`, `markPromptTurnDelta`, `markPromptTurnTerminal`, `hasPromptTurnTerminal`, `normalizeTurnTerminal`) moved to `stdout_turn_stream.go` (90 lines). Behavior unchanged: function-name set diff 0 (12 = 12), exported identifiers unchanged, `gofmt -l` empty, `go vet` ok, `go test ./internal/channel` passes, and `go test ./...` in `apps/server` is 36 ok packages (47 packages total, 11 with no test files, 0 failed).
+- Dependencies: no upgrades this batch; 5 outdated Go modules are only recorded (`go-cmp` 0.6.0 → 0.7.0, `kr/pretty` 0.3.0 → 0.3.1 test-only, `objx` 0.5.3 → 0.9.0, `goldmark` 1.4.13 → 1.8.8, `x/telemetry` pseudo-version), as `x/mod`/`x/tools` were already bumped in v0.2.83. `bun audit` reports no vulnerabilities (180 packages); `bun outdated` only offers a prerelease (`@vscode/codicons` 0.0.46-24) and majors (`vite` 8, `@vitejs/plugin-react` 6) that are out of scope for a patch batch. Open issues 4 (#14–#17) / PR 0 untouched; Dependabot alerts, traffic, and actions:write APIs returned 403 and are reported as-is.
+- Docs: version pins and quickstart / self-hosting / demo / roadmap examples plus README (zh/en) updated to v0.2.84 (`pubspec.yaml` is `0.2.84+78`); bug report template placeholder bumped to `v0.2.84`.
+
 ## [0.2.83] - 2026-12-22
 
 Usability and structure batch: saving an assistant in the bot list no longer surfaces the raw upstream error — the toast now names the cause and the next step in Chinese — and `internal/agentloop/loop.go` was split into tool-execution and turn-accounting siblings with the declaration list unchanged.

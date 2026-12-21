@@ -5,6 +5,7 @@ import { emit, toast } from './plugin-sdk'
 import { PluginCard } from './PluginCard'
 import { matchQuery, type PluginAction } from './pluginRules'
 import { mergeRequestFailureText } from './pluginFailureText'
+import { terminalCallFailureText } from './terminalCallFailureText'
 
 /** 终端级事件与状态的中文标签；未知事件名原样显示。 */
 const TERMINAL_EVENT_LABEL: Record<string, string> = {
@@ -23,7 +24,8 @@ function TerminalCallRows({ calls }: { calls: TerminalCall[] }) {
   return (
     <div className="pc-terminal-calls">
       {calls.slice(0, 6).map((call) => {
-        const detail = call.error || terminalResultText(call.result)
+        // P87-A：终端调用失败给中文原因与下一步，而不是把服务端原文直接怼进详情列。
+        const detail = call.error ? terminalCallFailureText(call.error) : terminalResultText(call.result)
         const at = new Date(call.startedAt)
         return (
           <div className="pc-terminal-row" key={`${call.terminal}:${call.event}`}>
