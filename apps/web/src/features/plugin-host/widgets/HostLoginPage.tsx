@@ -11,6 +11,7 @@ import { readLoginRedirectParam } from '@/shared/loginRedirect'
 import { isNativeHost, postNative } from '../native'
 import { DesktopWindowControls } from '@/features/desktop-chrome/DesktopWindowControls'
 import { loginMethodsHint } from './loginPageModel'
+import { loginErrorText } from './loginErrorText'
 import type { HostChatState } from './HostChat'
 
 type HostLoginPageProps = {
@@ -65,7 +66,7 @@ export function HostLoginPage({
     ssoEnabledProp ?? (providers?.includes('sso') ?? false)
   const localEnabled = providers?.includes('local') ?? false
   const heading = title || PRODUCT_NAME
-  const shownError = String(error || offlineHint).trim()
+  const shownError = loginErrorText(error || offlineHint)
   const desc =
     description || (authorized ? '可以关闭此页，桌面端会自动进入。' : '')
 

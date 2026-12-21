@@ -1,6 +1,6 @@
 {
   "name": "@auto-ai/agent",
-  "version": "0.2.68",
+  "version": "0.2.69",
   "description": "autobot Agent 网关 CLI（WebSocket，独立二进制，无需 Bun）",
   "type": "module",
   "maintainers": [
@@ -24,7 +24,7 @@
   },
   "dependencies": {},
   "optionalDependencies": {
-    "@auto-ai/agent-linux-x64": "0.2.68"
+    "@auto-ai/agent-linux-x64": "0.2.69"
   },
   "license": "MIT"
 }

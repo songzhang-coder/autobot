@@ -2,6 +2,7 @@
  * 按 sessionId 持有通话桥：关页签不挂断；显式 hangup / 换会话再清。
  */
 import { startVoiceCall, type VoiceCallHandle, type VoiceCallStatus } from './voiceCall'
+import { voiceCallFailureText } from './voiceCallFailureText'
 
 export type VoiceCallSnapshot = {
   status: VoiceCallStatus
@@ -69,7 +70,7 @@ export async function startVoiceCallFor(sessionId: string): Promise<void> {
     const handle = await startVoiceCall(sid, (status, detail, handoffBusy) => {
       setSnap(sid, {
         status,
-        detail: detail || '',
+        detail: status === 'error' ? voiceCallFailureText(detail) : detail || '',
         handoffBusy: !!handoffBusy,
       })
       if (status === 'idle' || status === 'error') {
@@ -81,7 +82,7 @@ export async function startVoiceCallFor(sessionId: string): Promise<void> {
   } catch (err) {
     setSnap(sid, {
       status: 'error',
-      detail: err instanceof Error ? err.message : String(err),
+      detail: voiceCallFailureText(err),
       handoffBusy: false,
     })
     slot.handle = null

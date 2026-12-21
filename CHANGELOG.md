@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.69] - 2026-12-21
+
+Usability and structure batch: the plugin-host login page and voice call now explain failures in Chinese with a next step, and the realtime payload helpers moved out of `botruntime/realtime_driver.go` without changing exported behavior.
+
+### Usability
+
+- 插件宿主登录页失败不再直接展示后端英文原文或静默回退：新增 `loginErrorText()`（`apps/web/src/features/plugin-host/widgets/loginErrorText.ts`，26 行），区分取消授权 / `access_denied`（重新点击登录并在授权页点「允许」）、登录状态过期或 `invalid state`（关闭页面重新登录）、登录服务换票异常（稍后重试并提示管理员检查 SSO / Google 登录配置）、网络异常与超时（检查网络并确认网关已启动后刷新），兜底带「登录失败 + 重试」；`HostLoginPage.tsx` 接入（201 行）。
+- 语音通话失败不再把 `NotAllowedError` 等浏览器原始异常直接显示：新增 `voiceCallFailureText()`（`apps/web/src/features/plugin-host/bot-timeline/voiceCallFailureText.ts`，33 行），区分麦克风权限被拒（地址栏允许后重试）、未找到设备、被其他程序占用、非 HTTPS / 浏览器不支持、连接失败、语音服务未配置或 5xx，兜底保留「通话失败」并提示检查权限与网络；`voiceCallController.ts` 状态回调与异常分支两处接入（116 行）。
+- 新增 `loginErrorText.test.ts`（3 测 / 14 断言）与 `voiceCallFailureText.test.ts`（3 测 / 14 断言），均先红后绿；`bun x tsc --noEmit` 通过；相关目录（`src/features/plugin-host`）复跑 322 测 / 59 文件通过。
+
+### Changed
+
+- Structure: `apps/server/internal/botruntime/realtime_driver.go` 570 → 423 行，拆出 `realtime_payload.go`（159 行）：Realtime 协议帧的纯函数助手（`isCancelledResponseStatus`、`isDuplexWrapperResponse`、`clipRealtimeText`、`isDuplexCapacity`、`deltaText`、`textFromContent`、`realtimePayloadError`、`realtimeTools`、`realtimeDialURL`、`firstStr`）独立成文件，连接生命周期（`realtimeDriver` 方法与 `closeRealtimeSocket`）仍留在原文件；包内非测试导出符号集合不变（17 = 17，diff 0 字节；`go doc -short` 16 = 16，diff 0 字节），新增 `realtime_payload_test.go`（102 行，5 个测试），`gofmt -l` 空、`go vet ./...`、`go test ./internal/...`（34 个包 ok）全绿，并在 `env -i` 下复跑通过。
+
+### Docs
+
+- 版本钉与 quickstart / self-hosting / demo / roadmap 示例、README 中英最新动态更新到 v0.2.69（21 个版本钉文件，`pubspec.yaml` 为 `0.2.69+63`）。
+
 ## [0.2.68] - 2026-12-21
 
 Usability and structure batch: embedded plugin pages and workbench file/folder opening now explain failures in Chinese with a next step, and the desktop terminal handlers moved out of `desktop/module.go` without changing exported behavior.
