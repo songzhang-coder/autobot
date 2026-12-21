@@ -278,6 +278,7 @@ mod tests {
             model: String::new(),
             config_version: 0,
             updated_at: 0,
+            source: "local".into(),
         }
     }
 
@@ -291,6 +292,8 @@ mod tests {
             tz_offset_minutes: 480,
             history_limit: 40,
             tool_rounds: 2,
+            daemon: super::super::config::DaemonConfig::default(),
+            bots: Vec::new(),
             llm: super::super::config::LlmConfig {
                 base_url: "https://a".into(),
                 api_key: "k".into(),

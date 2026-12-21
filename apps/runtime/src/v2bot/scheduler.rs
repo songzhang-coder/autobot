@@ -154,7 +154,8 @@ pub fn run_forever(db: &Db, cfg: &V2BotConfig) -> V2Result<()> {
         if let Err(err) = run_due_wakes_once(db, cfg, now) {
             eprintln!("ts={} phase=error err={err}", format_ts(now));
         }
-        std::thread::sleep(Duration::from_secs(15));
+        let poll_sec = cfg.daemon.poll_sec.max(1);
+        std::thread::sleep(Duration::from_secs(poll_sec));
     }
 }
 
@@ -184,7 +185,7 @@ impl LockGuard {
                 .write(true)
                 .open(&path)?;
             if file.try_lock().is_err() {
-                return Err(V2Error::Db(format!(
+                return Err(V2Error::Lock(format!(
                     "another v2 daemon already holds {}",
                     path.display()
                 )));
@@ -236,6 +237,8 @@ mod tests {
             tz_offset_minutes: 480,
             history_limit: 40,
             tool_rounds: 2,
+            daemon: super::super::config::DaemonConfig::default(),
+            bots: Vec::new(),
             llm: super::super::config::LlmConfig {
                 base_url: "https://a".into(),
                 api_key: "k".into(),
@@ -256,6 +259,7 @@ mod tests {
             model: String::new(),
             config_version: 0,
             updated_at: 0,
+            source: "local".into(),
         }
     }
 

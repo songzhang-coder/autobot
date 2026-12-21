@@ -88,6 +88,7 @@ pub fn run(config_path: Option<&Path>) -> V2Result<SelfTestReport> {
             model: String::new(),
             config_version: 0,
             updated_at: now,
+            source: "local".into(),
         };
         db.upsert_bot(&bot)?;
         let run = scheduler::run_due_wakes_once(&db, &cfg, now)?;

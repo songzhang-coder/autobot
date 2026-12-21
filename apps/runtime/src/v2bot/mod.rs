@@ -8,6 +8,7 @@ pub mod config;
 pub mod cron;
 pub mod db;
 pub mod llm;
+pub mod onboarding;
 pub mod scheduler;
 pub mod selftest;
 pub mod tools;
@@ -25,6 +26,7 @@ pub enum V2Error {
     Tool(String),
     Io(String),
     Json(String),
+    Lock(String),
 }
 
 impl fmt::Display for V2Error {
@@ -37,6 +39,7 @@ impl fmt::Display for V2Error {
             V2Error::Tool(s) => write!(f, "tool: {s}"),
             V2Error::Io(s) => write!(f, "io: {s}"),
             V2Error::Json(s) => write!(f, "json: {s}"),
+            V2Error::Lock(s) => write!(f, "lock: {s}"),
         }
     }
 }

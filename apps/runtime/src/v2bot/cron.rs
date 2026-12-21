@@ -60,6 +60,18 @@ pub fn parse_wake_cron(raw: &str) -> Vec<CronEntry> {
     out
 }
 
+/// 校验一条 cron 配置（id 非空、5 字段表达式合法、tz 可识别；tz 空表示用全局偏移）。
+pub fn validate_entry(entry: &CronEntry) -> V2Result<()> {
+    if entry.id.trim().is_empty() {
+        return Err(V2Error::Cron("cron entry id is empty".into()));
+    }
+    parse_expr(&entry.expr)?;
+    if !entry.tz.trim().is_empty() && parse_tz_offset(&entry.tz).is_none() {
+        return Err(V2Error::Cron(format!("cron tz is invalid: {}", entry.tz)));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Field {
     min: u32,
@@ -204,8 +216,15 @@ fn parse_tz_offset(raw: &str) -> Option<i32> {
     if raw.is_empty() {
         return None;
     }
-    if raw.eq_ignore_ascii_case("utc") || raw == "Z" || raw == "z" {
-        return Some(0);
+    if raw.eq_ignore_ascii_case("utc")
+        || raw == "Z"
+        || raw == "z"
+        || raw.eq_ignore_ascii_case("asia/shanghai")
+    {
+        if raw.eq_ignore_ascii_case("utc") || raw == "Z" || raw == "z" {
+            return Some(0);
+        }
+        return Some(480);
     }
     let bytes = raw.as_bytes();
     if bytes.len() == 6 && (bytes[0] == b'+' || bytes[0] == b'-') && bytes[3] == b':' {
@@ -376,6 +395,6 @@ mod tests {
         assert_eq!(parse_tz_offset("UTC"), Some(0));
         assert_eq!(parse_tz_offset("+08:00"), Some(480));
         assert_eq!(parse_tz_offset("-05:00"), Some(-300));
-        assert_eq!(parse_tz_offset("Asia/Shanghai"), None);
+        assert_eq!(parse_tz_offset("Asia/Shanghai"), Some(480));
     }
 }
