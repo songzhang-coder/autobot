@@ -23,7 +23,11 @@ pub fn build_system_prompt(bot: &BotRow, cfg: &V2BotConfig, now: i64) -> String 
     format!(
         "你是常驻 autobot（bot「{}」），不是一次性助手。\n当前是定时唤醒（{}）。\n工作区：{}\n\
          需要查看文件时调用 read_file；没有可做的事就简短说明本轮做了什么，不要编造。",
-        if bot.name.is_empty() { &bot.bot_id } else { &bot.name },
+        if bot.name.is_empty() {
+            &bot.bot_id
+        } else {
+            &bot.name
+        },
         format_ts(now),
         cfg.workspace_root
     )
@@ -83,7 +87,7 @@ pub fn run_wake(
     } else {
         bot.model.clone()
     };
-                    let tools = tools::tool_specs();
+    let tools = tools::tool_specs();
     let mut rounds = 0usize;
     let mut tool_calls_total = 0usize;
 
@@ -151,7 +155,7 @@ pub fn run_wake(
                 Some(wake_id),
                 now,
             )?;
-                        messages.push(ChatMessage {
+            messages.push(ChatMessage {
                 role: "tool".into(),
                 content: result,
                 tool_calls: None,
@@ -159,7 +163,6 @@ pub fn run_wake(
             });
         }
     };
-
 
     let payload = json!({
         "status": "ok",
@@ -275,6 +278,7 @@ mod tests {
             model: String::new(),
             config_version: 0,
             updated_at: 0,
+            source: "local".into(),
         }
     }
 
@@ -288,6 +292,8 @@ mod tests {
             tz_offset_minutes: 480,
             history_limit: 40,
             tool_rounds: 2,
+            daemon: super::super::config::DaemonConfig::default(),
+            bots: Vec::new(),
             llm: super::super::config::LlmConfig {
                 base_url: "https://a".into(),
                 api_key: "k".into(),

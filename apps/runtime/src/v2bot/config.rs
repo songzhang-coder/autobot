@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use super::cron::{self, CronEntry};
 use super::{V2Error, V2Result};
 
 pub const DEFAULT_DB_PATH: &str = "~/.local/share/autobot/runtime-v2.db";
@@ -36,6 +37,39 @@ impl fmt::Debug for LlmConfig {
     }
 }
 
+/// 本地配置里的一个 bot（M2.1；M3 起网关也会下发同名结构）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BotConfig {
+    pub bot_id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub model: String,
+    pub wake_text: String,
+    /// 同步时若为 true 则把 next_wake_at 排到当前时刻（只跑一次）。
+    pub wake_once: bool,
+    pub wake_cron: Vec<CronEntry>,
+}
+
+/// daemon 调度配置（M2.1 先解析；M2.2 起消费 retry/catchUp）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DaemonConfig {
+    pub poll_sec: u64,
+    pub catch_up_max: u32,
+    pub retry_max: u32,
+    pub retry_backoff_sec: u64,
+}
+
+impl Default for DaemonConfig {
+    fn default() -> Self {
+        Self {
+            poll_sec: 15,
+            catch_up_max: 1,
+            retry_max: 2,
+            retry_backoff_sec: 60,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct V2BotConfig {
     pub enabled: bool,
@@ -46,12 +80,27 @@ pub struct V2BotConfig {
     pub tz_offset_minutes: i32,
     pub history_limit: i64,
     pub tool_rounds: usize,
+    pub daemon: DaemonConfig,
+    pub bots: Vec<BotConfig>,
     pub llm: LlmConfig,
 }
 
 impl V2BotConfig {
     /// 从 `--config` 文件解析；文件不可读或没有 `v2bot` 块时返回 `Ok(None)`（与旧行为一致）。
     pub fn load_from_file(path: &Path, allow_env: bool) -> V2Result<Option<Self>> {
+        Self::load_from_file_inner(path, allow_env, true)
+    }
+
+    /// 同 `load_from_file`，但允许启用状态下 apiKey 为空（供 `--v2-check-config` 输出「未配置」摘要）。
+    pub fn load_from_file_lenient(path: &Path, allow_env: bool) -> V2Result<Option<Self>> {
+        Self::load_from_file_inner(path, allow_env, false)
+    }
+
+    fn load_from_file_inner(
+        path: &Path,
+        allow_env: bool,
+        require_api_key: bool,
+    ) -> V2Result<Option<Self>> {
         let raw = match std::fs::read_to_string(path) {
             Ok(raw) => raw,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -60,11 +109,24 @@ impl V2BotConfig {
         let raw = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
         let root: Value = serde_json::from_str(raw)
             .map_err(|e| V2Error::Config(format!("parse {}: {e}", path.display())))?;
-        Self::from_value(&root, allow_env)
+        Self::from_value_inner(&root, allow_env, require_api_key)
     }
 
     /// `v2bot` 块缺省 → `None`；存在但字段非法 → `Err`（错误里只出现字段名）。
     pub fn from_value(root: &Value, allow_env: bool) -> V2Result<Option<Self>> {
+        Self::from_value_inner(root, allow_env, true)
+    }
+
+    /// 允许启用状态下 apiKey 为空（供 `--v2-check-config` 摘要；运行时仍用严格解析）。
+    pub fn from_value_lenient(root: &Value, allow_env: bool) -> V2Result<Option<Self>> {
+        Self::from_value_inner(root, allow_env, false)
+    }
+
+    fn from_value_inner(
+        root: &Value,
+        allow_env: bool,
+        require_api_key: bool,
+    ) -> V2Result<Option<Self>> {
         let section = match root.get("v2bot") {
             None | Some(Value::Null) => return Ok(None),
             Some(Value::Object(_)) => root.get("v2bot").unwrap(),
@@ -112,6 +174,9 @@ impl V2BotConfig {
             .map(|v| (v as usize).min(8))
             .unwrap_or(DEFAULT_TOOL_ROUNDS);
 
+        let daemon = parse_daemon(section.get("daemon"))?;
+        let bots = parse_bots(section.get("bots"))?;
+
         let llm_section = section.get("llm").cloned().unwrap_or(Value::Null);
         let llm = parse_llm(&llm_section, allow_env)?;
 
@@ -122,7 +187,7 @@ impl V2BotConfig {
             if llm.model.is_empty() {
                 return Err(V2Error::Config("v2bot.llm.model is required".into()));
             }
-            if llm.api_key.is_empty() {
+            if require_api_key && llm.api_key.is_empty() {
                 return Err(V2Error::Config(
                     "v2bot.llm.apiKey/apiKeyEnv resolved to empty".into(),
                 ));
@@ -137,6 +202,8 @@ impl V2BotConfig {
             tz_offset_minutes,
             history_limit,
             tool_rounds,
+            daemon,
+            bots,
             llm,
         }))
     }
@@ -145,6 +212,178 @@ impl V2BotConfig {
     pub fn chat_completions_url(&self) -> String {
         resolve_chat_completions_url(&self.llm.base_url)
     }
+}
+
+fn parse_daemon(section: Option<&Value>) -> V2Result<DaemonConfig> {
+    let mut daemon = DaemonConfig::default();
+    let Some(value) = section else {
+        return Ok(daemon);
+    };
+    if value.is_null() {
+        return Ok(daemon);
+    }
+    let Some(obj) = value.as_object() else {
+        return Err(V2Error::Config("v2bot.daemon must be an object".into()));
+    };
+    if let Some(v) = obj.get("pollSec").and_then(Value::as_u64) {
+        daemon.poll_sec = v.clamp(5, 300);
+    }
+    if let Some(v) = obj.get("catchUpMax").and_then(Value::as_u64) {
+        daemon.catch_up_max = (v as u32).clamp(1, 10);
+    }
+    if let Some(v) = obj.get("retryMax").and_then(Value::as_u64) {
+        daemon.retry_max = (v as u32).min(5);
+    }
+    if let Some(v) = obj.get("retryBackoffSec").and_then(Value::as_u64) {
+        daemon.retry_backoff_sec = v.clamp(10, 3600);
+    }
+    Ok(daemon)
+}
+
+fn parse_bots(section: Option<&Value>) -> V2Result<Vec<BotConfig>> {
+    let Some(value) = section else {
+        return Ok(Vec::new());
+    };
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(items) = value.as_array() else {
+        return Err(V2Error::Config("v2bot.bots must be an array".into()));
+    };
+    if items.len() > 100 {
+        return Err(V2Error::Config(
+            "v2bot.bots supports at most 100 bots".into(),
+        ));
+    }
+    let mut out: Vec<BotConfig> = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let Some(obj) = item.as_object() else {
+            return Err(V2Error::Config(format!(
+                "v2bot.bots[{idx}] must be an object"
+            )));
+        };
+        let bot_id = obj
+            .get("botId")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("")
+            .to_string();
+        validate_bot_id(&bot_id).map_err(|e| V2Error::Config(format!("v2bot.bots[{idx}]: {e}")))?;
+        if out.iter().any(|b| b.bot_id == bot_id) {
+            return Err(V2Error::Config(format!(
+                "duplicate botId in v2bot.bots: {bot_id}"
+            )));
+        }
+        let name = obj
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+        let model = obj
+            .get("model")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let wake_text = obj
+            .get("wakeText")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let wake_once = obj
+            .get("wakeOnce")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let wake_cron = parse_cron_entries(obj.get("wakeCron"), &bot_id)?;
+        out.push(BotConfig {
+            bot_id,
+            name,
+            enabled,
+            model,
+            wake_text,
+            wake_once,
+            wake_cron,
+        });
+    }
+    Ok(out)
+}
+
+fn parse_cron_entries(section: Option<&Value>, bot_id: &str) -> V2Result<Vec<CronEntry>> {
+    let Some(value) = section else {
+        return Ok(Vec::new());
+    };
+    if value.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(items) = value.as_array() else {
+        return Err(V2Error::Config(format!(
+            "v2bot bot {bot_id}: wakeCron must be an array"
+        )));
+    };
+    let mut out: Vec<CronEntry> = Vec::with_capacity(items.len());
+    for (idx, item) in items.iter().enumerate() {
+        let Some(obj) = item.as_object() else {
+            return Err(V2Error::Config(format!(
+                "v2bot bot {bot_id}: wakeCron[{idx}] must be an object"
+            )));
+        };
+        let mut id = obj
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if id.is_empty() {
+            id = "default".to_string();
+        }
+        let expr = obj
+            .get("expr")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let tz = obj
+            .get("tz")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let text = obj
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let entry = CronEntry { id, expr, tz, text };
+        cron::validate_entry(&entry)
+            .map_err(|e| V2Error::Config(format!("v2bot bot {bot_id}: wakeCron[{idx}]: {e}")))?;
+        if out.iter().any(|e| e.id == entry.id) {
+            return Err(V2Error::Config(format!(
+                "v2bot bot {bot_id}: duplicate wakeCron id {}",
+                entry.id
+            )));
+        }
+        out.push(entry);
+    }
+    Ok(out)
+}
+
+pub(crate) fn validate_bot_id(bot_id: &str) -> Result<(), String> {
+    if bot_id.is_empty() {
+        return Err("botId is required".into());
+    }
+    if bot_id.len() > 128 {
+        return Err("botId is longer than 128 bytes".into());
+    }
+    if !bot_id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err("botId may only contain [A-Za-z0-9._-]".into());
+    }
+    Ok(())
 }
 
 fn parse_llm(section: &Value, allow_env: bool) -> V2Result<LlmConfig> {
@@ -184,16 +423,34 @@ fn parse_llm(section: &Value, allow_env: bool) -> V2Result<LlmConfig> {
         .unwrap_or(DEFAULT_TIMEOUT_SEC);
 
     let mut api_key = inline_key.unwrap_or_default();
-    let env_base = if allow_env { env_value("OPENAI_BASE_URL") } else { None };
-    let env_model = if allow_env { env_value("OPENAI_MODEL") } else { None };
-    let env_key = if allow_env { env_value("OPENAI_API_KEY") } else { None };
+    let env_base = if allow_env {
+        env_value("OPENAI_BASE_URL")
+    } else {
+        None
+    };
+    let env_model = if allow_env {
+        env_value("OPENAI_MODEL")
+    } else {
+        None
+    };
+    let env_key = if allow_env {
+        env_value("OPENAI_API_KEY")
+    } else {
+        None
+    };
 
     if allow_env {
         if let Some(v) = env_base {
             return Ok(LlmConfig {
                 base_url: v,
                 api_key: env_key
-                    .or_else(|| if api_key.is_empty() { env_value(key_env) } else { Some(api_key) })
+                    .or_else(|| {
+                        if api_key.is_empty() {
+                            env_value(key_env)
+                        } else {
+                            Some(api_key)
+                        }
+                    })
                     .unwrap_or_default(),
                 model: env_model.unwrap_or(model),
                 timeout_sec,
@@ -219,9 +476,7 @@ fn env_value(key: &str) -> Option<String> {
 }
 
 fn home_dir() -> Option<String> {
-    ["HOME", "USERPROFILE"]
-        .iter()
-        .find_map(|k| env_value(k))
+    ["HOME", "USERPROFILE"].iter().find_map(|k| env_value(k))
 }
 
 fn expand_home(path: &str) -> String {
@@ -270,7 +525,9 @@ mod tests {
     #[test]
     fn section_enabled_requires_llm_fields() {
         let root = json!({"v2bot": {"llm": {"baseUrl": "https://api.example.com/v1"}}});
-        let err = V2BotConfig::from_value(&root, false).unwrap_err().to_string();
+        let err = V2BotConfig::from_value(&root, false)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("model") || err.contains("apiKey"), "{err}");
         assert!(!err.contains("sk-"));
     }
@@ -287,9 +544,18 @@ mod tests {
 
     #[test]
     fn resolve_rules_match_gateway() {
-        assert_eq!(resolve_chat_completions_url("https://x/v1/chat/completions"), "https://x/v1/chat/completions");
-        assert_eq!(resolve_chat_completions_url("https://x/v1/"), "https://x/v1/chat/completions");
-        assert_eq!(resolve_chat_completions_url("https://x/api"), "https://x/api/v1/chat/completions");
+        assert_eq!(
+            resolve_chat_completions_url("https://x/v1/chat/completions"),
+            "https://x/v1/chat/completions"
+        );
+        assert_eq!(
+            resolve_chat_completions_url("https://x/v1/"),
+            "https://x/v1/chat/completions"
+        );
+        assert_eq!(
+            resolve_chat_completions_url("https://x/api"),
+            "https://x/api/v1/chat/completions"
+        );
         assert_eq!(resolve_chat_completions_url("  "), "");
     }
 
@@ -301,6 +567,64 @@ mod tests {
         assert_eq!(cfg.tz_offset_minutes, 14 * 60);
         assert_eq!(cfg.history_limit, 400);
         assert_eq!(cfg.tool_rounds, 8);
+    }
+
+    #[test]
+    fn bots_and_daemon_parse_with_defaults() {
+        let root = json!({
+            "v2bot": {
+                "llm": {"baseUrl": "https://x/v1", "model": "m", "apiKey": "k"},
+                "bots": [
+                    {"botId": "b1", "name": "One", "wakeText": "w", "wakeOnce": true,
+                     "wakeCron": [{"id": "m", "expr": "0 9 * * *", "tz": "Asia/Shanghai", "text": "早"}]}
+                ],
+                "daemon": {"pollSec": 9999, "catchUpMax": 99, "retryMax": 99, "retryBackoffSec": 1}
+            }
+        });
+        let cfg = V2BotConfig::from_value(&root, false).unwrap().unwrap();
+        assert_eq!(cfg.bots.len(), 1);
+        assert_eq!(cfg.bots[0].bot_id, "b1");
+        assert!(cfg.bots[0].wake_once);
+        assert_eq!(cfg.bots[0].wake_cron[0].tz, "Asia/Shanghai");
+        assert_eq!(cfg.daemon.poll_sec, 300);
+        assert_eq!(cfg.daemon.catch_up_max, 10);
+        assert_eq!(cfg.daemon.retry_max, 5);
+        assert_eq!(cfg.daemon.retry_backoff_sec, 10);
+    }
+
+    #[test]
+    fn bots_default_empty_and_bad_shapes_error() {
+        let root =
+            json!({"v2bot": {"llm": {"baseUrl": "https://x/v1", "model": "m", "apiKey": "k"}}});
+        let cfg = V2BotConfig::from_value(&root, false).unwrap().unwrap();
+        assert!(cfg.bots.is_empty());
+        assert_eq!(cfg.daemon, DaemonConfig::default());
+
+        let bad = json!({"v2bot": {"llm": {"baseUrl": "https://x", "model": "m", "apiKey": "k"}, "bots": {}}});
+        assert!(V2BotConfig::from_value(&bad, false).is_err());
+        let bad_id = json!({"v2bot": {"llm": {"baseUrl": "https://x", "model": "m", "apiKey": "k"},
+            "bots": [{"botId": "bad id"}]}});
+        assert!(V2BotConfig::from_value(&bad_id, false).is_err());
+    }
+
+    #[test]
+    fn config_errors_never_contain_api_key() {
+        let root =
+            json!({"v2bot": {"llm": {"baseUrl": "", "model": "", "apiKey": "super-secret-key"}}});
+        let err = V2BotConfig::from_value(&root, false)
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("super-secret-key"), "{err}");
+    }
+
+    #[test]
+    fn lenient_parse_reports_missing_key_without_error() {
+        let root = json!({"v2bot": {"llm": {"baseUrl": "https://x/v1", "model": "m"}}});
+        assert!(V2BotConfig::from_value(&root, false).is_err());
+        let cfg = V2BotConfig::from_value_lenient(&root, false)
+            .unwrap()
+            .unwrap();
+        assert!(cfg.llm.api_key.is_empty());
     }
 
     #[test]

@@ -43,7 +43,14 @@ pub fn run_due_wakes_once(db: &Db, cfg: &V2BotConfig, now: i64) -> V2Result<RunR
             Some(s) => s,
             None => db.create_session(&bot.bot_id, now)?,
         };
-        if !db.claim_wake(&wake_id, &bot.bot_id, &session_id, "cron", scheduled_at, now)? {
+        if !db.claim_wake(
+            &wake_id,
+            &bot.bot_id,
+            &session_id,
+            "cron",
+            scheduled_at,
+            now,
+        )? {
             report.skipped += 1;
             log_line("skip", &bot.bot_id, &wake_id, 0, "already-ran");
             advance_schedule(db, cfg, &bot, now)?;
@@ -96,7 +103,13 @@ pub fn run_due_wakes_once(db: &Db, cfg: &V2BotConfig, now: i64) -> V2Result<RunR
                     now,
                 )?;
                 report.failed += 1;
-                log_line("error", &bot.bot_id, &wake_id, now_secs() - started, &err.to_string());
+                log_line(
+                    "error",
+                    &bot.bot_id,
+                    &wake_id,
+                    now_secs() - started,
+                    &err.to_string(),
+                );
             }
         }
         advance_schedule(db, cfg, &bot, now)?;
@@ -105,7 +118,12 @@ pub fn run_due_wakes_once(db: &Db, cfg: &V2BotConfig, now: i64) -> V2Result<RunR
 }
 
 /// 推进 `next_wake_at`：有 cron 取下一次；无 cron（一次性唤醒）置 NULL。
-pub fn advance_schedule(db: &Db, cfg: &V2BotConfig, bot: &BotRow, now: i64) -> V2Result<Option<i64>> {
+pub fn advance_schedule(
+    db: &Db,
+    cfg: &V2BotConfig,
+    bot: &BotRow,
+    now: i64,
+) -> V2Result<Option<i64>> {
     let entries = cron::parse_wake_cron(&bot.wake_cron);
     let next = cron::next_due(&entries, now, cfg.tz_offset_minutes);
     db.set_next_wake(&bot.bot_id, next, now)?;
@@ -136,7 +154,8 @@ pub fn run_forever(db: &Db, cfg: &V2BotConfig) -> V2Result<()> {
         if let Err(err) = run_due_wakes_once(db, cfg, now) {
             eprintln!("ts={} phase=error err={err}", format_ts(now));
         }
-        std::thread::sleep(Duration::from_secs(15));
+        let poll_sec = cfg.daemon.poll_sec.max(1);
+        std::thread::sleep(Duration::from_secs(poll_sec));
     }
 }
 
@@ -166,7 +185,7 @@ impl LockGuard {
                 .write(true)
                 .open(&path)?;
             if file.try_lock().is_err() {
-                return Err(V2Error::Db(format!(
+                return Err(V2Error::Lock(format!(
                     "another v2 daemon already holds {}",
                     path.display()
                 )));
@@ -179,7 +198,10 @@ impl LockGuard {
         }
         #[cfg(not(unix))]
         {
-            let file = OpenOptions::new().create_new(true).write(true).open(&path)?;
+            let file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&path)?;
             Ok(Self {
                 _file: file,
                 path,
@@ -215,6 +237,8 @@ mod tests {
             tz_offset_minutes: 480,
             history_limit: 40,
             tool_rounds: 2,
+            daemon: super::super::config::DaemonConfig::default(),
+            bots: Vec::new(),
             llm: super::super::config::LlmConfig {
                 base_url: "https://a".into(),
                 api_key: "k".into(),
@@ -235,6 +259,7 @@ mod tests {
             model: String::new(),
             config_version: 0,
             updated_at: 0,
+            source: "local".into(),
         }
     }
 

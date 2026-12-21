@@ -55,9 +55,9 @@ fn read_file(workspace_root: &str, raw_path: &str) -> V2Result<String> {
             raw_path, MAX_READ_BYTES
         )));
     }
-    let bytes = std::fs::read(&path).map_err(|e| V2Error::Tool(format!("read {}: {e}", raw_path)))?;
-    String::from_utf8(bytes)
-        .map_err(|_| V2Error::Tool(format!("{} is not valid UTF-8", raw_path)))
+    let bytes =
+        std::fs::read(&path).map_err(|e| V2Error::Tool(format!("read {}: {e}", raw_path)))?;
+    String::from_utf8(bytes).map_err(|_| V2Error::Tool(format!("{} is not valid UTF-8", raw_path)))
 }
 
 /// 把相对路径解析到 workspaceRoot 内；绝对路径、`..`、以及 canonicalize 后越界一律拒绝。
@@ -68,7 +68,9 @@ pub fn resolve_workspace_path(workspace_root: &str, raw_path: &str) -> V2Result<
     }
     let rel = Path::new(raw);
     if rel.is_absolute() {
-        return Err(V2Error::Tool(format!("absolute path is not allowed: {raw}")));
+        return Err(V2Error::Tool(format!(
+            "absolute path is not allowed: {raw}"
+        )));
     }
     for comp in rel.components() {
         match comp {
@@ -76,7 +78,9 @@ pub fn resolve_workspace_path(workspace_root: &str, raw_path: &str) -> V2Result<
                 return Err(V2Error::Tool(format!("parent path is not allowed: {raw}")))
             }
             Component::Prefix(_) | Component::RootDir => {
-                return Err(V2Error::Tool(format!("absolute path is not allowed: {raw}")))
+                return Err(V2Error::Tool(format!(
+                    "absolute path is not allowed: {raw}"
+                )))
             }
             _ => {}
         }
@@ -112,7 +116,12 @@ mod tests {
     fn read_file_inside_workspace() {
         let ws = temp_ws("read");
         std::fs::write(ws.join("a.txt"), "hello").unwrap();
-        let out = run_tool(TOOL_READ_FILE, &json!({"path": "a.txt"}), ws.to_str().unwrap()).unwrap();
+        let out = run_tool(
+            TOOL_READ_FILE,
+            &json!({"path": "a.txt"}),
+            ws.to_str().unwrap(),
+        )
+        .unwrap();
         assert_eq!(out, "hello");
         std::fs::remove_dir_all(&ws).ok();
     }

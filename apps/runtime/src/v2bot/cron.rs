@@ -29,7 +29,11 @@ pub fn parse_wake_cron(raw: &str) -> Vec<CronEntry> {
     let mut out = Vec::new();
     for item in items {
         let id = item.get("id").and_then(Value::as_str).unwrap_or("").trim();
-        let expr = item.get("expr").and_then(Value::as_str).unwrap_or("").trim();
+        let expr = item
+            .get("expr")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
         if id.is_empty() || expr.is_empty() {
             continue;
         }
@@ -39,11 +43,33 @@ pub fn parse_wake_cron(raw: &str) -> Vec<CronEntry> {
         out.push(CronEntry {
             id: id.to_string(),
             expr: expr.to_string(),
-            tz: item.get("tz").and_then(Value::as_str).unwrap_or("").trim().to_string(),
-            text: item.get("text").and_then(Value::as_str).unwrap_or("").trim().to_string(),
+            tz: item
+                .get("tz")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string(),
+            text: item
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string(),
         });
     }
     out
+}
+
+/// 校验一条 cron 配置（id 非空、5 字段表达式合法、tz 可识别；tz 空表示用全局偏移）。
+pub fn validate_entry(entry: &CronEntry) -> V2Result<()> {
+    if entry.id.trim().is_empty() {
+        return Err(V2Error::Cron("cron entry id is empty".into()));
+    }
+    parse_expr(&entry.expr)?;
+    if !entry.tz.trim().is_empty() && parse_tz_offset(&entry.tz).is_none() {
+        return Err(V2Error::Cron(format!("cron tz is invalid: {}", entry.tz)));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,7 +172,9 @@ fn parse_field(raw: &str, min: u32, max: u32) -> V2Result<Field> {
             },
         };
         if start > end {
-            return Err(V2Error::Cron(format!("cron range {start}-{end} is reversed")));
+            return Err(V2Error::Cron(format!(
+                "cron range {start}-{end} is reversed"
+            )));
         }
         let mut v = start;
         while v <= end {
@@ -188,8 +216,15 @@ fn parse_tz_offset(raw: &str) -> Option<i32> {
     if raw.is_empty() {
         return None;
     }
-    if raw.eq_ignore_ascii_case("utc") || raw == "Z" || raw == "z" {
-        return Some(0);
+    if raw.eq_ignore_ascii_case("utc")
+        || raw == "Z"
+        || raw == "z"
+        || raw.eq_ignore_ascii_case("asia/shanghai")
+    {
+        if raw.eq_ignore_ascii_case("utc") || raw == "Z" || raw == "z" {
+            return Some(0);
+        }
+        return Some(480);
     }
     let bytes = raw.as_bytes();
     if bytes.len() == 6 && (bytes[0] == b'+' || bytes[0] == b'-') && bytes[3] == b':' {
@@ -223,7 +258,7 @@ pub fn next_due_for_spec(spec: &CronSpec, after: i64, tz_offset_minutes: i32) ->
     let offset = tz_offset_minutes as i64 * 60;
     // 严格大于 after：先加 1 秒再向上取整到分钟。
     let start = ((after + 1 + 59) / 60) * 60;
-        // 搜索窗口覆盖 4 年 + 闰日余量：像 `0 0 29 2 *` 这类四年一次的表达式
+    // 搜索窗口覆盖 4 年 + 闰日余量：像 `0 0 29 2 *` 这类四年一次的表达式
     // 从刚过 2/29 的时刻起要等近 4 年。
     let horizon = start + (4 * 366 + 2) * 24 * 60 * 60;
     let mut t = start;
@@ -327,8 +362,18 @@ mod tests {
     #[test]
     fn next_due_picks_earliest_entry_across_tz() {
         let entries = vec![
-            CronEntry { id: "utc".into(), expr: "0 1 * * *".into(), tz: "UTC".into(), text: "".into() },
-            CronEntry { id: "sh".into(), expr: "0 9 * * *".into(), tz: "Asia/Shanghai".into(), text: "".into() },
+            CronEntry {
+                id: "utc".into(),
+                expr: "0 1 * * *".into(),
+                tz: "UTC".into(),
+                text: "".into(),
+            },
+            CronEntry {
+                id: "sh".into(),
+                expr: "0 9 * * *".into(),
+                tz: "Asia/Shanghai".into(),
+                text: "".into(),
+            },
         ];
         let after = 1_797_814_799;
         let next = next_due(&entries, after, 480).unwrap();
@@ -340,7 +385,7 @@ mod tests {
     fn month_rollover_and_leap_year() {
         let spec = parse_expr("0 0 29 2 *").unwrap();
         // 2027-01-01T00:00:00Z 之后的下一次 2/29 是 2028-02-29
-                let after = 1_798_761_599; // 2026-12-31T23:59:59Z（2027-01-01 前一秒）
+        let after = 1_798_761_599; // 2026-12-31T23:59:59Z（2027-01-01 前一秒）
         let next = next_due_for_spec(&spec, after, 0).unwrap();
         assert_eq!(next, 1_835_395_200);
     }
@@ -350,6 +395,6 @@ mod tests {
         assert_eq!(parse_tz_offset("UTC"), Some(0));
         assert_eq!(parse_tz_offset("+08:00"), Some(480));
         assert_eq!(parse_tz_offset("-05:00"), Some(-300));
-        assert_eq!(parse_tz_offset("Asia/Shanghai"), None);
+        assert_eq!(parse_tz_offset("Asia/Shanghai"), Some(480));
     }
 }

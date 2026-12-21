@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::{V2Error, V2Result};
 
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -76,6 +76,14 @@ CREATE TABLE IF NOT EXISTS outbox (
 CREATE INDEX IF NOT EXISTS idx_outbox_status ON outbox(status, id);
 "#;
 
+/// M2.1：schema v1 → v2，只加 `bots.source`（local | gateway）。
+pub const MIGRATION_V2_SQL: &str = r#"
+ALTER TABLE bots ADD COLUMN source TEXT NOT NULL DEFAULT 'local';
+"#;
+
+/// 按版本顺序执行的迁移表；新库执行 1+2，旧 v1 库只执行 2。
+pub const MIGRATIONS: &[(i64, &str)] = &[(1, SCHEMA_SQL), (2, MIGRATION_V2_SQL)];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotRow {
     pub bot_id: String,
@@ -87,6 +95,8 @@ pub struct BotRow {
     pub model: String,
     pub config_version: i64,
     pub updated_at: i64,
+    /// 本地配置来源：`local`（本地配置同步）或 `gateway`（M3 起网关下发）。
+    pub source: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,8 +135,7 @@ impl Db {
             // WAL 只对文件库有意义；内存库返回 "memory"。
             let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
         }
-        conn.execute_batch(SCHEMA_SQL)?;
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        apply_migrations(&conn)?;
         Ok(Self { conn, path })
     }
 
@@ -148,13 +157,14 @@ impl Db {
 
     pub fn upsert_bot(&self, bot: &BotRow) -> V2Result<()> {
         self.conn.execute(
-            r#"INSERT INTO bots (bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            r#"INSERT INTO bots (bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                ON CONFLICT(bot_id) DO UPDATE SET
                  name = excluded.name, enabled = excluded.enabled,
                  wake_text = excluded.wake_text, wake_cron = excluded.wake_cron,
                  next_wake_at = excluded.next_wake_at, model = excluded.model,
-                 config_version = excluded.config_version, updated_at = excluded.updated_at"#,
+                 config_version = excluded.config_version, updated_at = excluded.updated_at,
+                 source = excluded.source"#,
             params![
                 bot.bot_id,
                 bot.name,
@@ -165,6 +175,7 @@ impl Db {
                 bot.model,
                 bot.config_version,
                 bot.updated_at,
+                bot.source,
             ],
         )?;
         Ok(())
@@ -172,24 +183,52 @@ impl Db {
 
     pub fn get_bot(&self, bot_id: &str) -> V2Result<Option<BotRow>> {
         let mut stmt = self.conn.prepare(
-            "SELECT bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at
+            "SELECT bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source
              FROM bots WHERE bot_id = ?1",
         )?;
-        let row = stmt
-            .query_row(params![bot_id], map_bot)
-            .optional()?;
+        let row = stmt.query_row(params![bot_id], map_bot).optional()?;
         Ok(row)
     }
 
     pub fn due_bots(&self, now: i64) -> V2Result<Vec<BotRow>> {
         let mut stmt = self.conn.prepare(
-            "SELECT bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at
+            "SELECT bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source
              FROM bots
              WHERE enabled = 1 AND next_wake_at IS NOT NULL AND next_wake_at <= ?1
              ORDER BY next_wake_at ASC",
         )?;
-        let rows = stmt.query_map(params![now], map_bot)?.collect::<Result<Vec<_>, _>>()?;
+        let rows = stmt
+            .query_map(params![now], map_bot)?
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// 列出全部本地 bot（按 bot_id 升序），供引导/诊断使用。
+    pub fn list_bots(&self) -> V2Result<Vec<BotRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source
+             FROM bots ORDER BY bot_id ASC",
+        )?;
+        let rows = stmt
+            .query_map([], map_bot)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> V2Result<()> {
+        self.conn.execute(
+            "INSERT INTO meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn meta_value(&self, key: &str) -> V2Result<Option<String>> {
+        let mut stmt = self.conn.prepare("SELECT value FROM meta WHERE key = ?1")?;
+        Ok(stmt
+            .query_row(params![key], |r| r.get::<_, String>(0))
+            .optional()?)
     }
 
     pub fn set_next_wake(&self, bot_id: &str, next: Option<i64>, now: i64) -> V2Result<()> {
@@ -261,7 +300,9 @@ impl Db {
         let mut stmt = self.conn.prepare(
             "SELECT session_id FROM sessions WHERE bot_id = ?1 ORDER BY updated_at DESC, created_at DESC LIMIT 1",
         )?;
-        Ok(stmt.query_row(params![bot_id], |r| r.get::<_, String>(0)).optional()?)
+        Ok(stmt
+            .query_row(params![bot_id], |r| r.get::<_, String>(0))
+            .optional()?)
     }
 
     pub fn create_session(&self, bot_id: &str, now: i64) -> V2Result<String> {
@@ -349,7 +390,9 @@ impl Db {
     }
 
     pub fn outbox_types(&self) -> V2Result<Vec<String>> {
-        let mut stmt = self.conn.prepare("SELECT type FROM outbox ORDER BY id ASC")?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT type FROM outbox ORDER BY id ASC")?;
         let rows = stmt
             .query_map([], |r| r.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
@@ -377,6 +420,38 @@ pub struct Counts {
     pub sessions: i64,
 }
 
+/// 读取 `PRAGMA user_version`，按顺序执行缺失迁移；失败回滚且不写新版本号。
+pub fn apply_migrations(conn: &Connection) -> V2Result<i64> {
+    let mut current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if current > SCHEMA_VERSION {
+        return Err(V2Error::Db(format!(
+            "db schema version {current} is newer than supported {SCHEMA_VERSION}"
+        )));
+    }
+    for (version, sql) in MIGRATIONS {
+        if *version <= current {
+            continue;
+        }
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let result = (|| -> V2Result<()> {
+            conn.execute_batch(sql)?;
+            conn.pragma_update(None, "user_version", *version)?;
+            Ok(())
+        })();
+        match result {
+            Ok(()) => {
+                conn.execute_batch("COMMIT")?;
+                current = *version;
+            }
+            Err(err) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(err);
+            }
+        }
+    }
+    Ok(current)
+}
+
 fn map_bot(r: &rusqlite::Row<'_>) -> rusqlite::Result<BotRow> {
     Ok(BotRow {
         bot_id: r.get(0)?,
@@ -388,6 +463,7 @@ fn map_bot(r: &rusqlite::Row<'_>) -> rusqlite::Result<BotRow> {
         model: r.get(6)?,
         config_version: r.get(7)?,
         updated_at: r.get(8)?,
+        source: r.get(9)?,
     })
 }
 
@@ -425,6 +501,7 @@ mod tests {
             model: String::new(),
             config_version: 0,
             updated_at: now,
+            source: "local".into(),
         }
     }
 
@@ -443,12 +520,67 @@ mod tests {
     }
 
     #[test]
+    fn v1_database_migrates_to_v2_with_source_column() {
+        let path = temp_db_path("migrate");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_SQL).unwrap();
+            conn.pragma_update(None, "user_version", 1).unwrap();
+            conn.execute(
+                "INSERT INTO bots (bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at)
+                 VALUES ('legacy', 'old', 1, 'w', '', NULL, '', 0, 7)",
+                [],
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        let bot = db.get_bot("legacy").unwrap().unwrap();
+        assert_eq!(bot.name, "old");
+        assert_eq!(bot.source, "local");
+        assert_eq!(db.list_bots().unwrap().len(), 1);
+        drop(db);
+        // 幂等：再次打开不重复执行迁移，也不报错。
+        let again = Db::open(&path).unwrap();
+        assert_eq!(again.schema_version().unwrap(), SCHEMA_VERSION);
+        drop(again);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn meta_roundtrip_and_list_bots_order() {
+        let db = Db::open_in_memory().unwrap();
+        let now = 1_797_814_800;
+        db.set_meta("config_file", "/tmp/x.json").unwrap();
+        db.set_meta("config_file", "/tmp/y.json").unwrap();
+        assert_eq!(
+            db.meta_value("config_file").unwrap().as_deref(),
+            Some("/tmp/y.json")
+        );
+        assert_eq!(db.meta_value("missing").unwrap(), None);
+        let mut b = sample_bot(now);
+        b.bot_id = "b-2".into();
+        db.upsert_bot(&b).unwrap();
+        let mut a = sample_bot(now);
+        a.bot_id = "b-1".into();
+        db.upsert_bot(&a).unwrap();
+        let ids: Vec<String> = db
+            .list_bots()
+            .unwrap()
+            .into_iter()
+            .map(|b| b.bot_id)
+            .collect();
+        assert_eq!(ids, vec!["b-1", "b-2"]);
+    }
+
+    #[test]
     fn cascade_delete_session_removes_messages() {
         let db = Db::open_in_memory().unwrap();
         let now = 1_797_814_800;
         db.upsert_bot(&sample_bot(now)).unwrap();
         let sid = db.create_session("bot-1", now).unwrap();
-        db.insert_message(&sid, "user", "hi", None, None, None, now).unwrap();
+        db.insert_message(&sid, "user", "hi", None, None, None, now)
+            .unwrap();
         db.conn
             .execute("DELETE FROM sessions WHERE session_id = ?1", params![sid])
             .unwrap();
@@ -459,8 +591,12 @@ mod tests {
     fn claim_wake_is_idempotent() {
         let db = Db::open_in_memory().unwrap();
         let now = 1_797_814_800;
-        assert!(db.claim_wake("bot-1:1", "bot-1", "s1", "cron", 1, now).unwrap());
-        assert!(!db.claim_wake("bot-1:1", "bot-1", "s1", "cron", 1, now).unwrap());
+        assert!(db
+            .claim_wake("bot-1:1", "bot-1", "s1", "cron", 1, now)
+            .unwrap());
+        assert!(!db
+            .claim_wake("bot-1:1", "bot-1", "s1", "cron", 1, now)
+            .unwrap());
         assert_eq!(db.counts().unwrap().wake_runs, 1);
     }
 
@@ -484,14 +620,18 @@ mod tests {
     fn orphan_running_rows_are_marked_failed() {
         let db = Db::open_in_memory().unwrap();
         let now = 1_797_814_800;
-        assert!(db.claim_wake("w1", "bot-1", "s1", "cron", now, now).unwrap());
+        assert!(db
+            .claim_wake("w1", "bot-1", "s1", "cron", now, now)
+            .unwrap());
         let n = db.recover_orphan_runs(now + 10).unwrap();
         assert_eq!(n, 1);
         let (status, finished): (String, Option<i64>) = db
             .conn
-            .query_row("SELECT status, finished_at FROM wake_runs WHERE wake_id = 'w1'", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+            .query_row(
+                "SELECT status, finished_at FROM wake_runs WHERE wake_id = 'w1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap();
         assert_eq!(status, "failed");
         assert_eq!(finished, Some(now + 10));

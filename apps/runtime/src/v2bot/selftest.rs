@@ -63,7 +63,10 @@ pub fn run(config_path: Option<&Path>) -> V2Result<SelfTestReport> {
             .unwrap_or(0);
         Some(
             std::env::temp_dir()
-                .join(format!("autobot-v2-selftest-{}-{nanos}.sqlite", std::process::id()))
+                .join(format!(
+                    "autobot-v2-selftest-{}-{nanos}.sqlite",
+                    std::process::id()
+                ))
                 .to_string_lossy()
                 .to_string(),
         )
@@ -85,6 +88,7 @@ pub fn run(config_path: Option<&Path>) -> V2Result<SelfTestReport> {
             model: String::new(),
             config_version: 0,
             updated_at: now,
+            source: "local".into(),
         };
         db.upsert_bot(&bot)?;
         let run = scheduler::run_due_wakes_once(&db, &cfg, now)?;
@@ -140,7 +144,12 @@ mod tests {
             tool_calls: 0,
         };
         let json = report.to_json();
-        for key in ["\"ok\":true", "\"messages\":2", "\"outbox\":3", "\"wakeRuns\":1"] {
+        for key in [
+            "\"ok\":true",
+            "\"messages\":2",
+            "\"outbox\":3",
+            "\"wakeRuns\":1",
+        ] {
             assert!(json.contains(key), "{json}");
         }
     }

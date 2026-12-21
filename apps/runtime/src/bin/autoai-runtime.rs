@@ -551,7 +551,12 @@ fn print_usage() {
     "autoai-runtime — 无头执行目标\n  (默认) 连接网关\n  --config PATH       使用指定配置文件（优先级最高；显式指定时忽略 AUTOAI_CONFIG / AUTOAI_RUNTIME_* 环境变量）\n  --no-env-overrides  忽略 AUTOAI_CONFIG / AUTOAI_RUNTIME_URL / AUTOAI_RUNTIME_TOKEN 环境变量\n  --grant-rc          申请远控权限（辅助功能→屏幕录制，顺序）\n  --grant-rc-ax       仅申请辅助功能\n  --grant-rc-screen   仅申请屏幕录制\n  --check-rc-ax       检测辅助功能并写入 ~/.autoai/rc-status-ax\n  --check-rc-screen   检测屏幕录制并写入 ~/.autoai/rc-status-screen\n  --smoke-computer    本机跑一遍 listApps（不连网关，验收 Computer*）\n  --smoke-chrome      本机跑一遍 chrome.ensure（不连网关，验收 CDP）\n  --uninstall         卸载本机安装并清理授权\n  --version           打印版本\n  --help              说明"
   );
   #[cfg(feature = "v2-bot")]
-  eprintln!("  --v2-selftest       本地跑一轮唤醒闭环（需 --config 含 v2bot.llm；不连网关）");
+  {
+    eprintln!("  --v2-selftest       本地跑一轮唤醒闭环（需 --config 含 v2bot.llm；不连网关）");
+    eprintln!("  --v2-init --config PATH [--bot-id ID] [--model MODEL] [--force]  生成不含密钥的 v2bot 配置模板");
+    eprintln!("  --v2-check-config --config PATH  校验 v2bot 配置并打印脱敏摘要");
+    eprintln!("  --v2-daemon --config PATH        前台常驻：同步配置 bots → 单进程锁 → 恢复 → 定时调度");
+  }
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -559,6 +564,12 @@ struct CliOptions {
   config: Option<String>,
   no_env_overrides: bool,
   command: Option<String>,
+  #[cfg(feature = "v2-bot")]
+  bot_id: Option<String>,
+  #[cfg(feature = "v2-bot")]
+  model: Option<String>,
+  #[cfg(feature = "v2-bot")]
+  force: bool,
 }
 
 fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
@@ -587,6 +598,28 @@ fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
         // 允许 `--config <路径>` 跟在后面：`--v2-selftest --config /path/to/runtime.json`。
         out.command = Some(arg.to_string());
       }
+      #[cfg(feature = "v2-bot")]
+      "--v2-init" | "--v2-check-config" | "--v2-daemon" => {
+        out.command = Some(arg.to_string());
+      }
+      #[cfg(feature = "v2-bot")]
+      "--bot-id" => {
+        i += 1;
+        let Some(value) = args.get(i).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+          return Err("--bot-id requires a value".into());
+        };
+        out.bot_id = Some(value.to_string());
+      }
+      #[cfg(feature = "v2-bot")]
+      "--model" => {
+        i += 1;
+        let Some(value) = args.get(i).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+          return Err("--model requires a value".into());
+        };
+        out.model = Some(value.to_string());
+      }
+      #[cfg(feature = "v2-bot")]
+      "--force" => out.force = true,
       "--help" | "-h" | "--version" | "--grant-rc" | "--grant-rc-ax" | "--grant-rc-screen"
       | "--check-rc-ax" | "--check-rc-screen" | "--smoke-computer" | "--smoke-chrome" | "--uninstall" => {
         if i + 1 != args.len() {
@@ -601,7 +634,7 @@ fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
   Ok(out)
 }
 
-fn dispatch_cli(command: &str, config: Option<&str>) -> ! {
+fn dispatch_cli(command: &str, cli: &CliOptions) -> ! {
   match command {
     "--help" | "-h" => {
       print_usage();
@@ -689,7 +722,7 @@ fn dispatch_cli(command: &str, config: Option<&str>) -> ! {
     }
     #[cfg(feature = "v2-bot")]
     "--v2-selftest" => {
-      let path = config.map(std::path::Path::new);
+      let path = cli.config.as_deref().map(std::path::Path::new);
       match autoai_runtime::v2bot::selftest::run(path) {
         Ok(report) => {
           println!("{}", report.to_json());
@@ -697,6 +730,65 @@ fn dispatch_cli(command: &str, config: Option<&str>) -> ! {
         }
         Err(err) => {
           eprintln!("autoai-runtime: v2-selftest failed: {err}");
+          std::process::exit(1);
+        }
+      }
+    }
+    #[cfg(feature = "v2-bot")]
+    "--v2-init" => {
+      let Some(path) = cli.config.as_deref() else {
+        eprintln!("autoai-runtime: --v2-init requires --config PATH");
+        std::process::exit(2);
+      };
+      match autoai_runtime::v2bot::onboarding::init_config(
+        std::path::Path::new(path),
+        cli.bot_id.as_deref(),
+        cli.model.as_deref(),
+        cli.force,
+      ) {
+        Ok(written) => {
+          println!("autoai-runtime: wrote {}", written.display());
+          println!("下一步：导出 OPENAI_API_KEY（或修改 v2bot.llm），然后运行 --v2-check-config / --v2-daemon");
+          std::process::exit(0);
+        }
+        Err(err) => {
+          eprintln!("autoai-runtime: v2-init failed: {err}");
+          std::process::exit(2);
+        }
+      }
+    }
+    #[cfg(feature = "v2-bot")]
+    "--v2-check-config" => {
+      let Some(path) = cli.config.as_deref() else {
+        eprintln!("autoai-runtime: --v2-check-config requires --config PATH");
+        std::process::exit(1);
+      };
+      match autoai_runtime::v2bot::onboarding::check_config(std::path::Path::new(path)) {
+        Ok(check) => {
+          println!("{}", check.to_text());
+          let ready = check.api_key_configured || !check.enabled;
+          std::process::exit(if ready { 0 } else { 1 });
+        }
+        Err(err) => {
+          eprintln!("autoai-runtime: v2-check-config failed: {err}");
+          std::process::exit(1);
+        }
+      }
+    }
+    #[cfg(feature = "v2-bot")]
+    "--v2-daemon" => {
+      let Some(path) = cli.config.as_deref() else {
+        eprintln!("autoai-runtime: --v2-daemon requires --config PATH");
+        std::process::exit(1);
+      };
+      match autoai_runtime::v2bot::onboarding::run_daemon(std::path::Path::new(path)) {
+        Ok(()) => std::process::exit(0),
+        Err(autoai_runtime::v2bot::V2Error::Lock(err)) => {
+          eprintln!("autoai-runtime: v2-daemon lock busy: {err}");
+          std::process::exit(2);
+        }
+        Err(err) => {
+          eprintln!("autoai-runtime: v2-daemon failed: {err}");
           std::process::exit(1);
         }
       }
@@ -735,7 +827,7 @@ async fn main() {
     }
   };
   if let Some(command) = cli.command.as_deref() {
-    dispatch_cli(command, cli.config.as_deref());
+    dispatch_cli(command, &cli);
   }
   let cfg = load_config(&cli);
   let out = Arc::new(WsOutbound { tx: RwLock::new(None) });
@@ -891,6 +983,20 @@ mod tests {
     assert!(parse_cli(&args(&["--version"])).unwrap().command.as_deref() == Some("--version"));
     assert!(parse_cli(&args(&["--help", "extra"])).is_err());
     assert!(parse_cli(&args(&["--bogus"])).is_err());
+  }
+
+  #[cfg(feature = "v2-bot")]
+  #[test]
+  fn parse_cli_accepts_v2_commands_and_init_flags() {
+    let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let cli = parse_cli(&args(&["--v2-init", "--config", "/tmp/c.json", "--bot-id", "demo", "--model", "m1", "--force"])).unwrap();
+    assert_eq!(cli.command.as_deref(), Some("--v2-init"));
+    assert_eq!(cli.bot_id.as_deref(), Some("demo"));
+    assert_eq!(cli.model.as_deref(), Some("m1"));
+    assert!(cli.force);
+    let cli = parse_cli(&args(&["--config", "/tmp/c.json", "--v2-daemon"])).unwrap();
+    assert_eq!(cli.command.as_deref(), Some("--v2-daemon"));
+    assert!(parse_cli(&args(&["--bot-id"])).is_err());
   }
 
   #[test]
