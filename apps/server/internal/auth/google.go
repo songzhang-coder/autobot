@@ -6,6 +6,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"html"
 	"net/http"
 	"net/url"
 	"os"
@@ -38,6 +40,67 @@ func googleRedirectURL(r *http.Request) string {
 
 func googleConfigured() bool {
 	return googleClientID() != "" && googleClientSecret() != ""
+}
+
+// googleEmailAllowed 校验 Google 账号是否在允许范围内：
+// GOOGLE_ALLOWED_DOMAINS（逗号分隔域名，忽略大小写与 @ 前缀）与
+// GOOGLE_ALLOWED_EMAILS（逗号分隔完整邮箱，忽略大小写）任一命中即放行；
+// 两项都为空时不限制，保持兼容。
+func googleEmailAllowed(email string) bool {
+	email = strings.ToLower(strings.TrimSpace(email))
+	domains := splitEnvList(os.Getenv("GOOGLE_ALLOWED_DOMAINS"))
+	emails := splitEnvList(os.Getenv("GOOGLE_ALLOWED_EMAILS"))
+	if len(domains) == 0 && len(emails) == 0 {
+		return true
+	}
+	if email == "" {
+		return false
+	}
+	for _, allowed := range emails {
+		if email == allowed {
+			return true
+		}
+	}
+	at := strings.LastIndex(email, "@")
+	if at < 0 || at == len(email)-1 {
+		return false
+	}
+	domain := email[at+1:]
+	for _, allowed := range domains {
+		if domain == strings.TrimPrefix(allowed, "@") {
+			return true
+		}
+	}
+	return false
+}
+
+func splitEnvList(raw string) []string {
+	var out []string
+	for _, item := range strings.Split(raw, ",") {
+		item = strings.ToLower(strings.TrimSpace(item))
+		if item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+// writeGoogleAccessDenied 返回 403 中文页：账号不在白名单内，不建号、不发会话。
+func writeGoogleAccessDenied(w http.ResponseWriter, email string) {
+	email = strings.TrimSpace(email)
+	htmlBody := `<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><title>无权访问</title></head>
+<body>
+<h1>无权访问 autobot</h1>
+<p>Google 账号 ` + html.EscapeString(email) + ` 不在允许登录的范围内，本次未创建账号或会话。</p>
+<p>如需访问，请联系管理员把该邮箱或所属域名加入 GOOGLE_ALLOWED_EMAILS / GOOGLE_ALLOWED_DOMAINS 后重试。</p>
+</body>
+</html>`
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusForbidden)
+	_, _ = fmt.Fprint(w, htmlBody)
 }
 
 func generatePKCE() (verifier, challenge string) {
@@ -107,6 +170,10 @@ func (m *Module) handleGoogleCallback(w http.ResponseWriter, r *http.Request) {
 	profile, err := fetchGoogleUser(r, accessToken)
 	if err != nil {
 		redirectLoginError(w, r, "读取 Google 账号失败", item.DeviceID)
+		return
+	}
+	if !googleEmailAllowed(profile.Email) {
+		writeGoogleAccessDenied(w, profile.Email)
 		return
 	}
 	user, created, err := UpsertIdentity(r.Context(), m.store(), ProviderGoogle, profile.Sub, profile.Email, profile.Name, profile.Picture)

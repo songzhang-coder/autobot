@@ -5,17 +5,25 @@
 
 import { apiUrl, parseApiResponse } from './api'
 import { readLoginRedirectParam, redirectToLogin } from './loginRedirect'
-import { clearCurrentAuthUser, setCurrentAuthUser, setLocalLoginEnabled } from './authRuntime'
+import { clearCurrentAuthUser, setCloudDesktopEnabled, setCurrentAuthUser, setLocalLoginEnabled } from './authRuntime'
 import type { AuthUser } from './types'
 
-export type AuthMeInfo = { user: AuthUser | null; localLogin: boolean }
+export type AuthMeInfo = { user: AuthUser | null; localLogin: boolean; cloudDesktopEnabled: boolean }
 
 /** 查询当前 Cookie 会话与是否开启本机免登模式（WS_LOCAL_LOGIN=1）；未登录返回 null。 */
 export async function fetchAuthMeInfo(): Promise<AuthMeInfo> {
   const r = await fetch(apiUrl('/api/auth/me'))
-  if (r.status === 401) return { user: null, localLogin: false }
-  const data = await parseApiResponse<{ user?: AuthUser; localLogin?: boolean }>(r)
-  return { user: data && data.user ? data.user : null, localLogin: !!data?.localLogin }
+  if (r.status === 401) return { user: null, localLogin: false, cloudDesktopEnabled: true }
+  const data = await parseApiResponse<{
+    user?: AuthUser
+    localLogin?: boolean
+    cloudDesktopEnabled?: boolean
+  }>(r)
+  return {
+    user: data && data.user ? data.user : null,
+    localLogin: !!data?.localLogin,
+    cloudDesktopEnabled: data?.cloudDesktopEnabled !== false,
+  }
 }
 
 /** 查询当前 Cookie 会话对应用户；未登录返回 null。 */
@@ -28,6 +36,7 @@ export async function hydrateAuthUser(): Promise<AuthUser | null> {
   const info = await fetchAuthMeInfo()
   if (info.user) {
     setLocalLoginEnabled(info.localLogin)
+    setCloudDesktopEnabled(info.cloudDesktopEnabled)
     setCurrentAuthUser(info.user)
     return info.user
   }

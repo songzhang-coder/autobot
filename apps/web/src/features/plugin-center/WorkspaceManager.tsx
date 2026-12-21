@@ -2,7 +2,8 @@
  * 远控设置：工作环境列表与管理（添加本机/云桌面、改名/解绑、打开远控）。
  * 助手绑定环境在新建/助手设置里选择；此处只维护账号下的机器列表。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react'
+import { getCloudDesktopEnabled, subscribeCurrentAuthUser } from '@/shared/authRuntime'
 import {
   createCloudTerminal,
   createLocalTerminal,
@@ -63,6 +64,7 @@ export function WorkspaceManager({ category, title, description }: WorkspaceMana
     android: '',
   })
   const [addOpen, setAddOpen] = useState(false)
+  const cloudDesktopEnabled = useSyncExternalStore(subscribeCurrentAuthUser, getCloudDesktopEnabled)
 
   const refresh = useCallback(async () => {
     const res = await listTerminals()
@@ -280,14 +282,16 @@ export function WorkspaceManager({ category, title, description }: WorkspaceMana
               <button type="button" className="pc-btn is-sm is-ghost" disabled={busy} onClick={() => void addLocal()}>
                 添加本机
               </button>
-              <button
-                type="button"
-                className="pc-btn is-sm is-ghost"
-                disabled={busy || hasUbuntuCloud}
-                onClick={() => void addCloud()}
-              >
-                {hasUbuntuCloud ? '已有 Ubuntu 云桌面' : '新建 Ubuntu 云桌面'}
-              </button>
+              {cloudDesktopEnabled ? (
+                <button
+                  type="button"
+                  className="pc-btn is-sm is-ghost"
+                  disabled={busy || hasUbuntuCloud}
+                  onClick={() => void addCloud()}
+                >
+                  {hasUbuntuCloud ? '已有 Ubuntu 云桌面' : '新建 Ubuntu 云桌面'}
+                </button>
+              ) : null}
             </div>
           ) : null}
         </div>
@@ -307,11 +311,15 @@ export function WorkspaceManager({ category, title, description }: WorkspaceMana
           </div>
         ) : null}
         {loading && !rows.length ? <p className="pc-setting-hint">加载中…</p> : null}
-        {seeding && !rows.length ? (
+        {cloudDesktopEnabled && seeding && !rows.length ? (
           <p className="pc-setting-hint">正在准备云桌面…首次登录会自动创建一台。</p>
         ) : null}
-                {!loading && !loadError && !rows.length && !seeding ? (
-          <p className="pc-setting-hint">还没有工作环境。点「添加环境」新建云桌面或添加本机，再去新建助手时选择。</p>
+        {!loading && !loadError && !rows.length && !(cloudDesktopEnabled && seeding) ? (
+          <p className="pc-setting-hint">
+            {cloudDesktopEnabled
+              ? '还没有工作环境。点「添加环境」新建云桌面或添加本机，再去新建助手时选择。'
+              : '还没有工作环境。点「添加环境」→「添加本机」，按提示在目标机器执行 runtime 安装命令，上线后再新建助手时选择。'}
+          </p>
         ) : null}
         {rows.length ? (
           <ul className="pc-list pc-workspace-list">

@@ -3,6 +3,8 @@ import type { AuthUser } from './types'
 let currentUser: AuthUser | null = null
 /** 本机免登模式（WS_LOCAL_LOGIN=1）运行态；来自 /api/auth/me 的 localLogin 布尔。 */
 let localLoginEnabled = false
+/** 平台云桌面能力位（WS_CLOUD_DESKTOP=0 时关闭）；来自 /api/auth/me 的 cloudDesktopEnabled。 */
+let cloudDesktopEnabled = true
 const listeners = new Set<() => void>()
 
 function emit(): void {
@@ -19,6 +21,7 @@ export function setCurrentAuthUser(user: AuthUser): void {
 export function clearCurrentAuthUser(): void {
   currentUser = null
   localLoginEnabled = false
+  cloudDesktopEnabled = true
   emit()
 }
 
@@ -32,6 +35,18 @@ export function setLocalLoginEnabled(enabled: boolean): void {
 /** 读取本机免登模式开关，供工作台顶部黄色提示条使用。 */
 export function getLocalLoginEnabled(): boolean {
   return localLoginEnabled
+}
+
+/** 设置平台云桌面能力位（仅布尔，不含其它配置）。 */
+export function setCloudDesktopEnabled(enabled: boolean): void {
+  if (cloudDesktopEnabled === enabled) return
+  cloudDesktopEnabled = enabled
+  emit()
+}
+
+/** 读取平台云桌面能力位：false 时前端隐藏「新建 Ubuntu 云桌面」，改用添加本机。 */
+export function getCloudDesktopEnabled(): boolean {
+  return cloudDesktopEnabled
 }
 
 /** 订阅身份变化，供 Host 与工作台共用同一份登录态。 */

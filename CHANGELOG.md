@@ -12,6 +12,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Compliance docs: add `.github/ISSUE_TEMPLATE/config.yml` (disable blank issues; route vulnerability reports to GitHub Security Advisories and usage questions to the FAQ), add an English section to `SECURITY.md`, and document the vendored `termios 0.2.2` (MIT, `apps/runtime/third_party/termios`) attribution in `NOTICE`, `docs/licenses/third-party-inventory.md` and `docs/third-party-licenses.md`. No code, version or release changes.
 - Compliance distribution: the runtime Docker image now copies repo-root `LICENSE` and `NOTICE` into `/app/`, and `scripts/upload-release-assets.sh` packages both files at the root of `autobot-web-<version>.tar.gz` (index.html and assets unchanged); `docs/licenses/README.md` and `docs/third-party-licenses.md` note the shipped license files. `.github/dependabot.yml` adds the `pub` ecosystem for `/apps/mobile`, and `ci.yml` / `flutter.yml` declare top-level `permissions: contents: read`.
 
+## [0.2.75] - 2026-12-21
+
+Production-readiness batch: the platform cloud desktop can now be switched off (`WS_CLOUD_DESKTOP=0`) so a production deployment relies solely on "add local host" runtime installs, Google sign-in can be restricted to allowed email domains/addresses (`GOOGLE_ALLOWED_DOMAINS` / `GOOGLE_ALLOWED_EMAILS`), and a bilingual production deployment checklist was added. Also includes plugin settings load failure guidance, a channel backend split, and version/doc updates.
+
+### Added (production environment)
+
+- **`WS_CLOUD_DESKTOP` switch** (default on, compatible): `apps/server/internal/common/features/features.go` exports `CloudDesktopEnabled()` (`WS_CLOUD_DESKTOP=0` disables, unset/any other value keeps it on). When disabled, `OnUserReady` no longer seeds a platform desktop and `seedPlatformDesktop` returns early; `POST /api/runtime/terminals` returns 403 with the Chinese hint 「平台云桌面已关闭；请在目标机器上使用「添加本机」执行 runtime 安装命令」. `GET /api/auth/me` now exposes the `cloudDesktopEnabled` capability beside `localLogin`.
+- **Web UI honours the capability**: `authRuntime.ts` holds `cloudDesktopEnabled` (`setCloudDesktopEnabled` / `getCloudDesktopEnabled`), `auth.ts` hydrates it from `/api/auth/me` (missing field defaults to enabled for older gateways); `WorkspaceManager.tsx` and `HostBotWorkspaceSection.tsx` hide the 「新建 Ubuntu 云桌面」 button when disabled and point the empty state at 「添加本机」 with the runtime install command.
+- **Google account allow-list**: `apps/server/internal/auth/google.go` adds `googleEmailAllowed(email)` with `GOOGLE_ALLOWED_DOMAINS` (comma separated, case-insensitive, optional leading `@`) and optional `GOOGLE_ALLOWED_EMAILS`; empty/empty keeps the old unrestricted behaviour. The Google callback checks the profile email before `UpsertIdentity`, so a mismatch returns a 403 Chinese HTML page (`writeGoogleAccessDenied`, listing the email and the two env names) and creates no user/session.
+- **Production docs**: new `docs/production.md` (134 lines) and `docs/production.en.md` (128 lines) covering the env variable table (`WS_CLOUD_DESKTOP`, `GOOGLE_*`, `AUTH_PUBLIC_URL`, `AUTOAI_RUNTIME_ARTIFACTS` …), Google Cloud Console OAuth client setup with Authorized redirect URI `https://<domain>/api/auth/google/callback`, Caddy reverse proxy (and Nginx pointers), runtime artifacts, first-run checks, backup/upgrade/rollback and security notes. `env.example`, `README.md`, `README.en.md`, `docs/self-hosting.md` and `docs/self-hosting.en.md` link to it; no real credentials are written.
+- Tests (red → green): `cloud_desktop_test.go` (61 lines / 3 tests: switch values, seed skipped when disabled, 403 hint), `cloud_desktop_cap_test.go` (42 lines: `/api/auth/me` exposes the flag), `google_allow_test.go` (56 lines / 10 subtests + 403 page test), plus web `cloudDesktopCapability.test.ts` (43 lines / 2 tests; `src/shared` auth suite 4 pass / 14 assertions with `auth.test.ts`).
+
+### Usability
+
+- Plugin settings load failure now explains the cause and next step. `settingsLoadFailureText()` in `apps/web/src/features/plugin-center/pluginFailureText.ts` (+26 lines) classifies 401 login expiry, 403 permission, "plugin not found" (point at the plugin store), unconfigured plugin action, network failure (check the gateway) and keeps the raw message as fallback. New `settingsLoadFailureText.test.ts` (47 lines, 6 tests) went red first (5 fail / 1 pass) then green (`pluginFailureText.test.ts` + new file: 8 pass / 22 assertions). `bun x tsc --noEmit` passes.
+
+### Changed
+
+- Structure: `apps/server/internal/channel/backend.go` **559 → 407 lines**; the `agentLoopBackend` implementation moved into `backend_loop.go` (122 → 283 lines) together with a new unexported `agentLoopPromptText(run)` helper. Exported declarations unchanged (25 = 25, diff 0). New `backend_loop_test.go` (45 lines / 2 tests, 5 subtests, red → green). `gofmt -l` empty.
+- Dependencies: no upgrades this batch; 4 outdated Go indirect modules (`kr/pretty` 0.3.1, `objx` 0.9.0, `x/mod` 0.44.0, `x/tools` 0.54.0) and 3 web prerelease/major versions (`@vscode/codicons` 0.0.46-24, `@vitejs/plugin-react` 6.3.1, `vite` 8.4.4) are only recorded. Open issues 4 (#14–#17) / PR 0 untouched; Dependabot alerts and traffic APIs returned 403 and are reported as-is.
+- Compliance: 12 compliance files non-empty, Markdown relative links missing 0 (53 Markdown files including the two new production docs), license inventory matches lock files (0 mismatches).
+
+### Docs
+
+- Version pins and quickstart / self-hosting / demo / roadmap examples plus README (zh/en) updated to v0.2.75 (`pubspec.yaml` is `0.2.75+69`).
+
 ## [0.2.74] - 2026-12-21
 
 Usability and structure batch: refreshing plugin contributions from the Host tab "+" menu now surfaces a Chinese cause and next step instead of silently leaving an empty menu, and the runner process helpers were split into focused files without changing exported behavior. Distribution artifacts now ship the license documents (runtime image and web tarball), and CI/dependency automation got least-privilege permissions plus pub (Flutter) updates.

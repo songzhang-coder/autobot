@@ -1,6 +1,7 @@
 /** 助手设置「工作环境」分区与弹窗内添加本机/云桌面（P50-B 从 HostBotSettingsModal 抽出）。 */
-import { useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { Combobox } from '@/shared/ui'
+import { getCloudDesktopEnabled, subscribeCurrentAuthUser } from '@/shared/authRuntime'
 import { createCloudTerminal, createLocalTerminal } from '@/features/plugin-center/plugin-sdk'
 import { hostWorkspaceAddFailureText } from './hostWorkspaceAddFailureText'
 import {
@@ -49,6 +50,7 @@ export function HostBotWorkspaceSection({
   // 新建助手且还没有可用环境时，允许直接在这里添加本机或云桌面：
   // 远控设置在已有助手里，第一个助手创建前没有入口。
   const [addingEnv, setAddingEnv] = useState(false)
+  const cloudDesktopEnabled = useSyncExternalStore(subscribeCurrentAuthUser, getCloudDesktopEnabled)
   const [addEnvError, setAddEnvError] = useState('')
   const [installCmds, setInstallCmds] = useState<{ label: string; cmd: string }[] | null>(null)
   const addLocalEnv = async () => {
@@ -121,7 +123,9 @@ export function HostBotWorkspaceSection({
               emptyText={
                 workspaceOptionsError ||
                 (mode === 'create'
-                  ? '暂无可用环境。用下方的「添加本机」或「新建 Ubuntu 云桌面」添加'
+                  ? cloudDesktopEnabled
+                    ? '暂无可用环境。用下方的「添加本机」或「新建 Ubuntu 云桌面」添加'
+                    : '暂无可用环境。用下方的「添加本机」添加，并在目标机执行安装命令'
                   : '暂无在线工作环境')
               }
               clearable={false}
@@ -133,7 +137,9 @@ export function HostBotWorkspaceSection({
           {mode === 'create' && !workspaceOptionsLoading && !workspaceOptions.length ? (
             <div className="host-bot-setting-control" style={{ marginTop: 8 }}>
               <div className="host-bot-setting-desc">
-                还没有可用的工作环境。添加本机并在目标机执行安装命令，或新建云桌面（需要 Docker）；上线后点「刷新」再选择。
+                {cloudDesktopEnabled
+                  ? '还没有可用的工作环境。添加本机并在目标机执行安装命令，或新建云桌面（需要 Docker）；上线后点「刷新」再选择。'
+                  : '还没有可用的工作环境。点「添加本机」复制安装命令并在目标机执行，上线后点「刷新」再选择。'}
               </div>
               <div className="host-bot-settings-avatar-actions" style={{ marginTop: 8, gap: 8 }}>
                 <button
@@ -144,14 +150,16 @@ export function HostBotWorkspaceSection({
                 >
                   添加本机
                 </button>
-                <button
-                  type="button"
-                  className="host-bot-settings-btn"
-                  disabled={addingEnv || saving}
-                  onClick={() => void addCloudEnv()}
-                >
-                  新建 Ubuntu 云桌面
-                </button>
+                {cloudDesktopEnabled ? (
+                  <button
+                    type="button"
+                    className="host-bot-settings-btn"
+                    disabled={addingEnv || saving}
+                    onClick={() => void addCloudEnv()}
+                  >
+                    新建 Ubuntu 云桌面
+                  </button>
+                ) : null}
                 <button
                   type="button"
                   className="host-bot-settings-btn"

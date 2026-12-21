@@ -3,7 +3,7 @@
 > 本文件是面向贡献者与分发者的**许可类型摘要**（只列项目名/包名与许可证类型），不是逐包全文清单，也不构成法律意见。
 > 完整汇总与合规自查结论见 [licenses/third-party-inventory.md](licenses/third-party-inventory.md)，重新扫描命令见 [licenses/README.md](licenses/README.md)，仓库根声明见 [NOTICE](../NOTICE)。
 
-统计基线：`26812ee`（v0.2.74 上一版发布 commit，2026-12-21 P77 复扫：Go 6 直接 + 6 间接、Cargo 锁文件 370 包 / 341 个唯一包名、Bun 直接依赖 14、Flutter 60 条，与当前锁文件逐项一致；口径与 [licenses/third-party-inventory.md](licenses/third-party-inventory.md) 相同）。
+统计基线：`9061e01`（v0.2.75 上一版发布 commit，2026-12-21 P78 复核：Go 6 直接 + 6 间接、Cargo 锁文件 370 包 / 341 个唯一包名、Bun 直接依赖 14、Flutter 60 条，与当前锁文件逐项一致；口径与 [licenses/third-party-inventory.md](licenses/third-party-inventory.md) 相同）。
 
 ## 结论一览
 

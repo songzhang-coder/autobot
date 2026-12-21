@@ -4,11 +4,14 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 
 	"autoai/agent/internal/agentloop"
+	agentlooptools "autoai/agent/internal/agentloop/tools"
 	"autoai/agent/internal/common/sessionenv"
 	"autoai/agent/internal/common/wsx"
 	"autoai/agent/internal/desktop"
+	"autoai/agent/internal/kernel"
 	"autoai/agent/internal/runner"
 )
 
@@ -119,4 +122,162 @@ func (m *Manager) ensureLoopBackend(
 	be := &agentLoopBackend{m: m, sessionID: sessionID, sess: sess, deviceID: deviceID}
 	m.putBackend(sessionID, be)
 	return be, nil
+}
+
+type agentLoopBackend struct {
+	m         *Manager
+	sessionID string
+	sess      *agentloop.Session
+	deviceID  string
+}
+
+func (b *agentLoopBackend) Protocol() string { return backendProtocolLoop }
+
+func (b *agentLoopBackend) Alive() bool {
+	return b != nil && b.sess != nil && b.sess.Alive()
+}
+
+func (b *agentLoopBackend) AbortHard() {
+	if b.Alive() {
+		b.sess.AbortHard()
+	}
+}
+
+func (b *agentLoopBackend) Close(reason string) {
+	if b == nil || b.m == nil {
+		return
+	}
+	cur := b.m.loopBackend(b.sessionID)
+	if cur == nil || cur.sess != b.sess {
+		if b.sess != nil {
+			b.sess.Close()
+		}
+		return
+	}
+	if taken := b.m.takeBackend(b.sessionID); taken != nil {
+		taken.release(reason)
+	}
+}
+
+func (b *agentLoopBackend) release(reason string) {
+	if b == nil || b.m == nil {
+		return
+	}
+	userID := ""
+	if b.sess != nil {
+		userID = strings.TrimSpace(b.sess.UserID())
+		b.sess.Close()
+	}
+	if userID != "" && b.deviceID != "" {
+		b.m.ReleaseWorkspace(userID, b.deviceID)
+	}
+	if reason != "" {
+		slog.Info("closeLoop", "sessionId", b.sessionID, "reason", reason)
+	}
+}
+
+func (b *agentLoopBackend) NotifyCancel() {}
+
+func (b *agentLoopBackend) ReplayPermissions(onEvent func(runner.Event) error) {
+	if !b.Alive() {
+		return
+	}
+	b.sess.ReplayPendingPermissions(func(data map[string]any) error {
+		return onEvent(runner.Event{
+			Type: "permission.request",
+			Data: loopPermissionData(data),
+		})
+	})
+}
+
+func (b *agentLoopBackend) RespondPermission(msg map[string]any) error {
+	if !b.Alive() {
+		return errBackendNotReady
+	}
+	b.sess.RespondPermissionMap(msg)
+	return nil
+}
+
+func (b *agentLoopBackend) EndTurnAwaitingUser() bool {
+	if !b.Alive() {
+		return false
+	}
+	b.sess.EndTurnAfterTools()
+	return true
+}
+
+func (b *agentLoopBackend) HostToolContext(emit func(agentlooptools.PluginCallEvent)) (*agentlooptools.Context, bool) {
+	if !b.Alive() {
+		return nil, false
+	}
+	tc := b.sess.HostToolContext()
+	tc.EmitPluginCall = emit
+	return tc, true
+}
+
+func (b *agentLoopBackend) SetSessionMode(context.Context, string) error { return nil }
+
+func (b *agentLoopBackend) Steer(text string) error {
+	if b == nil || !b.Alive() || b.sess == nil {
+		return agentloop.ErrSteerInactive
+	}
+	return b.sess.Steer(text)
+}
+
+func (b *agentLoopBackend) RunPrompt(ctx context.Context, run promptRun) error {
+	m := b.m
+	sessionID := b.sessionID
+	sess := b.sess
+	if sess == nil {
+		return errBackendNotReady
+	}
+	text := agentLoopPromptText(run)
+	images := promptImagesFromPayload(run.Payload)
+	promptCtx, promptCancel := context.WithCancel(ctx)
+	m.registerPromptCancel(sessionID, promptCancel)
+	defer m.unregisterPromptCancel(sessionID)
+	m.resetPromptReplyState(sessionID, jobBeat(run.Job))
+	m.pushQueryProgress(sessionID, run.UserID, "calling_model")
+
+	sink := func(ev agentloop.Event) error {
+		data := stampBeatOnEvent(ev.Type, ev.Data, run.Job)
+		if run.Job.OnEvent != nil {
+			_ = run.Job.OnEvent(runner.Event{Type: ev.Type, Data: data})
+		}
+		return m.translateAndDeliver(sessionID, run.UserID, nil, runner.Event{
+			Type: "agentloop.event",
+			Data: map[string]any{
+				"type":   ev.Type,
+				"kind":   ev.Kind,
+				"turnId": ev.TurnID,
+				"runId":  ev.RunID,
+				"data":   data,
+			},
+		})
+	}
+	err := sess.RunTurnOpts(promptCtx, text, agentloop.TurnOptions{
+		Beat: jobBeat(run.Job),
+	}, sink, images...)
+	if status, reason := sess.LastTurnTerminal(); status == "failed" && reason == "max_turns" {
+		m.setTaskReportKind(sessionID, kernel.TaskReportMaxTurns)
+	}
+	if err != nil {
+		if isUserPromptCancel(err) {
+			return nil
+		}
+		if strings.TrimSpace(run.Job.QueueID) == "" {
+			m.notifyUnexpectedRunnerExit(sessionID, run.UserID, err.Error())
+		}
+		return err
+	}
+	return nil
+}
+
+// agentLoopPromptText 解析本轮提示文本：优先队列任务文本，其次 payload 里的 text 字段。
+func agentLoopPromptText(run promptRun) string {
+	text := strings.TrimSpace(run.Job.Text)
+	if text == "" {
+		text = strings.TrimSpace(promptTextFromPayload(run.Payload))
+	}
+	return text
 }

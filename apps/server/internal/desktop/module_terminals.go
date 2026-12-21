@@ -36,6 +36,10 @@ func (m *Module) handleTerminals(w http.ResponseWriter, r *http.Request) {
 // handleCreateTerminal 新建工作环境；body.provisionedBy=platform 时创建平台云桌面。
 // body.flavor：当前仅 ubuntu。
 func (m *Module) handleCreateTerminal(w http.ResponseWriter, r *http.Request, userID string) {
+	if !cloudDesktopEnabled() {
+		httpx.Error(w, http.StatusForbidden, errors.New("平台云桌面已关闭；请在目标机器上使用「添加本机」执行 runtime 安装命令"))
+		return
+	}
 	if m.mgr == nil {
 		httpx.Error(w, http.StatusInternalServerError, errors.New("runtime manager is required"))
 		return
@@ -86,7 +90,7 @@ func (m *Module) handleCreateTerminal(w http.ResponseWriter, r *http.Request, us
 
 // OnUserReady 登录完成：新用户记下待初始化并后台创建云桌面。
 func (m *Module) OnUserReady(userID string, created bool) {
-	if m == nil || m.mgr == nil {
+	if m == nil || m.mgr == nil || !cloudDesktopEnabled() {
 		return
 	}
 	if created {
@@ -96,7 +100,7 @@ func (m *Module) OnUserReady(userID string, created bool) {
 }
 
 func (m *Module) seedPlatformDesktop(userID string) bool {
-	if m == nil || m.mgr == nil {
+	if m == nil || m.mgr == nil || !cloudDesktopEnabled() {
 		return false
 	}
 	starter, ok := m.ensure.(PlatformDesktopStarter)

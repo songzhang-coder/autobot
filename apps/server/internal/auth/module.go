@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"autoai/agent/internal/common/app"
+	"autoai/agent/internal/common/features"
 	"autoai/agent/internal/common/httpx"
 	"autoai/agent/internal/common/store"
 )
@@ -182,7 +183,11 @@ func (m *Module) handleWebMe(w http.ResponseWriter, r *http.Request) {
 	}
 	profile, _ := GetUser(r.Context(), m.store(), userID)
 	// localLogin 仅表示本机免登模式（WS_LOCAL_LOGIN=1）是否开启，用于前端展示安全提示；不返回其它配置。
-	httpx.Success(w, map[string]any{"user": UserAPIMap(userID, provider, profile), "localLogin": LocalLoginEnabled()})
+	httpx.Success(w, map[string]any{
+		"user":                UserAPIMap(userID, provider, profile),
+		"localLogin":          LocalLoginEnabled(),
+		"cloudDesktopEnabled": features.CloudDesktopEnabled(),
+	})
 }
 
 func (m *Module) handleWebLogout(w http.ResponseWriter, r *http.Request) {

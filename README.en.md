@@ -10,9 +10,9 @@
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/songzhang-coder/autobot"></a>
 </p>
 
-<p align="center"><a href="README.md">简体中文</a> · English · <a href="docs/quickstart.en.md">5-minute quickstart</a> · <a href="docs/roadmap.md">Roadmap</a> (中文) · <a href="docs/faq.md">FAQ</a> (中文) · <a href="docs/self-hosting.en.md">Self-hosting</a></p>
+<p align="center"><a href="README.md">简体中文</a> · English · <a href="docs/quickstart.en.md">5-minute quickstart</a> · <a href="docs/production.en.md">Production deployment</a> · <a href="docs/roadmap.md">Roadmap</a> (中文) · <a href="docs/faq.md">FAQ</a> (中文) · <a href="docs/self-hosting.en.md">Self-hosting</a></p>
 
-> **Latest**: autobot v0.2.74 is out ([Release v0.2.74](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.74))
+> **Latest**: autobot v0.2.75 is out ([Release v0.2.75](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.75))
 
 ![autobot workbench](docs/images/workbench-empty.png)
 
@@ -246,7 +246,7 @@ Most documentation under [docs/](docs/) is written in Chinese, and links marked 
 
 ## Roadmap
 
-Start with the 5-minute guide in [docs/quickstart.en.md](docs/quickstart.en.md). See [docs/self-hosting.en.md](docs/self-hosting.en.md) for long-term self-hosting — start with §1.1 "Choosing a deployment path" (Docker Compose §4.4, prebuilt release artifacts §4.5, prebuilt container image §4.6, source + systemd §3/§5.2; plus Nginx+HTTPS, backup/upgrade/rollback and §7 common deployment problems). Also see [docs/faq.md](docs/faq.md) (中文) for frequently asked questions, [docs/release-checklist.md](docs/release-checklist.md) (中文) for the release/deploy/rollback checklist (`scripts/smoke.sh` is a read-only post-deploy smoke check), [docs/roadmap.md](docs/roadmap.md) (中文) for the public roadmap and current status, [docs/launch.md](docs/launch.md) (中文) for the public launch overview, and [docs/llm-providers-secrets.md](docs/llm-providers-secrets.md) (中文) for the provider secret encryption design.
+Start with the 5-minute guide in [docs/quickstart.en.md](docs/quickstart.en.md). For team deployments, see the [production deployment checklist](docs/production.en.md) (Google-only sign-in, cloud desktop disabled, Caddy reverse proxy, backup/upgrade). See [docs/self-hosting.en.md](docs/self-hosting.en.md) for long-term self-hosting — start with §1.1 "Choosing a deployment path" (Docker Compose §4.4, prebuilt release artifacts §4.5, prebuilt container image §4.6, source + systemd §3/§5.2; plus Nginx+HTTPS, backup/upgrade/rollback and §7 common deployment problems). Also see [docs/faq.md](docs/faq.md) (中文) for frequently asked questions, [docs/release-checklist.md](docs/release-checklist.md) (中文) for the release/deploy/rollback checklist (`scripts/smoke.sh` is a read-only post-deploy smoke check), [docs/roadmap.md](docs/roadmap.md) (中文) for the public roadmap and current status, [docs/launch.md](docs/launch.md) (中文) for the public launch overview, and [docs/llm-providers-secrets.md](docs/llm-providers-secrets.md) (中文) for the provider secret encryption design.
 
 ## Contributing
 
