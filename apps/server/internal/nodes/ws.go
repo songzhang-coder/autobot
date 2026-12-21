@@ -147,6 +147,7 @@ func (m *Module) sendReject(wc *wsConn, nodeID, reason, message string, supporte
 // handleNodeWS 是 /ws/v2/node 的握手与读循环（仅 WS_V2_NODE=1 时注册）。
 func (m *Module) handleNodeWS(w http.ResponseWriter, r *http.Request) {
 	headerToken := bearerToken(r.Header.Get("Authorization"))
+	rawNodeToken := headerToken
 	var headerAuth TokenAuth
 	if headerToken != "" {
 		auth, err := m.store.VerifyToken(r.Context(), headerToken)
@@ -213,6 +214,7 @@ func (m *Module) handleNodeWS(w http.ResponseWriter, r *http.Request) {
 			wc.Close(closeAuthRevoked, closeReasonAuthRevoked)
 			return
 		}
+		rawNodeToken = rawAuth
 		parsed, err := m.store.VerifyToken(r.Context(), rawAuth)
 		if err != nil {
 			m.sendReject(wc, hello.NodeID, "unauthorized", "invalid node token", nil)
@@ -260,7 +262,7 @@ func (m *Module) handleNodeWS(w http.ResponseWriter, r *http.Request) {
 
 	// 4) 单节点单连接：先登记新连接，再踢旧连接（旧连接清理时不会误删新连接）。
 	wc.nodeID = hello.NodeID
-	old := m.hub.Register(hello.NodeID, nodeAuth.TokenID, wc)
+	old := m.hub.Register(hello.NodeID, nodeAuth.TokenID, rawNodeToken, wc)
 	if old != nil {
 		old.Close(closeReplaced, closeReasonReplaced)
 	}
@@ -296,6 +298,10 @@ func (m *Module) handleNodeWS(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+	// 6) 重连补发离线 provider 队列（用当前连接的 token 现算密文，outbox 只存元信息）。
+	if _, ferr := m.FlushProviderOutbox(r.Context(), hello.NodeID, rawNodeToken); ferr != nil && m.ctx != nil && m.ctx.Logger != nil {
+		m.ctx.Logger.Warn("flush provider outbox failed", "nodeId", hello.NodeID, "error", ferr)
 	}
 	if m.ctx != nil && m.ctx.Logger != nil {
 		m.ctx.Logger.Info("v2 node connected",

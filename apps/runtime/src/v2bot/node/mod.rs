@@ -5,6 +5,7 @@
 
 pub mod assign;
 pub mod client;
+pub mod provider;
 pub mod state;
 pub mod transport;
 
@@ -17,6 +18,7 @@ pub use client::{
     session_loop_with_handler, Backoff, NodeClient, NodeConnector, NodeError, NodeRunSummary,
     NoopSessionHandler, SessionHandler, SessionOptions, SessionReport, WelcomeInfo,
 };
+pub use provider::{apply_provider_frame, ProviderAction, ProviderOutcome};
 pub use state::{
     bot_state_data, derive_state, schedule_report_data, NodeSession, SessionStats, StateReporter,
 };

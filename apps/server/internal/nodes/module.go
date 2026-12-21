@@ -297,6 +297,10 @@ func (m *Module) handleNodeItem(w http.ResponseWriter, r *http.Request) {
 			m.handleNodeBots(w, r, user, ref)
 			return
 		}
+		if parts[1] == "provider-sync" {
+			m.handleProviderSync(w, r, user, ref)
+			return
+		}
 		if parts[1] != "tokens" {
 			httpx.Error(w, http.StatusNotFound, ErrNotFound)
 			return

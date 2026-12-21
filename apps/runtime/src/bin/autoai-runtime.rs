@@ -1164,12 +1164,27 @@ fn dispatch_cli(command: &str, cli: &CliOptions) -> ! {
         "autoai-runtime: v2-node starting nodeId={node_id} url={} token=configured",
         cfg.node.url
       );
+      let db = match autoai_runtime::v2bot::db::Db::open(&cfg.db_path) {
+        Ok(db) => db,
+        Err(err) => {
+          eprintln!("autoai-runtime: --v2-node 打开本地库失败: {err}");
+          std::process::exit(2);
+        }
+      };
+      let session = autoai_runtime::v2bot::node::NodeSession::new(
+        db,
+        cfg.node.clone(),
+        node_id.clone(),
+        cfg.tz_offset_minutes,
+      )
+      .with_token(token.clone());
       let mut client = autoai_runtime::v2bot::node::NodeClient::new(
         cfg.node.clone(),
         node_id,
         token,
         Box::new(autoai_runtime::v2bot::node::WsConnector),
-      );
+      )
+      .with_handler(Box::new(session));
       match client.run_forever(None) {
         Ok(summary) => {
           println!(

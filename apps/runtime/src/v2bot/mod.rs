@@ -7,6 +7,8 @@ pub mod agent;
 pub mod config;
 pub mod context;
 pub mod cron;
+#[cfg(feature = "v2-node")]
+pub mod crypto;
 pub mod db;
 pub mod llm;
 #[cfg(feature = "v2-node")]
@@ -14,6 +16,8 @@ pub mod node;
 pub mod onboarding;
 pub mod outbox;
 pub mod protocol;
+#[cfg(feature = "v2-node")]
+pub mod provider_store;
 pub mod scheduler;
 pub mod selftest;
 pub mod status;
