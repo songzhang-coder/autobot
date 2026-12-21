@@ -1,0 +1,29 @@
+{
+  "v": 2,
+  "type": "sync.push",
+  "id": "00000000-0000-4000-8000-000000000011",
+  "ts": "2026-12-21T15:00:00Z",
+  "nodeId": "rt-6c2112a44e224a4e",
+  "data": {
+    "botId": "bot-1",
+    "cursor": 0,
+    "events": [
+      {
+        "eventId": "evt-0001",
+        "type": "turn.event",
+        "seq": 1,
+        "payload": {
+          "kind": "delta"
+        }
+      },
+      {
+        "eventId": "evt-0002",
+        "type": "turn.event",
+        "seq": 2,
+        "payload": {
+          "kind": "terminal"
+        }
+      }
+    ]
+  }
+}

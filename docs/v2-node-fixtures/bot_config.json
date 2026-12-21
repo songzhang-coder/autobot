@@ -1,0 +1,16 @@
+{
+  "v": 2,
+  "type": "bot.config",
+  "id": "00000000-0000-4000-8000-000000000005",
+  "ts": "2026-12-21T15:00:00Z",
+  "nodeId": "rt-6c2112a44e224a4e",
+  "botId": "bot-1",
+  "data": {
+    "botId": "bot-1",
+    "configVersion": 2,
+    "patch": {
+      "enabled": false,
+      "model": "mock-b2"
+    }
+  }
+}

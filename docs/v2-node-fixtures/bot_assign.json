@@ -1,0 +1,40 @@
+{
+  "v": 2,
+  "type": "bot.assign",
+  "id": "00000000-0000-4000-8000-000000000004",
+  "ts": "2026-12-21T15:00:00Z",
+  "nodeId": "rt-6c2112a44e224a4e",
+  "botId": "bot-1",
+  "data": {
+    "botId": "bot-1",
+    "configVersion": 1,
+    "bot": {
+      "name": "验收助手 A",
+      "enabled": true,
+      "model": "mock-b1",
+      "wakeText": "检查待办并简短汇报。",
+      "wakeCron": [
+        {
+          "id": "everymin",
+          "expr": "* * * * *",
+          "text": "每分钟唤醒"
+        }
+      ],
+      "tools": {
+        "allowWrite": true,
+        "allowListDir": true,
+        "allowStat": true,
+        "exec": {
+          "enabled": false,
+          "allow": []
+        }
+      },
+      "context": {
+        "maxChars": 24000,
+        "toolResultChars": 4000,
+        "memoryMaxChars": 4000,
+        "titleMaxChars": 24
+      }
+    }
+  }
+}

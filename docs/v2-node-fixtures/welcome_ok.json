@@ -1,0 +1,21 @@
+{
+  "v": 2,
+  "type": "node.welcome",
+  "id": "00000000-0000-4000-8000-000000000002",
+  "ts": "2026-12-21T15:00:00Z",
+  "nodeId": "rt-6c2112a44e224a4e",
+  "data": {
+    "protocolVersion": 2,
+    "heartbeatSec": 20,
+    "features": [
+      "bot.host",
+      "provider.push",
+      "session.sync"
+    ],
+    "maxFrameBytes": 1048576,
+    "rateLimitPerSec": 50,
+    "assignedBots": [
+      "bot-1"
+    ]
+  }
+}
