@@ -550,6 +550,8 @@ fn print_usage() {
   eprintln!(
     "autoai-runtime — 无头执行目标\n  (默认) 连接网关\n  --config PATH       使用指定配置文件（优先级最高；显式指定时忽略 AUTOAI_CONFIG / AUTOAI_RUNTIME_* 环境变量）\n  --no-env-overrides  忽略 AUTOAI_CONFIG / AUTOAI_RUNTIME_URL / AUTOAI_RUNTIME_TOKEN 环境变量\n  --grant-rc          申请远控权限（辅助功能→屏幕录制，顺序）\n  --grant-rc-ax       仅申请辅助功能\n  --grant-rc-screen   仅申请屏幕录制\n  --check-rc-ax       检测辅助功能并写入 ~/.autoai/rc-status-ax\n  --check-rc-screen   检测屏幕录制并写入 ~/.autoai/rc-status-screen\n  --smoke-computer    本机跑一遍 listApps（不连网关，验收 Computer*）\n  --smoke-chrome      本机跑一遍 chrome.ensure（不连网关，验收 CDP）\n  --uninstall         卸载本机安装并清理授权\n  --version           打印版本\n  --help              说明"
   );
+  #[cfg(feature = "v2-bot")]
+  eprintln!("  --v2-selftest       本地跑一轮唤醒闭环（需 --config 含 v2bot.llm；不连网关）");
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -580,6 +582,11 @@ fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
         }
         out.config = Some(value.to_string());
       }
+      #[cfg(feature = "v2-bot")]
+      "--v2-selftest" => {
+        // 允许 `--config <路径>` 跟在后面：`--v2-selftest --config /path/to/runtime.json`。
+        out.command = Some(arg.to_string());
+      }
       "--help" | "-h" | "--version" | "--grant-rc" | "--grant-rc-ax" | "--grant-rc-screen"
       | "--check-rc-ax" | "--check-rc-screen" | "--smoke-computer" | "--smoke-chrome" | "--uninstall" => {
         if i + 1 != args.len() {
@@ -594,7 +601,7 @@ fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
   Ok(out)
 }
 
-fn dispatch_cli(command: &str) -> ! {
+fn dispatch_cli(command: &str, config: Option<&str>) -> ! {
   match command {
     "--help" | "-h" => {
       print_usage();
@@ -680,6 +687,20 @@ fn dispatch_cli(command: &str) -> ! {
       eprintln!("autoai-runtime: uninstalled");
       std::process::exit(0);
     }
+    #[cfg(feature = "v2-bot")]
+    "--v2-selftest" => {
+      let path = config.map(std::path::Path::new);
+      match autoai_runtime::v2bot::selftest::run(path) {
+        Ok(report) => {
+          println!("{}", report.to_json());
+          std::process::exit(if report.ok { 0 } else { 1 });
+        }
+        Err(err) => {
+          eprintln!("autoai-runtime: v2-selftest failed: {err}");
+          std::process::exit(1);
+        }
+      }
+    }
     other => {
       eprintln!("autoai-runtime: unknown argument {other}");
       print_usage();
@@ -714,7 +735,7 @@ async fn main() {
     }
   };
   if let Some(command) = cli.command.as_deref() {
-    dispatch_cli(command);
+    dispatch_cli(command, cli.config.as_deref());
   }
   let cfg = load_config(&cli);
   let out = Arc::new(WsOutbound { tx: RwLock::new(None) });

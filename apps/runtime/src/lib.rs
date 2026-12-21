@@ -21,6 +21,10 @@ pub mod search;
 pub mod shell;
 pub mod update;
 
+/// v2 bot 宿主（M1 起）。只在 `v2-bot` feature 下编译，不启用时零影响。
+#[cfg(feature = "v2-bot")]
+pub mod v2bot;
+
 use serde_json::Value;
 use std::sync::{Arc, RwLock};
 
