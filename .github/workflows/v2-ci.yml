@@ -96,9 +96,23 @@ jobs:
         working-directory: apps/runtime
         run: cargo test --features headless
       # v2 新代码：编译 + 测试（含 mock LLM 的离线集成测试）。
+      # S0 阶段还没有 v2-bot feature，检测不到时跳过；M1 起自动生效。
+      - name: Detect v2-bot feature
+        id: v2bot
+        working-directory: apps/runtime
+        run: |
+          if grep -q '^v2-bot = \[' Cargo.toml; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "v2-bot feature present"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "v2-bot feature not present yet (S0) - skipping v2 steps"
+          fi
       - name: cargo check (v2-bot)
+        if: steps.v2bot.outputs.enabled == 'true'
         working-directory: apps/runtime
         run: cargo check --features headless,v2-bot
       - name: cargo test (v2-bot)
+        if: steps.v2bot.outputs.enabled == 'true'
         working-directory: apps/runtime
         run: cargo test --features headless,v2-bot
