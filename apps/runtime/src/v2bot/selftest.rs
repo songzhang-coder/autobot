@@ -89,6 +89,11 @@ pub fn run(config_path: Option<&Path>) -> V2Result<SelfTestReport> {
             config_version: 0,
             updated_at: now,
             source: "local".into(),
+            sleep_until: None,
+            sleep_text: String::new(),
+            next_retry_at: None,
+            retry_count: 0,
+            last_wake_at: None,
         };
         db.upsert_bot(&bot)?;
         let run = scheduler::run_due_wakes_once(&db, &cfg, now)?;
@@ -105,8 +110,8 @@ pub fn run(config_path: Option<&Path>) -> V2Result<SelfTestReport> {
             wake_runs: counts.wake_runs,
             next_wake_at,
             model: cfg.llm.model.clone(),
-            rounds: 0,
-            tool_calls: 0,
+            rounds: run.rounds_total,
+            tool_calls: run.tool_calls_total,
         }
     };
 

@@ -1,8 +1,8 @@
-//! 唤醒调度：到期判定、单进程互斥、幂等抢占、重启恢复、前台循环。
+//! 唤醒调度：到期判定、睡眠/一次性/cron、失败指数退避、单进程互斥、幂等抢占、重启恢复、前台循环。
 
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 
@@ -18,6 +18,35 @@ pub struct RunReport {
     pub ran: usize,
     pub skipped: usize,
     pub failed: usize,
+    /// 本轮所有成功唤醒累计的模型轮次（供 `--v2-status`/M2.6）。
+    pub rounds_total: usize,
+    /// 本轮所有成功唤醒累计的工具调用次数（供 `--v2-status`/M2.6）。
+    pub tool_calls_total: usize,
+}
+
+/// 本次到期的唤醒类型（优先级：睡眠 > 失败重试 > 计划）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WakeKind {
+    Sleep,
+    Retry,
+    Scheduled,
+}
+
+impl WakeKind {
+    fn trigger(self) -> &'static str {
+        match self {
+            WakeKind::Sleep => "sleep",
+            WakeKind::Retry => "retry",
+            WakeKind::Scheduled => "cron",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WakePick {
+    kind: WakeKind,
+    scheduled_at: i64,
+    attempt: i64,
 }
 
 /// 启动时（daemon/selftest）调用：把崩溃残留的 running 唤醒标 failed。
@@ -25,7 +54,58 @@ pub fn recover_on_start(db: &Db, now: i64) -> V2Result<usize> {
     db.recover_orphan_runs(now)
 }
 
+/// 从 bot 当前状态选出本次要处理的唤醒；`None` 表示当前没有可执行到期项。
+///
+/// - 睡眠优先：`sleep_until <= now` 时先跑睡眠唤醒；
+/// - 有 `next_retry_at` 时只处理重试（未到点则等待，不再触发普通计划）；
+/// - 否则 `next_wake_at <= now` 触发计划唤醒（错过后只补一次，按当前 now 推进）。
+fn select_wake(bot: &BotRow, now: i64) -> Option<WakePick> {
+    if !bot.enabled {
+        return None;
+    }
+    if let Some(t) = bot.sleep_until {
+        if t <= now {
+            return Some(WakePick {
+                kind: WakeKind::Sleep,
+                scheduled_at: t,
+                attempt: bot.retry_count.max(0) + 1,
+            });
+        }
+    }
+    if let Some(t) = bot.next_retry_at {
+        if t <= now {
+            return Some(WakePick {
+                kind: WakeKind::Retry,
+                scheduled_at: t,
+                attempt: bot.retry_count.max(0) + 1,
+            });
+        }
+        return None;
+    }
+    if let Some(t) = bot.next_wake_at {
+        if t <= now {
+            return Some(WakePick {
+                kind: WakeKind::Scheduled,
+                scheduled_at: t,
+                attempt: 1,
+            });
+        }
+    }
+    None
+}
+
+/// 失败后的指数退避：`retryBackoffSec * 2^(retry_count_after-1)`，上限 1 小时。
+pub fn backoff_delay_sec(base_sec: u64, retry_count_after: i64) -> i64 {
+    let base = base_sec.clamp(10, 3600);
+    let exp = (retry_count_after - 1).clamp(0, 10) as u32;
+    let multiplier = 1u64.checked_shl(exp).unwrap_or(u64::MAX);
+    (base.saturating_mul(multiplier)).min(3600) as i64
+}
+
 /// 处理当前所有到期唤醒；返回本轮统计。可重复调用（幂等）。
+///
+/// 每个 bot 每 tick 默认最多跑 1 次（`catchUpMax=1`）；`catchUpMax>1` 时允许同一 tick
+/// 连续补跑，但总耗时不超过 `pollSec`。
 pub fn run_due_wakes_once(db: &Db, cfg: &V2BotConfig, now: i64) -> V2Result<RunReport> {
     let due_bots = db.due_bots(now)?;
     let mut report = RunReport {
@@ -33,91 +113,311 @@ pub fn run_due_wakes_once(db: &Db, cfg: &V2BotConfig, now: i64) -> V2Result<RunR
         ran: 0,
         skipped: 0,
         failed: 0,
+        rounds_total: 0,
+        tool_calls_total: 0,
     };
+    let max_runs = cfg.daemon.catch_up_max.max(1) as usize;
+    let tick_started = Instant::now();
+    let poll_budget = Duration::from_secs(cfg.daemon.poll_sec.max(1));
     for bot in due_bots {
-        let Some(scheduled_at) = bot.next_wake_at else {
-            continue;
-        };
-        let wake_id = format!("{}:{}", bot.bot_id, scheduled_at);
-        let session_id = match db.latest_session(&bot.bot_id)? {
-            Some(s) => s,
-            None => db.create_session(&bot.bot_id, now)?,
-        };
-        if !db.claim_wake(
-            &wake_id,
-            &bot.bot_id,
-            &session_id,
-            "cron",
-            scheduled_at,
-            now,
-        )? {
-            report.skipped += 1;
-            log_line("skip", &bot.bot_id, &wake_id, 0, "already-ran");
-            advance_schedule(db, cfg, &bot, now)?;
-            continue;
-        }
-
-        let started = now_secs();
-        let payload = json!({
-            "wakeId": wake_id,
-            "botId": bot.bot_id,
-            "sessionId": session_id,
-            "scheduledAt": scheduled_at,
-        });
-        db.insert_outbox(
-            &format!("{wake_id}:started"),
-            "bot.wake.started",
-            &bot.bot_id,
-            &session_id,
-            &payload,
-            now,
-        )?;
-        log_line("start", &bot.bot_id, &wake_id, 0, "due");
-
-        let text = if bot.wake_text.trim().is_empty() {
-            "定时唤醒：检查是否有需要推进的事项，没有就简短说明。"
-        } else {
-            bot.wake_text.as_str()
-        };
-        match agent::run_wake(db, cfg, &bot, text, &wake_id, now) {
-            Ok(outcome) => {
-                db.finish_wake(&wake_id, "ok", now)?;
-                report.ran += 1;
-                log_line(
-                    "done",
-                    &bot.bot_id,
-                    &wake_id,
-                    now_secs() - started,
-                    &format!("rounds={} tools={}", outcome.rounds, outcome.tool_calls),
-                );
+        let mut current = Some(bot);
+        for run_idx in 0..max_runs {
+            let Some(bot) = current.take() else { break };
+            let Some(pick) = select_wake(&bot, now) else {
+                break;
+            };
+            process_bot_wake(db, cfg, &bot, pick, now, &mut report)?;
+            if run_idx + 1 >= max_runs || tick_started.elapsed() >= poll_budget {
+                break;
             }
-            Err(err) => {
-                db.finish_wake(&wake_id, "failed", now)?;
-                let payload = agent::wake_failure_payload(&bot, &session_id, &wake_id, &err);
-                db.insert_outbox(
-                    &format!("{wake_id}:terminal:failed"),
-                    "turn.terminal",
-                    &bot.bot_id,
-                    &session_id,
-                    &payload,
-                    now,
-                )?;
-                report.failed += 1;
-                log_line(
-                    "error",
-                    &bot.bot_id,
-                    &wake_id,
-                    now_secs() - started,
-                    &err.to_string(),
-                );
+            if let Some(next) = db.get_bot(&bot.bot_id)? {
+                if select_wake(&next, now).is_some() {
+                    current = Some(next);
+                }
             }
         }
-        advance_schedule(db, cfg, &bot, now)?;
     }
     Ok(report)
 }
 
-/// 推进 `next_wake_at`：有 cron 取下一次；无 cron（一次性唤醒）置 NULL。
+fn process_bot_wake(
+    db: &Db,
+    cfg: &V2BotConfig,
+    bot: &BotRow,
+    pick: WakePick,
+    now: i64,
+    report: &mut RunReport,
+) -> V2Result<()> {
+    let kind = pick.kind;
+    let scheduled_at = pick.scheduled_at;
+    let attempt = pick.attempt;
+    let wake_id = format!("{}:{}", bot.bot_id, scheduled_at);
+    let session_id = match db.latest_session(&bot.bot_id)? {
+        Some(s) => s,
+        None => db.create_session(&bot.bot_id, now)?,
+    };
+    if !db.claim_wake_attempt(
+        &wake_id,
+        &bot.bot_id,
+        &session_id,
+        kind.trigger(),
+        scheduled_at,
+        attempt,
+        now,
+    )? {
+        report.skipped += 1;
+        log_line("skip", &bot.bot_id, &wake_id, attempt, 0, "already-ran");
+        handle_skipped(db, cfg, bot, kind, now)?;
+        return Ok(());
+    }
+
+    match kind {
+        WakeKind::Sleep => log_line(
+            "sleep",
+            &bot.bot_id,
+            &wake_id,
+            attempt,
+            0,
+            &format!("due={scheduled_at}"),
+        ),
+        WakeKind::Retry => log_line(
+            "retry",
+            &bot.bot_id,
+            &wake_id,
+            attempt,
+            0,
+            &format!("due={scheduled_at} retryCount={}", bot.retry_count),
+        ),
+        WakeKind::Scheduled => {}
+    }
+
+    db.set_last_wake(&bot.bot_id, Some(now), now)?;
+    let started = now_secs();
+    let payload = json!({
+        "wakeId": wake_id.as_str(),
+        "botId": bot.bot_id.as_str(),
+        "sessionId": session_id.as_str(),
+        "scheduledAt": scheduled_at,
+        "attempt": attempt,
+        "trigger": kind.trigger(),
+    });
+    db.insert_outbox(
+        &format!("{wake_id}:started"),
+        "bot.wake.started",
+        &bot.bot_id,
+        &session_id,
+        &payload,
+        now,
+    )?;
+    log_line("start", &bot.bot_id, &wake_id, attempt, 0, kind.trigger());
+
+    let fallback = "定时唤醒：检查是否有需要推进的事项，没有就简短说明。";
+    let text = match kind {
+        WakeKind::Sleep => {
+            let sleep = bot.sleep_text.trim();
+            if !sleep.is_empty() {
+                sleep
+            } else if bot.wake_text.trim().is_empty() {
+                fallback
+            } else {
+                bot.wake_text.as_str()
+            }
+        }
+        _ => {
+            if bot.wake_text.trim().is_empty() {
+                fallback
+            } else {
+                bot.wake_text.as_str()
+            }
+        }
+    };
+    match agent::run_wake(db, cfg, bot, text, &wake_id, now) {
+        Ok(outcome) => {
+            db.finish_wake_with_error(&wake_id, "ok", None, now)?;
+            report.ran += 1;
+            report.rounds_total += outcome.rounds;
+            report.tool_calls_total += outcome.tool_calls;
+            log_line(
+                "done",
+                &bot.bot_id,
+                &wake_id,
+                attempt,
+                now_secs() - started,
+                &format!("rounds={} tools={}", outcome.rounds, outcome.tool_calls),
+            );
+            handle_success(db, cfg, bot, kind, now)?;
+        }
+        Err(err) => {
+            let err_msg = err.to_string();
+            let last_error = agent::truncate_chars(&err_msg, 500);
+            db.finish_wake_with_error(&wake_id, "failed", Some(&last_error), now)?;
+            report.failed += 1;
+            log_line(
+                "error",
+                &bot.bot_id,
+                &wake_id,
+                attempt,
+                now_secs() - started,
+                &err_msg,
+            );
+            handle_failure(
+                db,
+                cfg,
+                bot,
+                kind,
+                &wake_id,
+                &session_id,
+                attempt,
+                now,
+                &err_msg,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// 唤醒成功：清空重试状态；睡眠则清空睡眠字段；到期计划按 now 推进（未来计划保持不变）。
+fn handle_success(
+    db: &Db,
+    cfg: &V2BotConfig,
+    bot: &BotRow,
+    kind: WakeKind,
+    now: i64,
+) -> V2Result<()> {
+    db.set_retry_state(&bot.bot_id, None, 0, now)?;
+    match kind {
+        WakeKind::Sleep => {
+            db.set_sleep(&bot.bot_id, None, "", now)?;
+            if bot.next_wake_at.is_some_and(|t| t <= now) {
+                advance_schedule(db, cfg, bot, now)?;
+            }
+        }
+        WakeKind::Retry | WakeKind::Scheduled => {
+            if bot.next_wake_at.is_some_and(|t| t <= now) {
+                advance_schedule(db, cfg, bot, now)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 唤醒失败：未超过 `retryMax` 则安排指数退避重试；耗尽后清重试、一次性清计划/cron 按 now
+/// 推下一次，并写 `turn.terminal{status:"failed",reason:"retry_exhausted"}`。
+#[allow(clippy::too_many_arguments)]
+fn handle_failure(
+    db: &Db,
+    cfg: &V2BotConfig,
+    bot: &BotRow,
+    kind: WakeKind,
+    wake_id: &str,
+    session_id: &str,
+    attempt: i64,
+    now: i64,
+    err_msg: &str,
+) -> V2Result<()> {
+    let retry_max = cfg.daemon.retry_max as i64;
+    let retry_count = bot.retry_count.max(0);
+    if retry_count < retry_max {
+        let next_count = retry_count + 1;
+        let delay = backoff_delay_sec(cfg.daemon.retry_backoff_sec, next_count);
+        let retry_at = now + delay;
+        db.set_retry_state(&bot.bot_id, Some(retry_at), next_count, now)?;
+        if kind == WakeKind::Sleep {
+            // 睡眠失败转为重试，不保留 sleep 触发条件。
+            db.set_sleep(&bot.bot_id, None, "", now)?;
+        }
+        log_line(
+            "retry",
+            &bot.bot_id,
+            wake_id,
+            attempt,
+            0,
+            &format!("scheduled retryAt={retry_at} retryCount={next_count} delaySec={delay}"),
+        );
+        let payload = json!({
+            "status": "failed",
+            "sessionId": session_id,
+            "wakeId": wake_id,
+            "botId": bot.bot_id.as_str(),
+            "reason": err_msg,
+        });
+        db.insert_outbox(
+            &format!("{wake_id}:terminal:failed"),
+            "turn.terminal",
+            &bot.bot_id,
+            session_id,
+            &payload,
+            now,
+        )?;
+    } else {
+        db.set_retry_state(&bot.bot_id, None, 0, now)?;
+        if kind == WakeKind::Sleep {
+            db.set_sleep(&bot.bot_id, None, "", now)?;
+        }
+        let entries = cron::parse_wake_cron(&bot.wake_cron);
+        if !entries.is_empty() {
+            advance_schedule(db, cfg, bot, now)?;
+        } else {
+            db.set_next_wake(&bot.bot_id, None, now)?;
+        }
+        let payload = json!({
+            "status": "failed",
+            "reason": "retry_exhausted",
+            "lastError": agent::truncate_chars(err_msg, 500),
+            "sessionId": session_id,
+            "wakeId": wake_id,
+            "botId": bot.bot_id.as_str(),
+            "attempt": attempt,
+        });
+        db.insert_outbox(
+            &format!("{wake_id}:terminal:failed"),
+            "turn.terminal",
+            &bot.bot_id,
+            session_id,
+            &payload,
+            now,
+        )?;
+        log_line(
+            "retry",
+            &bot.bot_id,
+            wake_id,
+            attempt,
+            0,
+            "exhausted reason=retry_exhausted",
+        );
+    }
+    Ok(())
+}
+
+/// 幂等跳过：同一 wake_id 已跑过时清理对应触发状态，避免下一 tick 再次命中。
+fn handle_skipped(
+    db: &Db,
+    cfg: &V2BotConfig,
+    bot: &BotRow,
+    kind: WakeKind,
+    now: i64,
+) -> V2Result<()> {
+    match kind {
+        WakeKind::Sleep => {
+            db.set_sleep(&bot.bot_id, None, "", now)?;
+            if bot.next_wake_at.is_some_and(|t| t <= now) {
+                advance_schedule(db, cfg, bot, now)?;
+            }
+        }
+        WakeKind::Retry => {
+            db.set_retry_state(&bot.bot_id, None, 0, now)?;
+            if bot.next_wake_at.is_some_and(|t| t <= now) {
+                advance_schedule(db, cfg, bot, now)?;
+            }
+        }
+        WakeKind::Scheduled => {
+            advance_schedule(db, cfg, bot, now)?;
+        }
+    }
+    Ok(())
+}
+
+/// 推进 `next_wake_at`：有 cron 从 now 起取下一次（不补跑中间槽）；无 cron（一次性）置 NULL。
 pub fn advance_schedule(
     db: &Db,
     cfg: &V2BotConfig,
@@ -130,19 +430,20 @@ pub fn advance_schedule(
     Ok(next)
 }
 
-fn log_line(phase: &str, bot_id: &str, wake_id: &str, dur_ms: i64, extra: &str) {
+fn log_line(phase: &str, bot_id: &str, wake_id: &str, attempt: i64, dur_ms: i64, extra: &str) {
     eprintln!(
-        "ts={} bot={} wake={} phase={} dur_ms={} {}",
+        "ts={} bot={} wake={} phase={} attempt={} dur_ms={} {}",
         format_ts(now_secs()),
         bot_id,
         wake_id,
         phase,
+        attempt,
         dur_ms,
-        agent::truncate_chars(extra, 120)
+        agent::truncate_chars(extra, 160)
     );
 }
 
-/// 前台轮询：每 15 秒（或睡到最近的到期前）检查一次。
+/// 前台轮询：轮询间隔读取 `cfg.daemon.poll_sec`（默认 15 秒）。
 pub fn run_forever(db: &Db, cfg: &V2BotConfig) -> V2Result<()> {
     let now = now_secs();
     let recovered = recover_on_start(db, now)?;
@@ -260,6 +561,11 @@ mod tests {
             config_version: 0,
             updated_at: 0,
             source: "local".into(),
+            sleep_until: None,
+            sleep_text: String::new(),
+            next_retry_at: None,
+            retry_count: 0,
+            last_wake_at: None,
         }
     }
 
@@ -281,6 +587,67 @@ mod tests {
         db.upsert_bot(&b).unwrap();
         let next = advance_schedule(&db, &cfg(), &b, now).unwrap();
         assert_eq!(next, Some(now + 60));
+    }
+
+    #[test]
+    fn select_wake_prefers_sleep_then_retry_then_schedule() {
+        let now = 1_797_814_800;
+        let mut b = bot(Some(now - 10), "");
+        b.retry_count = 1;
+        b.next_retry_at = Some(now - 5);
+        b.sleep_until = Some(now - 1);
+        b.sleep_text = "sleep".into();
+        let pick = select_wake(&b, now).expect("due");
+        assert_eq!(pick.kind, WakeKind::Sleep);
+        assert_eq!(pick.scheduled_at, now - 1);
+        assert_eq!(pick.attempt, 2);
+
+        b.sleep_until = Some(now + 100);
+        let pick = select_wake(&b, now).expect("retry due");
+        assert_eq!(pick.kind, WakeKind::Retry);
+        assert_eq!(pick.scheduled_at, now - 5);
+        assert_eq!(pick.attempt, 2);
+
+        b.next_retry_at = None;
+        b.retry_count = 0;
+        let pick = select_wake(&b, now).expect("schedule due");
+        assert_eq!(pick.kind, WakeKind::Scheduled);
+        assert_eq!(pick.scheduled_at, now - 10);
+        assert_eq!(pick.attempt, 1);
+
+        // 睡眠未到、重试在等待：不得触发已过期的普通计划。
+        let mut pending = bot(Some(now - 10), "");
+        pending.retry_count = 1;
+        pending.next_retry_at = Some(now + 30);
+        pending.sleep_until = Some(now + 60);
+        assert!(select_wake(&pending, now).is_none());
+
+        // 睡眠未到但重试已到：重试优先于普通计划。
+        pending.next_retry_at = Some(now);
+        let pick = select_wake(&pending, now).expect("retry");
+        assert_eq!(pick.kind, WakeKind::Retry);
+
+        // 睡眠未到、无重试、计划未到：都不跑。
+        let mut future = bot(Some(now + 60), "");
+        future.sleep_until = Some(now + 120);
+        assert!(select_wake(&future, now).is_none());
+
+        // enabled=0 一律不跑。
+        let mut disabled = bot(Some(now - 1), "");
+        disabled.enabled = false;
+        assert!(select_wake(&disabled, now).is_none());
+    }
+
+    #[test]
+    fn backoff_is_exponential_and_capped() {
+        assert_eq!(backoff_delay_sec(60, 1), 60);
+        assert_eq!(backoff_delay_sec(60, 2), 120);
+        assert_eq!(backoff_delay_sec(60, 3), 240);
+        assert_eq!(backoff_delay_sec(60, 7), 3600);
+        assert_eq!(backoff_delay_sec(60, 20), 3600);
+        // 范围 clamp：base < 10 → 10；base > 3600 → 3600。
+        assert_eq!(backoff_delay_sec(1, 1), 10);
+        assert_eq!(backoff_delay_sec(99999, 1), 3600);
     }
 
     #[test]

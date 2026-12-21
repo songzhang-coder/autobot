@@ -270,6 +270,11 @@ pub fn sync_bots_from_config(
             config_version,
             updated_at,
             source: "local".to_string(),
+            sleep_until: prev.and_then(|p| p.sleep_until),
+            sleep_text: prev.map(|p| p.sleep_text.clone()).unwrap_or_default(),
+            next_retry_at: prev.and_then(|p| p.next_retry_at),
+            retry_count: prev.map(|p| p.retry_count).unwrap_or(0),
+            last_wake_at: prev.and_then(|p| p.last_wake_at),
         };
         db.upsert_bot(&row)?;
         match prev {
@@ -407,6 +412,11 @@ mod tests {
             config_version: 9,
             updated_at: 1,
             source: "gateway".into(),
+            sleep_until: None,
+            sleep_text: String::new(),
+            next_retry_at: None,
+            retry_count: 0,
+            last_wake_at: None,
         };
         db.upsert_bot(&gw).unwrap();
         let cfg = test_cfg(vec![bot_cfg("gw", true, vec![])]);

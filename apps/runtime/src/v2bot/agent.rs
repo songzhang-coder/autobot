@@ -279,6 +279,11 @@ mod tests {
             config_version: 0,
             updated_at: 0,
             source: "local".into(),
+            sleep_until: None,
+            sleep_text: String::new(),
+            next_retry_at: None,
+            retry_count: 0,
+            last_wake_at: None,
         }
     }
 
