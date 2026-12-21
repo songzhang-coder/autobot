@@ -15,6 +15,7 @@ use super::config::{DaemonConfig, V2BotConfig, DEFAULT_API_KEY_ENV, DEFAULT_DB_P
 use super::cron::{self, CronEntry};
 use super::db::{BotRow, Db};
 use super::scheduler::{self, LockGuard};
+use super::tools::ToolPolicy;
 use super::{format_ts, now_secs, V2Error, V2Result};
 
 pub const INIT_DEFAULT_BOT_ID: &str = "default";
@@ -43,12 +44,13 @@ pub struct ConfigCheck {
     pub api_key_configured: bool,
     pub tz_offset_minutes: i32,
     pub daemon: DaemonConfig,
+    pub tools: ToolPolicy,
 }
 
 impl ConfigCheck {
     pub fn to_text(&self) -> String {
-        format!(
-            "config={}\nenabled={}\ndbPath={}\nworkspaceRoot={}\nbots={} (cronEntries={})\nmodel={}\nbaseUrl={}\napiKey={}\ntzOffsetMinutes={}\ndaemon.pollSec={} catchUpMax={} retryMax={} retryBackoffSec={}",
+        let mut text = format!(
+            "config={}\nenabled={}\ndbPath={}\nworkspaceRoot={}\nbots={} (cronEntries={})\nmodel={}\nbaseUrl={}\napiKey={}\ntzOffsetMinutes={}\ndaemon.pollSec={} catchUpMax={} retryMax={} retryBackoffSec={}\ntools.read=true write={} list={} stat={} maxWriteBytes={} maxListEntries={}\ntools.exec.enabled={} allow=[{}] timeoutSec={} maxOutputBytes={}",
             self.config_path,
             self.enabled,
             self.db_path,
@@ -63,7 +65,22 @@ impl ConfigCheck {
             self.daemon.catch_up_max,
             self.daemon.retry_max,
             self.daemon.retry_backoff_sec,
-        )
+            self.tools.allow_write,
+            self.tools.allow_list_dir,
+            self.tools.allow_stat,
+            self.tools.max_write_bytes,
+            self.tools.max_list_entries,
+            self.tools.exec.enabled,
+            self.tools.exec.allow.join(","),
+            self.tools.exec.timeout_sec,
+            self.tools.exec.max_output_bytes,
+        );
+        if self.tools.exec.enabled {
+            text.push_str(
+                "\nWARNING: tools.exec.enabled=true — exec 不是安全沙箱，只对可信 bot 开启；命令限制在 allow 列表与 workspace 内",
+            );
+        }
+        text
     }
 }
 
@@ -180,6 +197,7 @@ pub fn check_config(path: &Path) -> V2Result<ConfigCheck> {
         api_key_configured: !cfg.llm.api_key.is_empty(),
         tz_offset_minutes: cfg.tz_offset_minutes,
         daemon: cfg.daemon.clone(),
+        tools: cfg.tools.clone(),
     })
 }
 
@@ -333,6 +351,7 @@ mod tests {
             tool_rounds: 2,
             daemon: DaemonConfig::default(),
             outbox: super::super::outbox::OutboxConfig::default(),
+            tools: super::super::tools::ToolPolicy::new("/tmp"),
             bots,
             llm: super::super::config::LlmConfig {
                 base_url: "https://x/v1".into(),

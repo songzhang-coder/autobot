@@ -10,6 +10,10 @@ use serde_json::Value;
 
 use super::cron::{self, CronEntry};
 use super::outbox::OutboxConfig;
+use super::tools::{
+    ExecPolicy, ToolPolicy, LIMIT_EXEC_TIMEOUT_SEC, LIMIT_MAX_LIST_ENTRIES, LIMIT_MAX_OUTPUT_BYTES,
+    LIMIT_MAX_WRITE_BYTES,
+};
 use super::{V2Error, V2Result};
 
 pub const DEFAULT_DB_PATH: &str = "~/.local/share/autobot/runtime-v2.db";
@@ -84,6 +88,8 @@ pub struct V2BotConfig {
     pub daemon: DaemonConfig,
     /// 离线发件箱运维参数（M2.3）：批量/裁剪/重试上限与退避。
     pub outbox: OutboxConfig,
+    /// 工具权限边界（M2.4）：路径工具开关/上限，exec 默认关闭。
+    pub tools: ToolPolicy,
     pub bots: Vec<BotConfig>,
     pub llm: LlmConfig,
 }
@@ -179,6 +185,7 @@ impl V2BotConfig {
 
         let daemon = parse_daemon(section.get("daemon"))?;
         let outbox = parse_outbox(section.get("outbox"))?;
+        let tools = parse_tools(section.get("tools"), &workspace_root)?;
         let bots = parse_bots(section.get("bots"))?;
 
         let llm_section = section.get("llm").cloned().unwrap_or(Value::Null);
@@ -208,6 +215,7 @@ impl V2BotConfig {
             tool_rounds,
             daemon,
             outbox,
+            tools,
             bots,
             llm,
         }))
@@ -273,6 +281,86 @@ fn parse_outbox(section: Option<&Value>) -> V2Result<OutboxConfig> {
         outbox.backoff_sec = v.clamp(1, 86_400);
     }
     Ok(outbox)
+}
+
+/// `v2bot.tools`（M2.4）：缺省保持 M1 行为（read 开、其它默认开、exec 关）；
+/// 越界值收敛到固定范围。
+fn parse_tools(section: Option<&Value>, workspace_root: &str) -> V2Result<ToolPolicy> {
+    let mut policy = ToolPolicy::new(workspace_root);
+    let Some(value) = section else {
+        return Ok(policy);
+    };
+    if value.is_null() {
+        return Ok(policy);
+    }
+    let Some(obj) = value.as_object() else {
+        return Err(V2Error::Config("v2bot.tools must be an object".into()));
+    };
+    if let Some(v) = obj.get("allowWrite").and_then(Value::as_bool) {
+        policy.allow_write = v;
+    }
+    if let Some(v) = obj.get("allowListDir").and_then(Value::as_bool) {
+        policy.allow_list_dir = v;
+    }
+    if let Some(v) = obj.get("allowStat").and_then(Value::as_bool) {
+        policy.allow_stat = v;
+    }
+    if let Some(v) = obj.get("maxWriteBytes").and_then(Value::as_u64) {
+        policy.max_write_bytes = (v as usize).clamp(1, LIMIT_MAX_WRITE_BYTES);
+    }
+    if let Some(v) = obj.get("maxListEntries").and_then(Value::as_u64) {
+        policy.max_list_entries = (v as usize).clamp(1, LIMIT_MAX_LIST_ENTRIES);
+    }
+    policy.exec = parse_exec(obj.get("exec"))?;
+    Ok(policy)
+}
+
+fn parse_exec(section: Option<&Value>) -> V2Result<ExecPolicy> {
+    let mut exec = ExecPolicy::default();
+    let Some(value) = section else {
+        return Ok(exec);
+    };
+    if value.is_null() {
+        return Ok(exec);
+    }
+    let Some(obj) = value.as_object() else {
+        return Err(V2Error::Config("v2bot.tools.exec must be an object".into()));
+    };
+    if let Some(v) = obj.get("enabled").and_then(Value::as_bool) {
+        exec.enabled = v;
+    }
+    if let Some(v) = obj.get("allow") {
+        let Some(items) = v.as_array() else {
+            return Err(V2Error::Config(
+                "v2bot.tools.exec.allow must be an array of command names".into(),
+            ));
+        };
+        let mut allow: Vec<String> = Vec::new();
+        for item in items {
+            let Some(name) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                return Err(V2Error::Config(
+                    "v2bot.tools.exec.allow must contain non-empty strings".into(),
+                ));
+            };
+            if !allow.iter().any(|a| a == name) {
+                allow.push(name.to_string());
+            }
+        }
+        exec.allow = allow;
+    }
+    if let Some(v) = obj.get("timeoutSec").and_then(Value::as_u64) {
+        exec.timeout_sec = v.clamp(1, LIMIT_EXEC_TIMEOUT_SEC);
+    }
+    if let Some(v) = obj.get("maxOutputBytes").and_then(Value::as_u64) {
+        exec.max_output_bytes = (v as usize).clamp(1, LIMIT_MAX_OUTPUT_BYTES);
+    }
+    if let Some(v) = obj.get("path").and_then(Value::as_str) {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            exec.path = Some(trimmed.to_string());
+        }
+    }
+    Ok(exec)
 }
 
 fn parse_bots(section: Option<&Value>) -> V2Result<Vec<BotConfig>> {

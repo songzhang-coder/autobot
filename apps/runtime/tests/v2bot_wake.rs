@@ -108,6 +108,18 @@ fn t3_tool_round_feeds_file_content_back() {
         second_text.contains("写报告"),
         "tool result not fed back: {second_text}"
     );
+    // M2.4：默认策略暴露 read/write/list/stat，不暴露默认关闭的 exec。
+    let (_, first) = mock.request(0);
+    let tool_names: Vec<&str> = first["tools"]
+        .as_array()
+        .expect("tools")
+        .iter()
+        .filter_map(|t| t["function"]["name"].as_str())
+        .collect();
+    for want in ["read_file", "write_file", "list_dir", "stat"] {
+        assert!(tool_names.contains(&want), "missing {want}: {tool_names:?}");
+    }
+    assert!(!tool_names.contains(&"exec"), "{tool_names:?}");
     let messages = second["messages"].as_array().expect("messages");
     assert!(
         messages
