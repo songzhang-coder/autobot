@@ -32,7 +32,7 @@ Production-readiness batch: the platform cloud desktop can now be switched off (
 
 - Structure: `apps/server/internal/channel/backend.go` **559 → 407 lines**; the `agentLoopBackend` implementation moved into `backend_loop.go` (122 → 283 lines) together with a new unexported `agentLoopPromptText(run)` helper. Exported declarations unchanged (25 = 25, diff 0). New `backend_loop_test.go` (45 lines / 2 tests, 5 subtests, red → green). `gofmt -l` empty.
 - Dependencies: no upgrades this batch; 4 outdated Go indirect modules (`kr/pretty` 0.3.1, `objx` 0.9.0, `x/mod` 0.44.0, `x/tools` 0.54.0) and 3 web prerelease/major versions (`@vscode/codicons` 0.0.46-24, `@vitejs/plugin-react` 6.3.1, `vite` 8.4.4) are only recorded. Open issues 4 (#14–#17) / PR 0 untouched; Dependabot alerts and traffic APIs returned 403 and are reported as-is.
-- Compliance: 12 compliance files non-empty, Markdown relative links missing 0 (53 Markdown files including the two new production docs), license inventory matches lock files (0 mismatches).
+- Compliance: 12 compliance files non-empty, Markdown relative links missing 0 (54 Markdown files including the two new production docs, 249 relative + 36 external links), license inventory matches lock files (0 mismatches).
 
 ### Docs
 
