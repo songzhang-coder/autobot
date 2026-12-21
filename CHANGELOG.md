@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.71] - 2026-12-21
+
+Usability and structure batch: the login page now distinguishes "login methods request failed" from "nothing configured", and the device registry's PTY relay plus remote-control/voice attachments moved into dedicated files without changing exported behavior.
+
+### Usability
+
+- 登录页「可用登录方式」请求失败不再静默按空数组处理（过去会误报「当前未配置任何登录方式」，把网络/网关故障误导成配置问题）：新增 `loginProvidersFailure.ts`（`apps/web/src/features/plugin-host/widgets/loginProvidersFailure.ts`，34 行，导出 `loginProvidersFailureText()`），区分网络不可达或超时（提示检查网络、网关进程与地址后刷新重试）与网关返回的错误原文（保留原文并追加「检查 `/api/auth/providers` 是否可访问」）；`shared/auth.ts` 新增 `fetchAuthProvidersLoad()` 返回 `{ providers, failure }`，原 `fetchAuthProviders()` 行为保持不变；`HostLoginPage.tsx`（211 行）与 `pages/LoginPage.tsx`（117 行）两处接线。
+- 新增 `loginProvidersFailure.test.ts`（5 测 / 10 断言），先红后绿；`bun x tsc --noEmit` 通过；相关目录（`src/features/plugin-host`）复跑 333 测 / 61 文件 / 1042 断言通过。
+
+### Changed
+
+- Structure: `apps/server/internal/desktop/devices.go` **554 → 431 行**，拆出 `devices_pty.go`（82 行；PTY 中继登记/查找/注销与客户端上报处理，含未导出助手 `ptyOpenErrorMessage()`）与 `devices_rc_voice.go`（58 行；远控与语音挂接），导出符号集合不变（29 = 29，diff 0）；新增 `devices_test.go`（89 行 / 5 测）覆盖空错误说明、登记查找注销、输出解码（坏 base64 忽略）、打开/退出信号与打开失败传递；`gofmt -l` 空、`go vet`、`go test ./internal/...`（34 个包 ok）全绿，并在 `env -i` 下复跑通过。
+- Dependencies: 本批未升级任何依赖；4 项 Go 间接模块与 3 项 web 预发布/大版本仅记录（见发布说明）。
+- 合规：12 个合规文件非空、51 篇 Markdown 相对链接 214 / 外链 82 / missing 0、许可清单与锁文件逐项一致（mismatches 0）。
+
+### Docs
+
+- 版本钉与 quickstart / self-hosting / demo / roadmap 示例、README 中英最新动态更新到 v0.2.71（22 个文件，`pubspec.yaml` 为 `0.2.71+65`）。
+
 ## [0.2.70] - 2026-12-21
 
 Usability and structure batch: the host session-environment load and plugin session-environment write paths now explain failures in Chinese with a next step, and the workspace/terminal forwarding plus prompt-cancel bookkeeping moved out of `channel/manager.go` without changing exported behavior.

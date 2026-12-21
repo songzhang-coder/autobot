@@ -3,7 +3,7 @@ import { Button } from '@/shared/ui'
 import { PRODUCT_NAME } from '@/shared/productName'
 import {
   DESKTOP_APP_RETURN_URL,
-  fetchAuthProviders,
+  fetchAuthProvidersLoad,
   openDesktopApp,
   type AuthProviderId,
 } from '@/shared/auth'
@@ -12,6 +12,7 @@ import { isNativeHost, postNative } from '../native'
 import { DesktopWindowControls } from '@/features/desktop-chrome/DesktopWindowControls'
 import { loginMethodsHint } from './loginPageModel'
 import { loginErrorText } from './loginErrorText'
+import { loginProvidersFailureText } from './loginProvidersFailure'
 import type { HostChatState } from './HostChat'
 
 type HostLoginPageProps = {
@@ -21,6 +22,8 @@ type HostLoginPageProps = {
   error?: string
   googleEnabled?: boolean
   ssoEnabled?: boolean
+  /** 登录方式接口的原始失败原因；非空时提示「加载失败」而不是「未配置」 */
+  providersFailure?: string
   /** 网页 SSO（含桌面 device 授权）；不传则走 postNative */
   onProvider?: (id: AuthProviderId) => void
   authorized?: boolean
@@ -38,6 +41,7 @@ export function HostLoginPage({
   error = '',
   googleEnabled: googleEnabledProp,
   ssoEnabled: ssoEnabledProp,
+  providersFailure = '',
   onProvider,
   authorized = false,
   title,
@@ -47,13 +51,16 @@ export function HostLoginPage({
   const offlineHint = String(state?.authMessage || '').trim()
   const nativeHost = isNativeHost() && !onProvider
   const [providers, setProviders] = useState<AuthProviderId[] | null>(null)
+  const [loadFailure, setLoadFailure] = useState('')
 
   useEffect(() => {
     if (nativeHost || authorized) return
     if (googleEnabledProp != null && ssoEnabledProp != null) return
     let cancelled = false
-    void fetchAuthProviders().then((list) => {
-      if (!cancelled) setProviders(list)
+    void fetchAuthProvidersLoad().then((result) => {
+      if (cancelled) return
+      setProviders(result.providers)
+      setLoadFailure(result.failure)
     })
     return () => {
       cancelled = true
@@ -82,11 +89,14 @@ export function HostLoginPage({
     ssoEnabled ? '企业 SSO' : null,
     googleEnabled ? 'Google' : null,
   ].filter(Boolean)
-  const loginHint = loginMethodsHint({
-    sso: ssoEnabled,
-    google: googleEnabled,
-    local: localEnabled,
-  })
+  const rawProvidersFailure = String(providersFailure || loadFailure || '').trim()
+  const loginHint = rawProvidersFailure
+    ? loginProvidersFailureText(rawProvidersFailure)
+    : loginMethodsHint({
+        sso: ssoEnabled,
+        google: googleEnabled,
+        local: localEnabled,
+      })
   const localLoginHref = (() => {
     if (typeof window === 'undefined') return '/api/auth/local/login'
     let redirect = readLoginRedirectParam()
@@ -192,7 +202,7 @@ export function HostLoginPage({
                 ? `将打开浏览器，使用 ${loginMethods.join(' 或 ')} 账号登录`
                 : '将打开浏览器完成登录'}
           </p>
-        ) : loginMethods.length === 0 || localEnabled ? (
+        ) : rawProvidersFailure || loginMethods.length === 0 || localEnabled ? (
           <p className="host-login-hint">{loginHint}</p>
         ) : null}
       </div>

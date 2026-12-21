@@ -2,14 +2,11 @@ package desktop
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/gorilla/websocket"
 )
 
 // ErrDeviceOffline 客户端设备当前没有连上网关（未登记或心跳超时）：这是设备状态，调用方按「离线」展示。
@@ -431,124 +428,4 @@ func (r *DeviceRegistry) HandleRPCResult(requestID string, msg map[string]any) {
 	case ch <- msg:
 	default:
 	}
-}
-
-func (r *DeviceRegistry) registerPty(p *relayPty) {
-	if r == nil || p == nil {
-		return
-	}
-	r.mu.Lock()
-	r.ptys[p.id] = p
-	r.mu.Unlock()
-}
-
-func (r *DeviceRegistry) unregisterPty(id string) {
-	if r == nil {
-		return
-	}
-	r.mu.Lock()
-	delete(r.ptys, strings.TrimSpace(id))
-	r.mu.Unlock()
-}
-
-func (r *DeviceRegistry) ptyByID(id string) *relayPty {
-	if r == nil {
-		return nil
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.ptys[strings.TrimSpace(id)]
-}
-
-// HandlePtyOutput 客户端上报的 PTY 输出（base64）。
-func (r *DeviceRegistry) HandlePtyOutput(ptyID, b64 string) {
-	p := r.ptyByID(ptyID)
-	if p == nil {
-		return
-	}
-	raw, err := base64.StdEncoding.DecodeString(b64)
-	if err != nil || len(raw) == 0 {
-		return
-	}
-	p.writeOut(raw)
-}
-
-// HandlePtyExit 客户端上报 PTY 退出。
-func (r *DeviceRegistry) HandlePtyExit(ptyID string) {
-	p := r.ptyByID(ptyID)
-	if p == nil {
-		return
-	}
-	p.markExit()
-}
-
-// HandlePtyOpened 客户端确认 PTY 已起。
-func (r *DeviceRegistry) HandlePtyOpened(ptyID string) {
-	p := r.ptyByID(ptyID)
-	if p == nil {
-		return
-	}
-	p.signalOpened(nil)
-}
-
-// HandlePtyOpenError 客户端开 PTY 失败。
-func (r *DeviceRegistry) HandlePtyOpenError(ptyID, message string) {
-	p := r.ptyByID(ptyID)
-	if p == nil {
-		return
-	}
-	if strings.TrimSpace(message) == "" {
-		message = "客户端打开 PTY 失败"
-	}
-	p.signalOpened(fmt.Errorf("%s", message))
-}
-
-// ServeRCViewer 承接浏览器远控连接（/ws/rc），阻塞到会话结束。
-func (r *DeviceRegistry) ServeRCViewer(conn *websocket.Conn, userID, deviceID string) {
-	r.rc.ServeViewer(conn, userID, deviceID)
-}
-
-// AttachRC 承接设备拨入的远控数据通道（/ws/device/rc），阻塞到会话结束。
-func (r *DeviceRegistry) AttachRC(conn *websocket.Conn, userID, runtimeDevice, sid string) error {
-	return r.rc.AttachDevice(conn, userID, runtimeDevice, sid)
-}
-
-// SetVoiceAttacher 注入 /ws/voice Hub 挂接（本机 loopback）。
-func (r *DeviceRegistry) SetVoiceAttacher(fn VoiceAttacher) {
-	if r == nil || r.audio == nil {
-		return
-	}
-	r.audio.SetAttacher(fn)
-}
-
-// OpenVoiceLoopback 下发 runtime.audio.open 并挂入语音 Hub。
-func (r *DeviceRegistry) OpenVoiceLoopback(ctx context.Context, userID, deviceID, sessionID, captureDevice, playbackDevice string) (string, error) {
-	if r == nil || r.audio == nil {
-		return "", fmt.Errorf("audio hub unavailable")
-	}
-	return r.audio.Open(ctx, userID, deviceID, sessionID, captureDevice, playbackDevice)
-}
-
-// CloseVoiceLoopback 结束会话 loopback。
-func (r *DeviceRegistry) CloseVoiceLoopback(sessionID string) {
-	if r == nil || r.audio == nil {
-		return
-	}
-	r.audio.CloseSession(sessionID)
-}
-
-// VoiceLoopbackActive 会话是否已接通本机声卡 loopback。
-func (r *DeviceRegistry) VoiceLoopbackActive(sessionID string) (deviceID, sid string, ok bool) {
-	if r == nil || r.audio == nil {
-		return "", "", false
-	}
-	return r.audio.ActiveSession(sessionID)
-}
-
-// AttachAudio 承接设备拨入的音频数据通道（/ws/device/audio）。
-func (r *DeviceRegistry) AttachAudio(conn *websocket.Conn, userID, runtimeDevice, sid string) error {
-	if r == nil || r.audio == nil {
-		return fmt.Errorf("audio hub unavailable")
-	}
-	return r.audio.AttachDevice(conn, userID, runtimeDevice, sid)
 }

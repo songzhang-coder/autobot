@@ -37,8 +37,18 @@ export async function hydrateAuthUser(): Promise<AuthUser | null> {
 
 export type AuthProviderId = 'sso' | 'google' | 'local'
 
-/** 已配置的登录方式。 */
+/** 已配置的登录方式（加载失败按空处理；需要失败原因时用下面的 fetchAuthProvidersLoad）。 */
 export async function fetchAuthProviders(): Promise<AuthProviderId[]> {
+  return (await fetchAuthProvidersLoad()).providers
+}
+
+export type AuthProvidersLoad = { providers: AuthProviderId[]; failure: string }
+
+/**
+ * 加载登录方式并带回失败原因。
+ * 登录页需要区分「确实没配置」与「请求失败」，否则会把网关故障误报成配置问题。
+ */
+export async function fetchAuthProvidersLoad(): Promise<AuthProvidersLoad> {
   try {
     const r = await fetch(apiUrl('/api/auth/providers'))
     const data = await parseApiResponse<{ providers?: Array<{ id?: string }> }>(r)
@@ -47,9 +57,10 @@ export async function fetchAuthProviders(): Promise<AuthProviderId[]> {
     for (const item of list) {
       if (item?.id === 'sso' || item?.id === 'google' || item?.id === 'local') out.push(item.id)
     }
-    return out
-  } catch {
-    return []
+    return { providers: out, failure: '' }
+  } catch (error) {
+    const message = String((error as Error)?.message ?? error ?? '').trim()
+    return { providers: [], failure: message || '登录方式接口请求失败' }
   }
 }
 

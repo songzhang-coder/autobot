@@ -7,7 +7,7 @@ import { apiUrl } from '@/shared/api'
 import {
   authStartUrl,
   fetchAuthMe,
-  fetchAuthProviders,
+  fetchAuthProvidersLoad,
   openDesktopApp,
   redirectAfterLogin,
   type AuthProviderId,
@@ -31,6 +31,7 @@ export function LoginPage() {
   const [checking, setChecking] = useState(!returned)
   const desktopDone = returned
   const [googleEnabled, setGoogleEnabled] = useState(false)
+  const [providersFailure, setProvidersFailure] = useState('')
 
   useEffect(() => {
     document.title = desktopDone
@@ -47,12 +48,13 @@ export function LoginPage() {
       return
     }
     ;(async () => {
-      const [user, providers] = await Promise.all([
+      const [user, providersLoad] = await Promise.all([
         fetchAuthMe(),
-        fetchAuthProviders(),
+        fetchAuthProvidersLoad(),
       ])
       if (cancelled) return
-      setGoogleEnabled(providers.includes('google'))
+      setGoogleEnabled(providersLoad.providers.includes('google'))
+      setProvidersFailure(providersLoad.failure)
       if (user && deviceId) {
         if (fromVerify) {
           await redirectAfterLogin()
@@ -94,6 +96,7 @@ export function LoginPage() {
       checking={checking}
       error={error}
       googleEnabled={googleEnabled}
+      providersFailure={providersFailure}
       title={
         deviceId
           ? checking
