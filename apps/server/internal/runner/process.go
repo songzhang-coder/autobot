@@ -277,53 +277,6 @@ func (p *Process) initialize(ctx context.Context, req Request) error {
 	return p.cursor.Initialize(ctx, p, req)
 }
 
-func (p *Process) writeFrame(frame any) error {
-	p.writeMu.Lock()
-	defer p.writeMu.Unlock()
-	raw, err := json.Marshal(frame)
-	if err != nil {
-		return err
-	}
-	if p.hasExited() {
-		return p.goneWriteError(nil)
-	}
-	if _, err := p.stdin.Write(append(raw, '\n')); err != nil {
-		return p.goneWriteError(err)
-	}
-	if err := p.stdin.Flush(); err != nil {
-		return p.goneWriteError(err)
-	}
-	return nil
-}
-
-// hasExited 只依据已落盘的退出状态判断，而不是 IsAlive：
-// 测试替身（无 cmd）与「进程尚未 Wait 回来」都仍可写帧，真实断管由 isPipeClosedError 兜住。
-func (p *Process) hasExited() bool {
-	if p == nil {
-		return true
-	}
-	p.exitMu.RLock()
-	defer p.exitMu.RUnlock()
-	return p.exited
-}
-
-// goneWriteError 把写管道失败归类为 runner 退出（ErrProcessGone），
-// 让上层拿到「session runner 已异常退出（...）」而不是 write |1: file already closed 这类底层 I/O 文案。
-func (p *Process) goneWriteError(cause error) error {
-	p.exitMu.RLock()
-	exited := p.exited
-	exitErr := p.exitErr
-	p.exitMu.RUnlock()
-	if !exited && cause != nil && !isPipeClosedError(cause) {
-		return cause
-	}
-	detail := runnerDisconnectedError(exited, exitErr)
-	if p.log != nil {
-		p.log.write("failure", fmt.Sprintf("write: %v → %v", cause, detail))
-	}
-	return fmt.Errorf("%w（%v）", ErrProcessGone, detail)
-}
-
 // Notify 向 Agent 发送 JSON-RPC 通知（无 id）。
 func (p *Process) Notify(method string, params map[string]any) error {
 	if params == nil {
@@ -348,31 +301,6 @@ func (p *Process) ReplayPendingPermissions(onEvent func(Event) error) {
 		return
 	}
 	p.cursor.ReplayPendingPermissions(onEvent)
-}
-
-// writeCursorSetModeFireAndForget 只写 session/set_mode，不等待响应。
-// 业务逻辑：CallStream 占用 stdout 读循环时不能 readUntilResponse；响应帧会被
-// consumeACPFrame 因 id 不匹配而忽略，从而可在 create_plan 批准前先切到 agent。
-func (p *Process) writeCursorSetModeFireAndForget(modeID string) error {
-	if p == nil {
-		return errors.New("nil process")
-	}
-	modeID = normalizeCursorModeID(modeID)
-	if modeID == "" {
-		modeID = "agent"
-	}
-	if strings.TrimSpace(p.acpSessionID) == "" {
-		return fmt.Errorf("cursor set_mode: empty sessionId")
-	}
-	return p.writeFrame(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      uuid.NewString(),
-		"method":  "session/set_mode",
-		"params": map[string]any{
-			"sessionId": p.acpSessionID,
-			"modeId":    modeID,
-		},
-	})
 }
 
 // SetSessionMode 切换会话模式：写 session/set_mode 帧，不等待应答。
@@ -471,75 +399,6 @@ func (p *Process) readUntilResponse(ctx context.Context, id any, onEvent func(Ev
 			}
 		}
 	}
-}
-
-// cursorSoftCancelWait 用户中断后等待 Cursor 返回 stopReason 的最长时间；超时再 Kill。
-const cursorSoftCancelWait = 20 * time.Second
-
-// waitCursorSoftCancel 在 Cursor ACP 上等待 session/cancel 收口，成功则保留进程（可继续 prompt）。
-// scanCh 上已有一次 in-flight scanNext，本函数负责消费并在需要时继续扫描。
-func (p *Process) waitCursorSoftCancel(
-	scanCh chan scanResult,
-	id any,
-	onEvent func(Event) error,
-	events []Event,
-) ([]Event, error) {
-	// 软取消前先收口挂起的 ask_question，避免进程保活后 Cursor 仍等答案。
-	p.cursor.CancelPendingAsks(p)
-	if strings.TrimSpace(p.acpSessionID) != "" {
-		_ = p.writeFrame(map[string]any{
-			"jsonrpc": "2.0",
-			"method":  "session/cancel",
-			"params":  map[string]any{"sessionId": p.acpSessionID},
-		})
-	}
-	timer := time.NewTimer(cursorSoftCancelWait)
-	defer timer.Stop()
-	for {
-		select {
-		case <-p.done:
-			return events, p.runnerFailureError(nil)
-		case <-timer.C:
-			p.killProcess("cursor_soft_cancel_timeout")
-			select {
-			case <-p.done:
-			case <-time.After(200 * time.Millisecond):
-			}
-			exitMsg := ""
-			if err := p.ExitError(); err != nil {
-				exitMsg = strings.TrimSpace(err.Error())
-			}
-			if exitMsg != "" {
-				return events, fmt.Errorf("prompt 已取消，runner 已终止（%s）", exitMsg)
-			}
-			return events, errors.New("prompt 已取消，runner 已终止")
-		case result := <-scanCh:
-			if result.err != nil {
-				select {
-				case <-p.done:
-				case <-time.After(100 * time.Millisecond):
-				}
-				return events, p.runnerFailureError(result.err)
-			}
-			done, nextEvents, err := p.consumeACPFrame(result.line, id, onEvent, events)
-			events = nextEvents
-			if err != nil {
-				return events, err
-			}
-			if done {
-				// 软取消成功：进程仍在，CallStream 正常返回，上层勿 closeRunner。
-				return events, nil
-			}
-			go p.scanNext(scanCh)
-		}
-	}
-}
-
-func (p *Process) settlePromptID(fallback any) any {
-	if cur := p.currentPromptID(); cur != nil {
-		return cur
-	}
-	return fallback
 }
 
 // killProcess 结束无响应 runner，释放 stdout 读取阻塞，下一次会话消息会新建子进程。

@@ -3,7 +3,7 @@
 > 本文件是面向贡献者与分发者的**许可类型摘要**（只列项目名/包名与许可证类型），不是逐包全文清单，也不构成法律意见。
 > 完整汇总与合规自查结论见 [licenses/third-party-inventory.md](licenses/third-party-inventory.md)，重新扫描命令见 [licenses/README.md](licenses/README.md)，仓库根声明见 [NOTICE](../NOTICE)。
 
-统计基线：`97079d5f`（v0.2.73 上一版发布 commit，2026-12-21 P76 复扫：Go 6 直接 + 6 间接、Cargo 锁文件 370 包 / 341 个唯一包名、Bun 直接依赖 14、Flutter 60 条，与当前锁文件逐项一致；口径与 [licenses/third-party-inventory.md](licenses/third-party-inventory.md) 相同）。
+统计基线：`26812ee`（v0.2.74 上一版发布 commit，2026-12-21 P77 复扫：Go 6 直接 + 6 间接、Cargo 锁文件 370 包 / 341 个唯一包名、Bun 直接依赖 14、Flutter 60 条，与当前锁文件逐项一致；口径与 [licenses/third-party-inventory.md](licenses/third-party-inventory.md) 相同）。
 
 ## 结论一览
 
@@ -77,7 +77,7 @@
 
 ## 分发义务速查
 
-1. 保留根 `LICENSE`（MIT）、`NOTICE` 与本目录清单。
+1. 保留根 `LICENSE`（MIT）、`NOTICE` 与本目录清单。Docker 镜像（`/app/LICENSE`、`/app/NOTICE`）与 Release 的 `autobot-web-<version>.tar.gz`（包根目录 `LICENSE`、`NOTICE`）已随分发物携带这两份文书。
 2. 保留 `@vscode/codicons`、`caniuse-lite` 的 CC-BY-4.0 署名与 `jpeg-encoder` 的 IJG 致谢（均已写入 `NOTICE`）。
 3. 分发含 OpenH264 的 runtime 二进制前，自行评估 H.264/AVC 专利许可与 WebRTC/DTLS 的出口/加密声明义务（详见 `NOTICE` 与 `licenses/third-party-inventory.md`）。
 4. 本仓库不附带 Cursor CLI 等专有 Agent 二进制，其许可由用户自行安装的发行版覆盖。

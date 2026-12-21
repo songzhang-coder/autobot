@@ -10,6 +10,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Docs
 
 - Compliance docs: add `.github/ISSUE_TEMPLATE/config.yml` (disable blank issues; route vulnerability reports to GitHub Security Advisories and usage questions to the FAQ), add an English section to `SECURITY.md`, and document the vendored `termios 0.2.2` (MIT, `apps/runtime/third_party/termios`) attribution in `NOTICE`, `docs/licenses/third-party-inventory.md` and `docs/third-party-licenses.md`. No code, version or release changes.
+- Compliance distribution: the runtime Docker image now copies repo-root `LICENSE` and `NOTICE` into `/app/`, and `scripts/upload-release-assets.sh` packages both files at the root of `autobot-web-<version>.tar.gz` (index.html and assets unchanged); `docs/licenses/README.md` and `docs/third-party-licenses.md` note the shipped license files. `.github/dependabot.yml` adds the `pub` ecosystem for `/apps/mobile`, and `ci.yml` / `flutter.yml` declare top-level `permissions: contents: read`.
+
+## [0.2.74] - 2026-12-21
+
+Usability and structure batch: refreshing plugin contributions from the Host tab "+" menu now surfaces a Chinese cause and next step instead of silently leaving an empty menu, and the runner process helpers were split into focused files without changing exported behavior. Distribution artifacts now ship the license documents (runtime image and web tarball), and CI/dependency automation got least-privilege permissions plus pub (Flutter) updates.
+
+### Usability
+
+- Refreshing plugin contributions no longer fails silently (`console.warn` only, leaving "暂无可新增的插件" empty state). New `pluginContributionsFailureText.ts` (`apps/web/src/features/plugin-host/pluginContributionsFailureText.ts`, 41 lines, exporting `pluginContributionsFailureText(error)`) maps 401/403/404/429, network failure, timeout, 5xx and empty/unknown errors to a Chinese cause + next step while keeping the raw reason as fallback.
+- `refreshPluginContributions()` (`apps/web/src/features/plugins/contributionHost.ts`) accepts an optional `onError` callback; `HostTabAddButton.tsx` passes a toast error handler so opening the "+" menu shows the real failure reason. New `pluginContributionsFailureText.test.ts` (38 lines, 5 tests / 12 assertions) went red first (`Cannot find module`) then green; `bun x tsc --noEmit` passes; the `src/features/plugin-host` suite passes 348 tests / 64 files / 1083 assertions.
+
+### Changed
+
+- Structure: `apps/server/internal/runner/process.go` **626 → 485 lines**; frame writing moved to `process_write.go` (53 lines) and Cursor soft-cancel helpers moved to `process_cursor_cancel.go` (110 lines, with new unexported `softCancelExitMessage`). Exported declarations unchanged (43 = 43, `go doc -all` diff 0). New `process_cursor_cancel_test.go` (39 lines / 2 tests, red → green). `gofmt -l` empty, `go vet` rc=0.
+- Dependencies: no upgrades this batch; 4 outdated Go indirect modules (`kr/pretty` 0.3.1, `objx` 0.9.0, `x/mod` 0.44.0, `x/tools` 0.54.0) and 3 web prerelease/major versions (`@vscode/codicons` 0.0.46-24, `@vitejs/plugin-react` 6.3.1, `vite` 8.4.4) are only recorded. Dependabot alerts and traffic APIs returned 403 and are reported as-is.
+
+### Docs
+
+- Distribution compliance: `Dockerfile` copies repo-root `LICENSE` and `NOTICE` into `/app/`; `scripts/upload-release-assets.sh` packages both files at the root of `autobot-web-<version>.tar.gz` without changing `index.html`/`assets`; `docs/licenses/README.md` and `docs/third-party-licenses.md` note the shipped files. `.github/dependabot.yml` adds the `pub` ecosystem for `/apps/mobile`; `ci.yml` and `flutter.yml` declare top-level `permissions: contents: read`.
+- Version pins and quickstart / self-hosting / demo / roadmap / license docs plus README (zh/en) updated to v0.2.74 (24 files = 23 version-pin/doc files + this CHANGELOG; `pubspec.yaml` is `0.2.74+68`).
 
 ## [0.2.73] - 2026-12-21
 

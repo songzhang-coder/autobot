@@ -5,6 +5,7 @@
 - 汇总清单（人工阅读）：[third-party-inventory.md](third-party-inventory.md)
 - 许可类型摘要（快速阅读）：[../third-party-licenses.md](../third-party-licenses.md)
 - 仓库根声明：[NOTICE](../../NOTICE)
+- 分发物携带：Docker 运行镜像 `/app/LICENSE`、`/app/NOTICE`，以及 Release 的 `autobot-web-<version>.tar.gz` 根目录 `LICENSE`、`NOTICE`（由 `Dockerfile` 与 `scripts/upload-release-assets.sh` 打包）。
 
 运行时依赖的许可证以各清单为准：
 

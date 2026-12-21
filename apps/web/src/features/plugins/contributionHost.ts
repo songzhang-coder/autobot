@@ -327,8 +327,16 @@ export async function fetchPluginContributions(bot: string, term: string): Promi
   return contributionsFromBody(body && typeof body === 'object' ? body : {})
 }
 
-/** 刷新已启用插件贡献；启停插件后调用。 */
-export async function refreshPluginContributions(force = false): Promise<PluginContributionsSnapshot> {
+/**
+ * 刷新已启用插件贡献；启停插件后调用。
+ *
+ * `onError` 供界面把失败原因转成中文提示（见 `pluginContributionsFailureText`）；
+ * 不传时保持原行为，只写控制台，避免后台刷新弹出无意义 toast。
+ */
+export async function refreshPluginContributions(
+  force = false,
+  onError?: (err: unknown) => void,
+): Promise<PluginContributionsSnapshot> {
   if (!force && loading) return loading
   loading = (async () => {
     try {
@@ -337,7 +345,8 @@ export async function refreshPluginContributions(force = false): Promise<PluginC
       )
       return applyPluginContributionsBody(body)
     } catch (err) {
-      console.warn('加载插件贡献失败', err)
+      if (onError) onError(err)
+      else console.warn('加载插件贡献失败', err)
       return cache
     } finally {
       loading = null

@@ -25,8 +25,15 @@ updates:
       # versions published to npm under the same name.
       - dependency-name: "@auto-ai/agent-linux-x64"
 
-  - package-ecosystem: cargo
+    - package-ecosystem: cargo
     directory: "/apps/runtime"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+
+  # Flutter/Dart dependencies (apps/mobile/pubspec.yaml).
+  - package-ecosystem: pub
+    directory: "/apps/mobile"
     schedule:
       interval: weekly
     open-pull-requests-limit: 3

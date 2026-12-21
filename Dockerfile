@@ -10,7 +10,7 @@
 #   2) 缺省时从 GitHub Release 下载 autoai-runtime-<platform> 与同名 .json，并用清单里的 sha256 校验。
 # 镜像内置 runtime 后，`docker run` 即可在「本机环境」新建会话，无需再执行 bun run build:runtime / 手工安装。
 
-ARG RUNTIME_VERSION=0.2.73
+ARG RUNTIME_VERSION=0.2.74
 ARG RUNTIME_BASE_URL=https://github.com/songzhang-coder/autobot/releases/download
 
 FROM --platform=$BUILDPLATFORM oven/bun:1.4.5 AS webbuild
@@ -48,6 +48,8 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=serverbuild /out/agent-go /app/dist/server/agent-go
 COPY --from=webbuild /src/dist/web /app/dist/web
+# 分发物许可文书：LICENSE (MIT) 与 NOTICE（第三方署名/声明），随运行镜像分发。
+COPY LICENSE NOTICE /app/
 # 可选的本地制品（离线构建）；git 里只有 .gitkeep，CI/本地脚本会把对应架构的二进制放进该目录。
 COPY docker/runtime/ /tmp/runtime-local/
 RUN set -eux; \

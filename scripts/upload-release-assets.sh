@@ -16,7 +16,7 @@
 #   autobot-server-linux-x64
 #   autoai-runtime-linux-x64（--no-runtime 时跳过）
 #   autoai-runtime-linux-x64.json（清单存在时）
-#   autobot-web-<version>.tar.gz
+#   autobot-web-<version>.tar.gz（含 web 构建产物 + 根 LICENSE 与 NOTICE）
 #   SHA256SUMS.txt（本次上传文件的 sha256）
 #
 # 行为：
@@ -148,7 +148,14 @@ else
       fi
     done
   fi
-  tar -czf "$WEB_ASSET" -C "$WEB_DIR" .
+    # web 包同时附带根 LICENSE 与 NOTICE（分发物许可文书）；用临时目录拼装，不改动 dist/web。
+  [ -f "$ROOT_DIR/LICENSE" ] || { echo "LICENSE not found: $ROOT_DIR/LICENSE" >&2; exit 2; }
+  [ -f "$ROOT_DIR/NOTICE" ] || { echo "NOTICE not found: $ROOT_DIR/NOTICE" >&2; exit 2; }
+  WEB_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/autobot-web-stage.XXXXXX")"
+  cp -a "$WEB_DIR/." "$WEB_STAGE/"
+  cp -f "$ROOT_DIR/LICENSE" "$ROOT_DIR/NOTICE" "$WEB_STAGE/"
+  tar -czf "$WEB_ASSET" -C "$WEB_STAGE" .
+  rm -rf "$WEB_STAGE"
   FILES+=("$WEB_ASSET")
   SUMS_LINES+=("$(sha256_file "$WEB_ASSET")  autobot-web-${VERSION}.tar.gz")
   printf '%s\n' "${SUMS_LINES[@]}" > "$SUMS_ASSET"

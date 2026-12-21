@@ -1,6 +1,7 @@
 import { useCallback, useState, type MouseEvent } from 'react'
-import { Codicon, DS_ICON_MD, DropdownMenu, IconButton } from '@/shared/ui'
+import { Codicon, DS_ICON_MD, DropdownMenu, IconButton, useToast } from '@/shared/ui'
 import { refreshPluginContributions } from '@/features/plugins/contributionHost'
+import { pluginContributionsFailureText } from '../pluginContributionsFailureText'
 import type { HostTabType } from '../hostContentTabs'
 import { postNative } from '../native'
 
@@ -15,6 +16,7 @@ type HostTabAddButtonProps = {
  * 页签栏末尾使用。
  */
 export function HostTabAddButton({ types, onAdd, className }: HostTabAddButtonProps) {
+  const toast = useToast()
   const [menuOpen, setMenuOpen] = useState(false)
   const [anchorRect, setAnchorRect] = useState<DOMRect | null>(null)
 
@@ -23,9 +25,12 @@ export function HostTabAddButton({ types, onAdd, className }: HostTabAddButtonPr
     setMenuOpen(true)
     // 原生浏览器层是独立 HWND，会盖住 Host 里的下拉；打开菜单时先把叠层藏起来。
     postNative({ type: 'hostChromeOpen', open: true })
-    // 装插件后若未重连，点 + 时再拉一次贡献，页签类型立刻出现。
-    void refreshPluginContributions(true)
-  }, [])
+    // 装插件后若未重连，点 + 时再拉一次贡献，页签类型立刻出现；
+    // 失败时给出中文原因与下一步，而不是让下拉只显示「暂无可新增的插件」。
+    void refreshPluginContributions(true, (err) => {
+      toast.error(pluginContributionsFailureText(err))
+    })
+  }, [toast])
 
   return (
     <>
