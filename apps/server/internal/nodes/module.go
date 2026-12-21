@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"autoai/agent/internal/access"
@@ -41,6 +42,11 @@ type Module struct {
 	store    *Store
 	hub      *Hub
 	upgrader websocket.Upgrader
+
+	// M3.5：turn.event 去重与同 run 的 seq 单调校验（进程内状态；重启后重新累积）。
+	eventMu    sync.Mutex
+	seenEvents map[string]map[string]struct{}
+	runSeqs    map[string]int
 }
 
 // NewModule 构造节点模块；零值选项使用默认值（心跳 20s、握手超时 10s、心跳超时 3×心跳间隔）。
@@ -88,6 +94,8 @@ func (m *Module) Init(ctx *app.AppContext) error {
 	m.ctx = ctx
 	m.store = NewStore(ctx.Store.DB())
 	m.hub = NewHub()
+	m.seenEvents = map[string]map[string]struct{}{}
+	m.runSeqs = map[string]int{}
 	return nil
 }
 
@@ -299,6 +307,14 @@ func (m *Module) handleNodeItem(w http.ResponseWriter, r *http.Request) {
 		}
 		if parts[1] == "provider-sync" {
 			m.handleProviderSync(w, r, user, ref)
+			return
+		}
+		if parts[1] == "prompt" {
+			m.handleNodePrompt(w, r, user, ref)
+			return
+		}
+		if parts[1] == "cancel" {
+			m.handleNodeCancel(w, r, user, ref)
 			return
 		}
 		if parts[1] != "tokens" {

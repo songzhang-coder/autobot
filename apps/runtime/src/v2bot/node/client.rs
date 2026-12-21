@@ -135,6 +135,17 @@ pub fn build_hello(cfg: &NodeConfig, node_id: &str) -> Envelope {
     )
 }
 
+/// 把处理器提供的字段（如 M3.5 的 `resumeCursor`）合并进 `node.hello.data`。
+fn merge_hello_data(hello: &mut Envelope, extra: Option<Value>) {
+    let Some(extra) = extra else { return };
+    let (Some(base), Some(add)) = (hello.data.as_object_mut(), extra.as_object()) else {
+        return;
+    };
+    for (key, value) in add {
+        base.insert(key.clone(), value.clone());
+    }
+}
+
 /// `node.welcome` 解析结果。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WelcomeInfo {
@@ -248,6 +259,16 @@ pub fn handshake(
     timeout: Duration,
 ) -> Result<WelcomeInfo, NodeError> {
     let hello = build_hello(cfg, node_id);
+    handshake_with_hello(transport, hello, node_id, timeout)
+}
+
+/// 与 [`handshake`] 相同，但使用调用方构造的 `node.hello`（M3.5：可带 `resumeCursor`）。
+pub fn handshake_with_hello(
+    transport: &mut dyn Transport,
+    hello: Envelope,
+    node_id: &str,
+    timeout: Duration,
+) -> Result<WelcomeInfo, NodeError> {
     let raw = hello
         .encode()
         .map_err(|err| NodeError::Protocol(err.to_string()))?;
@@ -308,6 +329,16 @@ pub trait SessionHandler {
     fn handle_frame(&mut self, env: &Envelope, now: i64) -> Result<Vec<Envelope>, NodeError>;
     /// 心跳/周期钩子：续租本地租约、上报去抖后的 `bot.state`/`schedule.report` 帧。
     fn on_tick(&mut self, now: i64) -> Result<Vec<Envelope>, NodeError>;
+    /// 握手附加字段（M3.5：`resumeCursor{botId,lastAckedOutboxId}`）；默认无。
+    fn hello_data(&mut self) -> Option<Value> {
+        None
+    }
+    /// 会话轮询钩子（M3.5）：把本地待上送事件构造成 `sync.push` 等帧（默认无）。
+    fn poll_outbound(&mut self, _now: i64) -> Result<Vec<Envelope>, NodeError> {
+        Ok(Vec::new())
+    }
+    /// 连接结束/断开钩子（M3.5）：清空本连接 in-flight 跟踪等，便于重连立即补发。
+    fn on_disconnect(&mut self) {}
 }
 
 /// 默认空处理器（M3.2 握手/心跳测试保持原行为）。
@@ -400,6 +431,8 @@ pub fn session_loop_with_handler(
     }
     let initial_frames = handler.on_tick(crate::v2bot::now_secs())?;
     send_handler_frames(transport, initial_frames, &mut report)?;
+    let initial_sync = handler.poll_outbound(crate::v2bot::now_secs())?;
+    send_handler_frames(transport, initial_sync, &mut report)?;
     let mut next_heartbeat = Instant::now() + interval;
     loop {
         if stop() {
@@ -422,6 +455,8 @@ pub fn session_loop_with_handler(
             report.heartbeats_sent += 1;
             let tick_frames = handler.on_tick(crate::v2bot::now_secs())?;
             send_handler_frames(transport, tick_frames, &mut report)?;
+            let sync_frames = handler.poll_outbound(crate::v2bot::now_secs())?;
+            send_handler_frames(transport, sync_frames, &mut report)?;
             if let Some(max) = opts.max_heartbeats {
                 if report.heartbeats_sent >= max {
                     transport.close(1000, "client_done");
@@ -435,7 +470,11 @@ pub fn session_loop_with_handler(
         }
         let wait = (next_heartbeat - now).min(poll_slice);
         match transport.recv_text(wait) {
-            Ok(None) => continue,
+            Ok(None) => {
+                let sync_frames = handler.poll_outbound(crate::v2bot::now_secs())?;
+                send_handler_frames(transport, sync_frames, &mut report)?;
+                continue;
+            }
             Ok(Some(text)) => {
                 let env =
                     Envelope::parse(&text).map_err(|err| NodeError::Protocol(err.to_string()))?;
@@ -457,6 +496,8 @@ pub fn session_loop_with_handler(
                 }
                 let response = handler.handle_frame(&env, crate::v2bot::now_secs())?;
                 send_handler_frames(transport, response, &mut report)?;
+                let sync_frames = handler.poll_outbound(crate::v2bot::now_secs())?;
+                send_handler_frames(transport, sync_frames, &mut report)?;
             }
             Err(NodeError::Closed { code, reason }) => {
                 if code == Some(1000) {
@@ -631,17 +672,19 @@ impl NodeClient {
     /// 单次连接：connect → handshake → session（返回会话摘要）。
     pub fn run_once(&mut self) -> Result<SessionReport, NodeError> {
         let mut transport = self.connector.connect(&self.cfg)?;
-        let welcome = handshake(
-            transport.as_mut(),
-            &self.cfg,
-            &self.node_id,
-            self.session_opts.hello_timeout,
-        )?;
         let mut noop = NoopSessionHandler;
         let handler: &mut dyn SessionHandler = match self.handler.as_deref_mut() {
             Some(h) => h,
             None => &mut noop,
         };
+        let mut hello = build_hello(&self.cfg, &self.node_id);
+        merge_hello_data(&mut hello, handler.hello_data());
+        let welcome = handshake_with_hello(
+            transport.as_mut(),
+            hello,
+            &self.node_id,
+            self.session_opts.hello_timeout,
+        )?;
         session_loop_with_handler(
             transport.as_mut(),
             &self.node_id,
@@ -673,9 +716,12 @@ impl NodeClient {
                     continue;
                 }
             };
-            let welcome = match handshake(
+            let extra = self.handler.as_deref_mut().and_then(|h| h.hello_data());
+            let mut hello = build_hello(&self.cfg, &self.node_id);
+            merge_hello_data(&mut hello, extra);
+            let welcome = match handshake_with_hello(
                 transport.as_mut(),
-                &self.cfg,
+                hello,
                 &self.node_id,
                 self.session_opts.hello_timeout,
             ) {
@@ -706,14 +752,16 @@ impl NodeClient {
                 Some(h) => h,
                 None => &mut noop,
             };
-            match session_loop_with_handler(
+            let loop_result = session_loop_with_handler(
                 transport.as_mut(),
                 &self.node_id,
                 &welcome,
                 &self.session_opts,
                 &|| false,
                 handler,
-            ) {
+            );
+            handler.on_disconnect();
+            match loop_result {
                 Ok(report) => {
                     self.summary.sessions += 1;
                     self.log_event(format!(

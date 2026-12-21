@@ -303,6 +303,15 @@ func (m *Module) handleNodeWS(w http.ResponseWriter, r *http.Request) {
 	if _, ferr := m.FlushProviderOutbox(r.Context(), hello.NodeID, rawNodeToken); ferr != nil && m.ctx != nil && m.ctx.Logger != nil {
 		m.ctx.Logger.Warn("flush provider outbox failed", "nodeId", hello.NodeID, "error", ferr)
 	}
+	// 6b) M3.5：重连补发未 ack 的 turn.prompt（runtime processed_prompts 幂等去重）。
+	if fctx, fcancel := dbCtx(); true {
+		if res, ferr := m.FlushTurnOutbox(fctx, hello.NodeID); ferr != nil && m.ctx != nil && m.ctx.Logger != nil {
+			m.ctx.Logger.Warn("flush turn outbox failed", "nodeId", hello.NodeID, "error", ferr)
+		} else if ferr == nil && len(res.Pushed) > 0 && m.ctx != nil && m.ctx.Logger != nil {
+			m.ctx.Logger.Info("v2 node turn outbox flushed", "nodeId", hello.NodeID, "pushed", len(res.Pushed), "queued", len(res.Queued))
+		}
+		fcancel()
+	}
 	if m.ctx != nil && m.ctx.Logger != nil {
 		m.ctx.Logger.Info("v2 node connected",
 			"nodeId", hello.NodeID, "tokenPrefix", nodeAuth.TokenPrefix,
@@ -389,8 +398,53 @@ func (m *Module) readLoop(wc *wsConn, nodeID string) {
 			if m.ctx != nil && m.ctx.Logger != nil {
 				m.ctx.Logger.Debug("v2 node bot report", "nodeId", nodeID, "type", env.Type)
 			}
+		case v2proto.MsgTurnEvent:
+			// M3.5：turn 事件（eventId 去重、同 run seq 单调、terminal 触发 turn.prompt ack）。
+			ctx, cancel := dbCtx()
+			if err := m.handleTurnEventFrame(ctx, nodeID, env); err != nil {
+				if m.ctx != nil && m.ctx.Logger != nil {
+					m.ctx.Logger.Warn("v2 turn.event rejected", "nodeId", nodeID, "error", err)
+				}
+				m.sendReject(wc, nodeID, "invalid_event", err.Error(), nil)
+			}
+			cancel()
+		case v2proto.MsgSyncPush:
+			// M3.5：离线 outbox 批量上送；按 eventId 去重后回 sync.ack{cursor, ackedIds}。
+			ctx, cancel := dbCtx()
+			ack, outcome := m.ProcessSyncPush(ctx, nodeID, env)
+			cancel()
+			if m.ctx != nil && m.ctx.Logger != nil {
+				m.ctx.Logger.Debug("v2 sync.push processed", "nodeId", nodeID, "botId", outcome.BotID,
+					"accepted", outcome.Accepted, "duplicate", outcome.Duplicate, "rejected", outcome.Rejected,
+					"cursor", outcome.Cursor)
+			}
+			if raw, err := encodeEnvelope(ack); err == nil {
+				if err := wc.Send(raw); err != nil {
+					m.finishConnection(nodeID, wc, 0, "")
+					return
+				}
+			}
+		case v2proto.MsgSyncPull:
+			// M3 占位：返回 unsupported 的 sync.ack，M4 扩展为按游标补发。
+			ctx, cancel := dbCtx()
+			ack := m.ProcessSyncPull(ctx, nodeID, env)
+			cancel()
+			if raw, err := encodeEnvelope(ack); err == nil {
+				if err := wc.Send(raw); err != nil {
+					m.finishConnection(nodeID, wc, 0, "")
+					return
+				}
+			}
+		case v2proto.MsgPermissionResponse:
+			ctx, cancel := dbCtx()
+			m.handlePermissionResponse(ctx, nodeID, env)
+			cancel()
+		case v2proto.MsgPermissionRequest:
+			ctx, cancel := dbCtx()
+			m.handlePermissionRequest(ctx, nodeID, env)
+			cancel()
 		default:
-			// provider/turn/sync 业务帧由后续切片在 hub 上消费。
+			// 未知/后续切片帧忽略（前向兼容）。
 		}
 	}
 }
