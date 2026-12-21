@@ -43,6 +43,10 @@ pub struct NodeConfig {
     pub heartbeat_sec: u64,
     pub reconnect_min_ms: u64,
     pub reconnect_max_ms: u64,
+    /// M3.3：是否向网关上报 `schedule.report`（默认 true）。
+    pub report_schedule: bool,
+    /// M3.3：gateway bot 租约到期后的本地宽限秒数（默认 15）。
+    pub lease_grace_sec: u64,
 }
 
 impl Default for NodeConfig {
@@ -61,6 +65,8 @@ impl Default for NodeConfig {
             heartbeat_sec: 20,
             reconnect_min_ms: 1000,
             reconnect_max_ms: 60_000,
+            report_schedule: true,
+            lease_grace_sec: 15,
         }
     }
 }
@@ -406,6 +412,12 @@ fn parse_node(section: Option<&Value>) -> V2Result<NodeConfig> {
     }
     if node.reconnect_max_ms < node.reconnect_min_ms {
         node.reconnect_max_ms = node.reconnect_min_ms;
+    }
+    if let Some(v) = obj.get("reportSchedule").and_then(Value::as_bool) {
+        node.report_schedule = v;
+    }
+    if let Some(v) = obj.get("leaseGraceSec").and_then(Value::as_u64) {
+        node.lease_grace_sec = v.min(600);
     }
     if node.enabled {
         if node.url.is_empty() {

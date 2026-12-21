@@ -302,6 +302,42 @@ impl SessionOptions {
     }
 }
 
+/// 会话帧处理器（M3.3 起）：处理入站业务帧并在心跳/轮询时生成回发帧。
+pub trait SessionHandler {
+    /// 处理一帧入站消息（bot.assign/bot.config/bot.revoke/...），返回要立即回发的帧。
+    fn handle_frame(&mut self, env: &Envelope, now: i64) -> Result<Vec<Envelope>, NodeError>;
+    /// 心跳/周期钩子：续租本地租约、上报去抖后的 `bot.state`/`schedule.report` 帧。
+    fn on_tick(&mut self, now: i64) -> Result<Vec<Envelope>, NodeError>;
+}
+
+/// 默认空处理器（M3.2 握手/心跳测试保持原行为）。
+pub struct NoopSessionHandler;
+
+impl SessionHandler for NoopSessionHandler {
+    fn handle_frame(&mut self, _env: &Envelope, _now: i64) -> Result<Vec<Envelope>, NodeError> {
+        Ok(Vec::new())
+    }
+
+    fn on_tick(&mut self, _now: i64) -> Result<Vec<Envelope>, NodeError> {
+        Ok(Vec::new())
+    }
+}
+
+fn send_handler_frames(
+    transport: &mut dyn Transport,
+    frames: Vec<Envelope>,
+    report: &mut SessionReport,
+) -> Result<(), NodeError> {
+    for frame in frames {
+        let raw = frame
+            .encode()
+            .map_err(|err| NodeError::Protocol(err.to_string()))?;
+        transport.send_text(raw)?;
+        report.handler_frames_sent += 1;
+    }
+    Ok(())
+}
+
 /// 一次连接的会话摘要。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionReport {
@@ -309,6 +345,7 @@ pub struct SessionReport {
     pub heartbeats_sent: usize,
     pub pongs_sent: usize,
     pub frames_received: usize,
+    pub handler_frames_sent: usize,
     pub close_code: Option<u16>,
     pub close_reason: String,
 }
@@ -321,6 +358,25 @@ pub fn session_loop(
     opts: &SessionOptions,
     stop: &dyn Fn() -> bool,
 ) -> Result<SessionReport, NodeError> {
+    session_loop_with_handler(
+        transport,
+        node_id,
+        welcome,
+        opts,
+        stop,
+        &mut NoopSessionHandler,
+    )
+}
+
+/// 与 [`session_loop`] 相同，但接入业务帧处理器（M3.3 runtime 应用 bot 分配）。
+pub fn session_loop_with_handler(
+    transport: &mut dyn Transport,
+    node_id: &str,
+    welcome: &WelcomeInfo,
+    opts: &SessionOptions,
+    stop: &dyn Fn() -> bool,
+    handler: &mut dyn SessionHandler,
+) -> Result<SessionReport, NodeError> {
     let interval = if opts.heartbeat_interval.is_zero() {
         Duration::from_millis(1)
     } else {
@@ -332,6 +388,7 @@ pub fn session_loop(
         heartbeats_sent: 0,
         pongs_sent: 0,
         frames_received: 0,
+        handler_frames_sent: 0,
         close_code: None,
         close_reason: String::new(),
     };
@@ -341,6 +398,8 @@ pub fn session_loop(
         report.close_reason = "client_done".to_string();
         return Ok(report);
     }
+    let initial_frames = handler.on_tick(crate::v2bot::now_secs())?;
+    send_handler_frames(transport, initial_frames, &mut report)?;
     let mut next_heartbeat = Instant::now() + interval;
     loop {
         if stop() {
@@ -361,6 +420,8 @@ pub fn session_loop(
                 .map_err(|err| NodeError::Protocol(err.to_string()))?;
             transport.send_text(raw)?;
             report.heartbeats_sent += 1;
+            let tick_frames = handler.on_tick(crate::v2bot::now_secs())?;
+            send_handler_frames(transport, tick_frames, &mut report)?;
             if let Some(max) = opts.max_heartbeats {
                 if report.heartbeats_sent >= max {
                     transport.close(1000, "client_done");
@@ -394,6 +455,8 @@ pub fn session_loop(
                     MessageType::NodeWelcome => {}
                     _ => {}
                 }
+                let response = handler.handle_frame(&env, crate::v2bot::now_secs())?;
+                send_handler_frames(transport, response, &mut report)?;
             }
             Err(NodeError::Closed { code, reason }) => {
                 if code == Some(1000) {
@@ -496,6 +559,7 @@ pub struct NodeClient {
     backoff: Backoff,
     session_opts: SessionOptions,
     jitter: bool,
+    handler: Option<Box<dyn SessionHandler>>,
     summary: NodeRunSummary,
 }
 
@@ -516,6 +580,7 @@ impl NodeClient {
             backoff,
             session_opts,
             jitter: true,
+            handler: None,
             summary: NodeRunSummary::default(),
         }
     }
@@ -529,6 +594,12 @@ impl NodeClient {
     /// 关闭退避抖动（测试断言精确退避序列）。
     pub fn without_jitter(mut self) -> Self {
         self.jitter = false;
+        self
+    }
+
+    /// 接入会话帧处理器（M3.3 runtime 应用 gateway 下发的 bot 配置/状态上报）。
+    pub fn with_handler(mut self, handler: Box<dyn SessionHandler>) -> Self {
+        self.handler = Some(handler);
         self
     }
 
@@ -566,12 +637,18 @@ impl NodeClient {
             &self.node_id,
             self.session_opts.hello_timeout,
         )?;
-        session_loop(
+        let mut noop = NoopSessionHandler;
+        let handler: &mut dyn SessionHandler = match self.handler.as_deref_mut() {
+            Some(h) => h,
+            None => &mut noop,
+        };
+        session_loop_with_handler(
             transport.as_mut(),
             &self.node_id,
             &welcome,
             &self.session_opts,
             &|| false,
+            handler,
         )
     }
 
@@ -624,12 +701,18 @@ impl NodeClient {
                 welcome.heartbeat_sec,
                 welcome.features.join(",")
             ));
-            match session_loop(
+            let mut noop = NoopSessionHandler;
+            let handler: &mut dyn SessionHandler = match self.handler.as_deref_mut() {
+                Some(h) => h,
+                None => &mut noop,
+            };
+            match session_loop_with_handler(
                 transport.as_mut(),
                 &self.node_id,
                 &welcome,
                 &self.session_opts,
                 &|| false,
+                handler,
             ) {
                 Ok(report) => {
                     self.summary.sessions += 1;

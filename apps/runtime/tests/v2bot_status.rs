@@ -76,6 +76,9 @@ fn bot_row(id: &str, next: Option<i64>, sleep: Option<i64>, enabled: bool) -> Bo
         next_retry_at: None,
         retry_count: 0,
         last_wake_at: None,
+        owner_node_id: String::new(),
+        lease_expires_at: None,
+        lease_sec: 0,
     }
 }
 
@@ -115,7 +118,7 @@ fn s1_status_empty_db_json_and_text() {
     );
     assert_no_secrets(&stdout);
     let report: Value = serde_json::from_str(stdout.trim()).expect("json status");
-    assert_eq!(report["schemaVersion"], 5, "{report}");
+    assert_eq!(report["schemaVersion"], 6, "{report}");
     assert_eq!(report["dbPath"], db_path.to_string_lossy().as_ref());
     assert_eq!(report["configSource"], cfg_path.to_string_lossy().as_ref());
     assert_eq!(report["counts"]["sessions"], 0);
@@ -151,7 +154,7 @@ fn s1_status_empty_db_json_and_text() {
     );
     assert_no_secrets(&text);
     for want in [
-        "schemaVersion=5",
+        "schemaVersion=6",
         "counts: sessions=0 messages=0 outbox=0 wakeRuns=0",
         "bots: 0",
         "outbox: pending=0 sent=0 failed=0",
@@ -242,7 +245,7 @@ fn s2_status_counts_next_wake_and_recent_wake_runs() {
     );
     assert_no_secrets(&stdout);
     let report: Value = serde_json::from_str(stdout.trim()).expect("json status");
-    assert_eq!(report["schemaVersion"], 5, "{report}");
+    assert_eq!(report["schemaVersion"], 6, "{report}");
     assert_eq!(report["counts"]["sessions"], 1);
     assert_eq!(report["counts"]["messages"], 2);
     assert_eq!(report["counts"]["outbox"], 4);

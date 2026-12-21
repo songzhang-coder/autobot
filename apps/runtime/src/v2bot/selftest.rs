@@ -103,6 +103,9 @@ pub fn run(config_path: Option<&Path>) -> V2Result<SelfTestReport> {
             next_retry_at: None,
             retry_count: 0,
             last_wake_at: None,
+            owner_node_id: String::new(),
+            lease_expires_at: None,
+            lease_sec: 0,
         };
         db.upsert_bot(&bot)?;
         let run = scheduler::run_due_wakes_once(&db, &cfg, now)?;

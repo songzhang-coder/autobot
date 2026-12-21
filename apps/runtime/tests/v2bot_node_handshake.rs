@@ -182,6 +182,8 @@ fn node_cfg(enabled: bool, url: &str) -> NodeConfig {
         heartbeat_sec: 20,
         reconnect_min_ms: 10,
         reconnect_max_ms: 40,
+        report_schedule: true,
+        lease_grace_sec: 15,
     }
 }
 

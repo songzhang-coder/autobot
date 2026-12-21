@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::{V2Error, V2Result};
 
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -116,16 +116,41 @@ CREATE INDEX IF NOT EXISTS idx_sessions_bot ON sessions(bot_id, updated_at DESC)
 UPDATE messages SET char_count = length(content);
 "#;
 
-/// 按版本顺序执行的迁移表；新库执行 1+2+3+4+5，旧库只执行缺的版本。
+/// M3.3 + M3.4 合并：schema v5 → v6。
+///
+/// - M3.3：`bots` 增加网关归属与租约列（`owner_node_id` / `lease_expires_at` / `lease_sec`），
+///   旧行按默认值 `owner_node_id=''`、`lease_expires_at=NULL`、`lease_sec=0` 保留；
+/// - M3.4：新建 `providers` 表（本地只存 `nv1:` 密文与非敏感元数据，M3.4 启用读写）。
+///   M3.5 才升 v7。
+pub const MIGRATION_V6_SQL: &str = r#"
+ALTER TABLE bots ADD COLUMN owner_node_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE bots ADD COLUMN lease_expires_at INTEGER;
+ALTER TABLE bots ADD COLUMN lease_sec INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE IF NOT EXISTS providers (
+  provider_id      TEXT PRIMARY KEY,
+  protocol         TEXT NOT NULL DEFAULT '',
+  base_url         TEXT NOT NULL DEFAULT '',
+  model            TEXT NOT NULL DEFAULT '',
+  sealed_api_key   TEXT NOT NULL DEFAULT '',
+  sealed_auth_token TEXT NOT NULL DEFAULT '',
+  key_version      INTEGER NOT NULL DEFAULT 0,
+  config_version   INTEGER NOT NULL DEFAULT 0,
+  enabled          INTEGER NOT NULL DEFAULT 1,
+  updated_at       INTEGER NOT NULL
+);
+"#;
+
+/// 按版本顺序执行的迁移表；新库执行 1+2+3+4+5+6，旧库只执行缺的版本。
 pub const MIGRATIONS: &[(i64, &str)] = &[
     (1, SCHEMA_SQL),
     (2, MIGRATION_V2_SQL),
     (3, MIGRATION_V3_SQL),
     (4, MIGRATION_V4_SQL),
     (5, MIGRATION_V5_SQL),
+    (6, MIGRATION_V6_SQL),
 ];
 
-const BOT_COLUMNS: &str = "bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source, sleep_until, sleep_text, next_retry_at, retry_count, last_wake_at";
+const BOT_COLUMNS: &str = "bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source, sleep_until, sleep_text, next_retry_at, retry_count, last_wake_at, owner_node_id, lease_expires_at, lease_sec";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BotRow {
@@ -150,6 +175,12 @@ pub struct BotRow {
     pub retry_count: i64,
     /// 最近一次唤醒开始时间（成功/失败都记录）。
     pub last_wake_at: Option<i64>,
+    /// 网关归属节点（M3.3；仅 `source='gateway'` 有值）。
+    pub owner_node_id: String,
+    /// 网关租约到期（UTC epoch 秒）；过期后暂停 gateway bot 调度。
+    pub lease_expires_at: Option<i64>,
+    /// 网关下发的租约时长（秒，默认 0 表示未设置）。
+    pub lease_sec: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -295,8 +326,8 @@ impl Db {
 
     pub fn upsert_bot(&self, bot: &BotRow) -> V2Result<()> {
         self.conn.execute(
-            r#"INSERT INTO bots (bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source, sleep_until, sleep_text, next_retry_at, retry_count, last_wake_at)
-               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+            r#"INSERT INTO bots (bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source, sleep_until, sleep_text, next_retry_at, retry_count, last_wake_at, owner_node_id, lease_expires_at, lease_sec)
+               VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
                ON CONFLICT(bot_id) DO UPDATE SET
                  name = excluded.name, enabled = excluded.enabled,
                  wake_text = excluded.wake_text, wake_cron = excluded.wake_cron,
@@ -304,7 +335,10 @@ impl Db {
                  config_version = excluded.config_version, updated_at = excluded.updated_at,
                  source = excluded.source, sleep_until = excluded.sleep_until,
                  sleep_text = excluded.sleep_text, next_retry_at = excluded.next_retry_at,
-                 retry_count = excluded.retry_count, last_wake_at = excluded.last_wake_at"#,
+                 retry_count = excluded.retry_count, last_wake_at = excluded.last_wake_at,
+                 owner_node_id = excluded.owner_node_id,
+                 lease_expires_at = excluded.lease_expires_at,
+                 lease_sec = excluded.lease_sec"#,
             params![
                 bot.bot_id,
                 bot.name,
@@ -321,6 +355,9 @@ impl Db {
                 bot.next_retry_at,
                 bot.retry_count,
                 bot.last_wake_at,
+                bot.owner_node_id,
+                bot.lease_expires_at,
+                bot.lease_sec,
             ],
         )?;
         Ok(())
@@ -365,6 +402,43 @@ impl Db {
             .query_map([], map_bot)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// 列出某节点名下的 gateway bot（M3.3 状态上报/续租使用），按 bot_id 升序。
+    pub fn list_node_gateway_bots(&self, node_id: &str) -> V2Result<Vec<BotRow>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {BOT_COLUMNS} FROM bots WHERE source = 'gateway' AND owner_node_id = ?1 ORDER BY bot_id ASC"
+        ))?;
+        let rows = stmt
+            .query_map(params![node_id], map_bot)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// 心跳续租（M3.3）：把该节点名下仍未过期的 gateway bot 租约续到 `now + lease_sec`。
+    ///
+    /// 只续 `lease_expires_at > now - grace_sec` 的行：已离线超过租约（含宽限）的 bot
+    /// 不会因本地乐观续租被错误复活，必须等网关重新下发 `bot.assign/config`。
+    pub fn renew_node_leases(&self, node_id: &str, now: i64, grace_sec: i64) -> V2Result<usize> {
+        let grace = grace_sec.max(0);
+        let changed = self.conn.execute(
+            "UPDATE bots
+             SET lease_expires_at = ?2 + CASE WHEN lease_sec > 0 THEN lease_sec ELSE 90 END
+             WHERE source = 'gateway' AND owner_node_id = ?1 AND enabled = 1
+               AND lease_expires_at IS NOT NULL AND lease_expires_at > ?3",
+            params![node_id, now, now.saturating_sub(grace)],
+        )?;
+        Ok(changed)
+    }
+
+    /// 是否有进行中的唤醒（`wake_runs.status='running'` 且未结束），供 `bot.state=running`。
+    pub fn has_running_wake(&self, bot_id: &str) -> V2Result<bool> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM wake_runs WHERE bot_id = ?1 AND status = 'running' AND finished_at IS NULL",
+            params![bot_id],
+            |r| r.get(0),
+        )?;
+        Ok(count > 0)
     }
 
     pub fn set_meta(&self, key: &str, value: &str) -> V2Result<()> {
@@ -945,6 +1019,9 @@ fn map_bot(r: &rusqlite::Row<'_>) -> rusqlite::Result<BotRow> {
         next_retry_at: r.get(12)?,
         retry_count: r.get(13)?,
         last_wake_at: r.get(14)?,
+        owner_node_id: r.get(15)?,
+        lease_expires_at: r.get(16)?,
+        lease_sec: r.get(17)?,
     })
 }
 
@@ -1028,6 +1105,9 @@ mod tests {
             next_retry_at: None,
             retry_count: 0,
             last_wake_at: None,
+            owner_node_id: String::new(),
+            lease_expires_at: None,
+            lease_sec: 0,
         }
     }
 
@@ -1102,7 +1182,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 5);
+        assert_eq!(SCHEMA_VERSION, 6);
         let bot = db.get_bot("gw-bot").unwrap().unwrap();
         assert_eq!(bot.source, "gateway");
         assert_eq!(bot.name, "gw");
@@ -1442,6 +1522,70 @@ mod tests {
         assert_eq!(window.len(), 2, "fallback must count chars, not bytes");
         assert_eq!(window[0].content, "中文😀ab");
         drop(db);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn v5_database_migrates_to_v6_with_lease_columns_and_providers_table() {
+        let path = temp_db_path("migrate-v5-v6");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V2_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V3_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V4_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V5_SQL).unwrap();
+            conn.pragma_update(None, "user_version", 5).unwrap();
+            conn.execute(
+                "INSERT INTO bots (bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source)
+                 VALUES ('legacy', 'old', 1, 'w', '', 123, '', 2, 7, 'local')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO sessions (session_id, bot_id, title, kind, created_at, updated_at)
+                 VALUES ('s1', 'legacy', 't', 'bot', 1, 2)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO messages (session_id, role, content, created_at) VALUES ('s1', 'user', 'hi', 3)",
+                [],
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), 6);
+        assert_eq!(SCHEMA_VERSION, 6);
+        let bot = db.get_bot("legacy").unwrap().unwrap();
+        assert_eq!(bot.name, "old");
+        assert_eq!(bot.config_version, 2);
+        assert_eq!(bot.owner_node_id, "");
+        assert_eq!(bot.lease_expires_at, None);
+        assert_eq!(bot.lease_sec, 0);
+        assert_eq!(bot.source, "local");
+        assert_eq!(db.list_sessions(Some("legacy"), 10).unwrap().len(), 1);
+        assert_eq!(db.messages_tail("s1", 10).unwrap().len(), 1);
+        // providers 表已建（M3.4 启用读写），列齐全且初始为空。
+        let cols: Vec<String> = db
+            .conn
+            .prepare("SELECT name FROM pragma_table_info('providers') ORDER BY cid")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(cols.contains(&"sealed_api_key".to_string()));
+        let count: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM providers", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+        drop(db);
+        // 幂等：再次打开保持 v6。
+        let again = Db::open(&path).unwrap();
+        assert_eq!(again.schema_version().unwrap(), 6);
+        drop(again);
         let _ = std::fs::remove_file(&path);
     }
 }

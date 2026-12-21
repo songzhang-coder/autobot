@@ -606,7 +606,7 @@ mod tests {
     #[test]
     fn status_report_json_shape_never_contains_api_key() {
         let report = StatusReport {
-            schema_version: 5,
+            schema_version: 6,
             db_path: "/tmp/x.sqlite".into(),
             config_source: "/tmp/c.json".into(),
             counts: StatusCounts::default(),
@@ -661,6 +661,9 @@ mod tests {
             next_retry_at: None,
             retry_count: 0,
             last_wake_at: None,
+            owner_node_id: String::new(),
+            lease_expires_at: None,
+            lease_sec: 0,
         };
         let bots = vec![
             mk("a", Some(300), None, true),

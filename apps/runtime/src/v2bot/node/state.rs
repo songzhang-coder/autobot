@@ -1,0 +1,275 @@
+//! M3.3：`bot.state` / `schedule.report` 载荷构造、变化去抖上报与节点会话处理器。
+//!
+//! 去抖规则：按 bot 记录上一次上报的 JSON 载荷；只有载荷变化（state / nextWakeAt /
+//! lastWakeAt / retryCount / sleepUntil / configVersion）才再次上报，重复 tick 不刷屏。
+//! 时间字段统一 RFC3339（UTC）字符串；空值字段省略。
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::{json, Map, Value};
+
+use crate::v2bot::config::NodeConfig;
+use crate::v2bot::db::{BotRow, Db};
+use crate::v2bot::protocol::{Envelope, MessageType, PROTOCOL_VERSION};
+use crate::v2bot::{format_ts, V2Error, V2Result};
+
+use super::assign::{apply_bot_frame, AssignAction};
+use super::client::{NodeError, SessionHandler};
+
+/// 推导 `bot.state.state`：`idle | running | sleeping`。
+pub fn derive_state(bot: &BotRow, running: bool, now: i64) -> &'static str {
+    if !bot.enabled {
+        return "idle";
+    }
+    if running {
+        return "running";
+    }
+    if bot.sleep_until.is_some_and(|t| t > now) {
+        return "sleeping";
+    }
+    "idle"
+}
+
+/// 构造 `bot.state.data`：`{botId, state, nextWakeAt?, lastWakeAt?, retryCount, configVersion}`
+/// （`rejected` 仅在拒绝旧版本配置时附加 `"stale"`）。
+pub fn bot_state_data(bot: &BotRow, running: bool, now: i64, rejected: Option<&str>) -> Value {
+    let mut map = Map::new();
+    map.insert("botId".into(), json!(bot.bot_id));
+    map.insert("state".into(), json!(derive_state(bot, running, now)));
+    if let Some(t) = bot.next_wake_at {
+        map.insert("nextWakeAt".into(), json!(format_ts(t)));
+    }
+    if let Some(t) = bot.last_wake_at {
+        map.insert("lastWakeAt".into(), json!(format_ts(t)));
+    }
+    map.insert("retryCount".into(), json!(bot.retry_count));
+    map.insert("configVersion".into(), json!(bot.config_version));
+    if let Some(reason) = rejected {
+        map.insert("rejected".into(), json!(reason));
+    }
+    Value::Object(map)
+}
+
+/// 构造 `schedule.report.data`：`{botId, nextWakeAt?, retryCount, sleepUntil?}`。
+pub fn schedule_report_data(bot: &BotRow) -> Value {
+    let mut map = Map::new();
+    map.insert("botId".into(), json!(bot.bot_id));
+    if let Some(t) = bot.next_wake_at {
+        map.insert("nextWakeAt".into(), json!(format_ts(t)));
+    }
+    map.insert("retryCount".into(), json!(bot.retry_count));
+    if let Some(t) = bot.sleep_until {
+        map.insert("sleepUntil".into(), json!(format_ts(t)));
+    }
+    Value::Object(map)
+}
+
+fn next_frame_id(msg_type: MessageType) -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = COUNTER.fetch_add(1, Ordering::SeqCst);
+    format!("{}-{nanos:x}-{seq:x}", msg_type.as_str())
+}
+
+fn make_frame(
+    msg_type: MessageType,
+    node_id: &str,
+    bot_id: Option<&str>,
+    data: Value,
+    now: i64,
+) -> Envelope {
+    Envelope {
+        v: PROTOCOL_VERSION,
+        msg_type,
+        id: next_frame_id(msg_type),
+        ts: format_ts(now),
+        node_id: node_id.to_string(),
+        bot_id: bot_id.map(str::to_string),
+        session_id: None,
+        seq: None,
+        ack: false,
+        idempotency_key: None,
+        data,
+    }
+}
+
+/// 变化去抖的 `bot.state` / `schedule.report` 上报器。
+pub struct StateReporter {
+    report_schedule: bool,
+    last_state: BTreeMap<String, String>,
+    last_schedule: BTreeMap<String, String>,
+}
+
+impl StateReporter {
+    pub fn new(report_schedule: bool) -> Self {
+        Self {
+            report_schedule,
+            last_state: BTreeMap::new(),
+            last_schedule: BTreeMap::new(),
+        }
+    }
+
+    /// 清空去抖缓存（重连后下个 tick 全量重报）。
+    pub fn reset(&mut self) {
+        self.last_state.clear();
+        self.last_schedule.clear();
+    }
+
+    /// 扫描该节点名下 gateway bot，返回本次需要上报的帧（仅变化项）。
+    pub fn collect_frames(&mut self, db: &Db, node_id: &str, now: i64) -> V2Result<Vec<Envelope>> {
+        let bots = db.list_node_gateway_bots(node_id)?;
+        let mut frames = Vec::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        for bot in bots {
+            seen.insert(bot.bot_id.clone());
+            let running = db.has_running_wake(&bot.bot_id)?;
+            let state_data = bot_state_data(&bot, running, now, None);
+            let state_key = state_data.to_string();
+            if self.last_state.get(&bot.bot_id) != Some(&state_key) {
+                frames.push(make_frame(
+                    MessageType::BotState,
+                    node_id,
+                    Some(&bot.bot_id),
+                    state_data,
+                    now,
+                ));
+                self.last_state.insert(bot.bot_id.clone(), state_key);
+            }
+            if self.report_schedule {
+                let sched_data = schedule_report_data(&bot);
+                let sched_key = sched_data.to_string();
+                if self.last_schedule.get(&bot.bot_id) != Some(&sched_key) {
+                    frames.push(make_frame(
+                        MessageType::ScheduleReport,
+                        node_id,
+                        Some(&bot.bot_id),
+                        sched_data,
+                        now,
+                    ));
+                    self.last_schedule.insert(bot.bot_id.clone(), sched_key);
+                }
+            }
+        }
+        self.last_state.retain(|k, _| seen.contains(k));
+        self.last_schedule.retain(|k, _| seen.contains(k));
+        Ok(frames)
+    }
+}
+
+/// 节点会话统计（供日志/测试断言；不含 token/密钥）。
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SessionStats {
+    pub assigns_applied: usize,
+    pub configs_applied: usize,
+    pub revokes: usize,
+    pub stale_ignored: usize,
+    pub local_skipped: usize,
+    pub duplicates: usize,
+    pub state_frames: usize,
+    pub schedule_frames: usize,
+}
+
+/// 绑定本地库的 v2-node 会话处理器（M3.3）：应用分配帧 + 续租 + 去抖上报。
+pub struct NodeSession {
+    db: Db,
+    cfg: NodeConfig,
+    node_id: String,
+    tz_offset_minutes: i32,
+    reporter: StateReporter,
+    stats: SessionStats,
+}
+
+impl NodeSession {
+    pub fn new(db: Db, cfg: NodeConfig, node_id: String, tz_offset_minutes: i32) -> Self {
+        let reporter = StateReporter::new(cfg.report_schedule);
+        Self {
+            db,
+            cfg,
+            node_id,
+            tz_offset_minutes,
+            reporter,
+            stats: SessionStats::default(),
+        }
+    }
+
+    pub fn db(&self) -> &Db {
+        &self.db
+    }
+
+    pub fn stats(&self) -> &SessionStats {
+        &self.stats
+    }
+
+    /// 处理一帧入站消息并返回要回发的帧（M3.3 关注 bot.assign/config/revoke）。
+    pub fn apply_frame(&mut self, env: &Envelope, now: i64) -> V2Result<Vec<Envelope>> {
+        let Some(outcome) =
+            apply_bot_frame(&self.db, &self.node_id, env, now, self.tz_offset_minutes)?
+        else {
+            return Ok(Vec::new());
+        };
+        let mut frames = Vec::new();
+        match outcome.action {
+            AssignAction::Created | AssignAction::Updated => match env.msg_type {
+                MessageType::BotAssign => self.stats.assigns_applied += 1,
+                MessageType::BotConfig => self.stats.configs_applied += 1,
+                _ => {}
+            },
+            AssignAction::Revoked => self.stats.revokes += 1,
+            AssignAction::Stale => {
+                self.stats.stale_ignored += 1;
+                if let Some(bot) = self.db.get_bot(&outcome.bot_id)? {
+                    let running = self.db.has_running_wake(&bot.bot_id)?;
+                    let data = bot_state_data(&bot, running, now, Some("stale"));
+                    frames.push(make_frame(
+                        MessageType::BotState,
+                        &self.node_id,
+                        Some(&bot.bot_id),
+                        data,
+                        now,
+                    ));
+                    self.stats.state_frames += 1;
+                }
+            }
+            AssignAction::SkippedLocal => self.stats.local_skipped += 1,
+            AssignAction::Unchanged => self.stats.duplicates += 1,
+            AssignAction::Ignored => {}
+        }
+        Ok(frames)
+    }
+
+    /// 心跳/周期钩子：续租本地 gateway bot 租约，并生成去抖后的状态/计划上报帧。
+    pub fn tick(&mut self, now: i64) -> V2Result<Vec<Envelope>> {
+        self.db
+            .renew_node_leases(&self.node_id, now, self.cfg.lease_grace_sec as i64)?;
+        let frames = self.reporter.collect_frames(&self.db, &self.node_id, now)?;
+        for frame in &frames {
+            match frame.msg_type {
+                MessageType::BotState => self.stats.state_frames += 1,
+                MessageType::ScheduleReport => self.stats.schedule_frames += 1,
+                _ => {}
+            }
+        }
+        Ok(frames)
+    }
+}
+
+impl SessionHandler for NodeSession {
+    fn handle_frame(&mut self, env: &Envelope, now: i64) -> Result<Vec<Envelope>, NodeError> {
+        self.apply_frame(env, now)
+            .map_err(|err| NodeError::Protocol(format!("session handler: {err}")))
+    }
+
+    fn on_tick(&mut self, now: i64) -> Result<Vec<Envelope>, NodeError> {
+        self.tick(now).map_err(|err| match err {
+            V2Error::Config(msg) | V2Error::Db(msg) => {
+                NodeError::Protocol(format!("session tick: {msg}"))
+            }
+            other => NodeError::Protocol(format!("session tick: {other}")),
+        })
+    }
+}
