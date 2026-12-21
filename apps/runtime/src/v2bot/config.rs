@@ -98,6 +98,8 @@ pub struct V2BotConfig {
     pub context: ContextPolicy,
     /// 工作区记忆文件（相对 `workspaceRoot`，默认 `MEMORY.md`；只读注入）。
     pub memory_file: String,
+    /// 运维日志是否输出单行 JSON（M2.6；`--v2-log-json` 强制开启）。
+    pub log_json: bool,
     pub bots: Vec<BotConfig>,
     pub llm: LlmConfig,
 }
@@ -202,6 +204,10 @@ impl V2BotConfig {
             .filter(|s| !s.is_empty())
             .unwrap_or(DEFAULT_MEMORY_FILE)
             .to_string();
+        let log_json = section
+            .get("logJson")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         let bots = parse_bots(section.get("bots"))?;
 
         let llm_section = section.get("llm").cloned().unwrap_or(Value::Null);
@@ -234,6 +240,7 @@ impl V2BotConfig {
             tools,
             context,
             memory_file,
+            log_json,
             bots,
             llm,
         }))

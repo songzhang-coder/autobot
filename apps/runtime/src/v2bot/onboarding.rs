@@ -160,6 +160,7 @@ pub fn init_config(
                 "titleMaxChars": 24
             },
             "memoryFile": "MEMORY.md",
+            "logJson": false,
             "bots": [{
                 "botId": bot_id,
                 "name": "常驻助手",
@@ -333,6 +334,9 @@ pub fn run_daemon(config_path: &Path) -> V2Result<()> {
     if !cfg.enabled {
         return Err(V2Error::Config("v2bot.enabled is false".into()));
     }
+    if cfg.log_json {
+        scheduler::set_log_json(true);
+    }
     // 先取锁再写库，避免两个 daemon 同时同步。
     let _lock = LockGuard::acquire(&cfg.db_path)?;
     let db = Db::open(&cfg.db_path)?;
@@ -372,6 +376,7 @@ mod tests {
             tools: super::super::tools::ToolPolicy::new("/tmp"),
             context: super::super::context::ContextPolicy::default(),
             memory_file: "MEMORY.md".into(),
+            log_json: false,
             bots,
             llm: super::super::config::LlmConfig {
                 base_url: "https://x/v1".into(),
