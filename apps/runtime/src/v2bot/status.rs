@@ -54,6 +54,32 @@ impl StatusBot {
     }
 }
 
+/// v2-node 客户端摘要（M3.2；只读配置与 token 是否存在，不含 token 明文）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeStatus {
+    pub configured: bool,
+    pub enabled: bool,
+    pub url: String,
+    pub node_id: Option<String>,
+    pub token_configured: bool,
+    pub heartbeat_sec: u64,
+    pub protocol_version: u8,
+}
+
+impl NodeStatus {
+    pub fn from_config(cfg: &V2BotConfig) -> Self {
+        Self {
+            configured: !cfg.node.url.is_empty(),
+            enabled: cfg.node.enabled,
+            url: cfg.node.url.clone(),
+            node_id: crate::device_id::compute_device_id().ok(),
+            token_configured: cfg.node.read_token().ok().flatten().is_some(),
+            heartbeat_sec: cfg.node.heartbeat_sec,
+            protocol_version: cfg.node.protocol_version,
+        }
+    }
+}
+
 /// `--v2-status` 的只读摘要（JSON 键见 `to_value`）。
 #[derive(Debug, Clone)]
 pub struct StatusReport {
@@ -69,6 +95,8 @@ pub struct StatusReport {
     pub llm_base_url: String,
     pub llm_model: String,
     pub api_key_configured: bool,
+    /// v2-node 配置摘要（M3.2）。
+    pub node: Option<NodeStatus>,
 }
 
 impl StatusReport {
@@ -132,6 +160,18 @@ impl StatusReport {
                 "model": self.llm_model,
                 "apiKeyConfigured": self.api_key_configured,
             },
+            "node": match &self.node {
+                Some(n) => json!({
+                    "configured": n.configured,
+                    "enabled": n.enabled,
+                    "url": n.url,
+                    "nodeId": n.node_id,
+                    "tokenConfigured": n.token_configured,
+                    "heartbeatSec": n.heartbeat_sec,
+                    "protocolVersion": n.protocol_version,
+                }),
+                None => Value::Null,
+            },
         })
     }
 
@@ -179,6 +219,18 @@ impl StatusReport {
                 "missing"
             }
         ));
+        if let Some(n) = &self.node {
+            lines.push(format!(
+                "node: enabled={} configured={} url={} nodeId={} token={} heartbeatSec={} protocolVersion={}",
+                n.enabled,
+                n.configured,
+                if n.url.is_empty() { "-" } else { n.url.as_str() },
+                n.node_id.as_deref().unwrap_or("-"),
+                if n.token_configured { "configured" } else { "missing" },
+                n.heartbeat_sec,
+                n.protocol_version,
+            ));
+        }
         lines.push(format!("recentWakeRuns: {}", self.recent_wake_runs.len()));
         for r in &self.recent_wake_runs {
             lines.push(format!(
@@ -233,6 +285,7 @@ pub fn collect_status(config_path: &str, cfg: &V2BotConfig) -> V2Result<StatusRe
         llm_base_url: cfg.llm.base_url.clone(),
         llm_model: cfg.llm.model.clone(),
         api_key_configured: !cfg.llm.api_key.is_empty(),
+        node: Some(NodeStatus::from_config(cfg)),
     };
     if db_path == ":memory:" || !Path::new(&db_path).exists() {
         return Ok(report);
@@ -528,6 +581,7 @@ mod tests {
             context: super::super::context::ContextPolicy::default(),
             memory_file: "MEMORY.md".into(),
             log_json: false,
+            node: super::super::config::NodeConfig::default(),
             bots: Vec::new(),
             llm: super::super::config::LlmConfig {
                 base_url: base_url.into(),
@@ -564,6 +618,7 @@ mod tests {
             llm_base_url: "http://127.0.0.1:9".into(),
             llm_model: "m".into(),
             api_key_configured: true,
+            node: None,
         };
         let value = report.to_value();
         for key in [

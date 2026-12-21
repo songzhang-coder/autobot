@@ -9,6 +9,8 @@ pub mod context;
 pub mod cron;
 pub mod db;
 pub mod llm;
+#[cfg(feature = "v2-node")]
+pub mod node;
 pub mod onboarding;
 pub mod outbox;
 pub mod protocol;

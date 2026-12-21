@@ -40,6 +40,10 @@ type Config struct {
 	DefaultModel Model
 	// DesktopIdleStopHours 云桌面空闲多久后自动停止（AUTOAI_DESKTOP_IDLE_STOP_HOURS，默认 12，0 关闭）。
 	DesktopIdleStopHours int
+	// V2Node 是否启用 v2-node 控制面（WS_V2_NODE=1；默认关闭，不注册 /ws/v2/node）。
+	V2Node bool
+	// V2NodeHeartbeatSec v2-node 心跳间隔秒（WS_NODE_HEARTBEAT_SEC，默认 20）。
+	V2NodeHeartbeatSec int
 }
 
 // Model 一个模型端点：协议（openai / anthropic / cursor）、地址、模型与凭据。
@@ -73,6 +77,8 @@ func Load() Config {
 		PluginOrigin:         strings.TrimRight(strings.TrimSpace(os.Getenv("WS_PLUGIN_ORIGIN")), "/"),
 		PluginPort:           parsePort(os.Getenv("WS_PLUGIN_PORT"), 0),
 		DesktopIdleStopHours: parseNonNegativeInt(os.Getenv("AUTOAI_DESKTOP_IDLE_STOP_HOURS"), 12),
+		V2Node:               isTruthy(os.Getenv("WS_V2_NODE")),
+		V2NodeHeartbeatSec:   parseNonNegativeInt(os.Getenv("WS_NODE_HEARTBEAT_SEC"), 20),
 		GitLabURL:            strings.TrimRight(strings.TrimSpace(os.Getenv("GITLAB_URL")), "/"),
 		GitLabAdminToken:     strings.TrimSpace(os.Getenv("GITLAB_ADMIN_TOKEN")),
 		GitLabPluginGroup:    strings.Trim(firstNonEmpty(os.Getenv("GITLAB_PLUGIN_GROUP"), "autoai-plugins"), "/ "),

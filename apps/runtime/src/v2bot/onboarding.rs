@@ -11,7 +11,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::config::{DaemonConfig, V2BotConfig, DEFAULT_API_KEY_ENV, DEFAULT_DB_PATH};
+use super::config::{
+    DaemonConfig, V2BotConfig, DEFAULT_API_KEY_ENV, DEFAULT_DB_PATH, DEFAULT_NODE_TOKEN_ENV,
+    NODE_PROTOCOL_VERSION,
+};
 use super::context::ContextPolicy;
 use super::cron::{self, CronEntry};
 use super::db::{BotRow, Db};
@@ -32,6 +35,18 @@ pub struct SyncReport {
     pub skipped_gateway: usize,
 }
 
+/// `--v2-check-config` 输出的 node 摘要（M3.2；只报 token 是否配置，绝不输出 token）。
+#[derive(Debug, Clone)]
+pub struct NodeCheck {
+    pub configured: bool,
+    pub enabled: bool,
+    pub url: String,
+    pub token_configured: bool,
+    pub protocol_version: u8,
+    pub heartbeat_sec: u64,
+    pub features: Vec<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ConfigCheck {
     pub config_path: String,
@@ -48,6 +63,7 @@ pub struct ConfigCheck {
     pub tools: ToolPolicy,
     pub context: ContextPolicy,
     pub memory_file: String,
+    pub node: NodeCheck,
 }
 
 impl ConfigCheck {
@@ -84,6 +100,24 @@ impl ConfigCheck {
             self.memory_file,
             if self.context.explicit { "charBudget" } else { "historyLimit" },
         );
+        text.push_str(&format!(
+            "\nnode: enabled={} configured={} url={} token={} protocolVersion={} heartbeatSec={} features={}",
+            self.node.enabled,
+            self.node.configured,
+            if self.node.url.is_empty() {
+                "-"
+            } else {
+                self.node.url.as_str()
+            },
+            if self.node.token_configured {
+                "configured"
+            } else {
+                "missing"
+            },
+            self.node.protocol_version,
+            self.node.heartbeat_sec,
+            self.node.features.join(","),
+        ));
         if self.tools.exec.enabled {
             text.push_str(
                 "\nWARNING: tools.exec.enabled=true — exec 不是安全沙箱，只对可信 bot 开启；命令限制在 allow 列表与 workspace 内",
@@ -161,6 +195,17 @@ pub fn init_config(
             },
             "memoryFile": "MEMORY.md",
             "logJson": false,
+            "node": {
+                "enabled": false,
+                "url": "",
+                "tokenEnv": DEFAULT_NODE_TOKEN_ENV,
+                "tokenFile": "",
+                "protocolVersion": NODE_PROTOCOL_VERSION,
+                "features": ["bot.host", "provider.push", "session.sync"],
+                "heartbeatSec": 20,
+                "reconnectMinMs": 1000,
+                "reconnectMaxMs": 60000
+            },
             "bots": [{
                 "botId": bot_id,
                 "name": "常驻助手",
@@ -217,6 +262,15 @@ pub fn check_config(path: &Path) -> V2Result<ConfigCheck> {
         tools: cfg.tools.clone(),
         context: cfg.context.clone(),
         memory_file: cfg.memory_file.clone(),
+        node: NodeCheck {
+            configured: !cfg.node.url.is_empty(),
+            enabled: cfg.node.enabled,
+            url: cfg.node.url.clone(),
+            token_configured: cfg.node.read_token().ok().flatten().is_some(),
+            protocol_version: cfg.node.protocol_version,
+            heartbeat_sec: cfg.node.heartbeat_sec,
+            features: cfg.node.features.clone(),
+        },
     })
 }
 
@@ -377,6 +431,7 @@ mod tests {
             context: super::super::context::ContextPolicy::default(),
             memory_file: "MEMORY.md".into(),
             log_json: false,
+            node: crate::v2bot::config::NodeConfig::default(),
             bots,
             llm: super::super::config::LlmConfig {
                 base_url: "https://x/v1".into(),

@@ -118,6 +118,26 @@ jobs:
         if: steps.v2bot.outputs.enabled == 'true'
         working-directory: apps/runtime
         run: cargo test --features headless,v2-bot
+      # M3.2 起：v2-node feature（网关↔runtime 节点控制面）独立编译与测试。
+      - name: Detect v2-node feature
+        id: v2node
+        working-directory: apps/runtime
+        run: |
+          if grep -q '^v2-node = \[' Cargo.toml; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "v2-node feature present"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "v2-node feature not present yet - skipping v2-node steps"
+          fi
+      - name: cargo check (v2-node)
+        if: steps.v2node.outputs.enabled == 'true'
+        working-directory: apps/runtime
+        run: cargo check --features headless,v2-bot,v2-node
+      - name: cargo test (v2-node)
+        if: steps.v2node.outputs.enabled == 'true'
+        working-directory: apps/runtime
+        run: cargo test --features headless,v2-bot,v2-node
       # M2.1 起：v2bot 范围 rustfmt 检查（不跑全仓 cargo fmt）。
       - name: rustfmt (v2bot)
         if: steps.v2bot.outputs.enabled == 'true'

@@ -26,6 +26,85 @@ pub const DEFAULT_HISTORY_LIMIT: i64 = 40;
 pub const DEFAULT_TOOL_ROUNDS: usize = 2;
 pub const DEFAULT_TIMEOUT_SEC: u64 = 60;
 pub const DEFAULT_API_KEY_ENV: &str = "OPENAI_API_KEY";
+/// v2-node 默认 token 环境变量名（M3-D1：不提供配置内联 token 字段）。
+pub const DEFAULT_NODE_TOKEN_ENV: &str = "AUTOBOT_NODE_TOKEN";
+/// v2-node 协议版本（M3.1 冻结）。
+pub const NODE_PROTOCOL_VERSION: u8 = 2;
+
+/// v2-node 配置块（M3.2）：缺省时 `enabled=false`（M2 离线行为不变）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeConfig {
+    pub enabled: bool,
+    pub url: String,
+    pub token_env: String,
+    pub token_file: String,
+    pub protocol_version: u8,
+    pub features: Vec<String>,
+    pub heartbeat_sec: u64,
+    pub reconnect_min_ms: u64,
+    pub reconnect_max_ms: u64,
+}
+
+impl Default for NodeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            url: String::new(),
+            token_env: DEFAULT_NODE_TOKEN_ENV.to_string(),
+            token_file: String::new(),
+            protocol_version: NODE_PROTOCOL_VERSION,
+            features: vec![
+                "bot.host".to_string(),
+                "provider.push".to_string(),
+                "session.sync".to_string(),
+            ],
+            heartbeat_sec: 20,
+            reconnect_min_ms: 1000,
+            reconnect_max_ms: 60_000,
+        }
+    }
+}
+
+impl NodeConfig {
+    /// 读取 node token：`tokenEnv` 环境变量优先，其次 `tokenFile`（Unix 要求 0600）。
+    /// 未配置返回 `Ok(None)`；错误文本只含变量名/路径，不含 token 值。
+    pub fn read_token(&self) -> Result<Option<String>, String> {
+        let env_name = self.token_env.trim();
+        if !env_name.is_empty() {
+            if let Ok(raw) = std::env::var(env_name) {
+                let token = raw.trim().to_string();
+                if !token.is_empty() {
+                    return Ok(Some(token));
+                }
+            }
+        }
+        let path = self.token_file.trim();
+        if path.is_empty() {
+            return Ok(None);
+        }
+        let meta = std::fs::metadata(path)
+            .map_err(|_| format!("node token file is not readable: {path}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = meta.permissions().mode() & 0o777;
+            if mode & 0o077 != 0 {
+                return Err(format!(
+                    "node token file permissions must be 0600 (got {mode:o}): {path}"
+                ));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = meta;
+        let raw = std::fs::read_to_string(path)
+            .map_err(|_| format!("node token file is not readable: {path}"))?;
+        let token = raw.trim().to_string();
+        if token.is_empty() {
+            return Err(format!("node token file is empty: {path}"));
+        }
+        Ok(Some(token))
+    }
+}
 
 #[derive(Clone)]
 pub struct LlmConfig {
@@ -100,6 +179,8 @@ pub struct V2BotConfig {
     pub memory_file: String,
     /// 运维日志是否输出单行 JSON（M2.6；`--v2-log-json` 强制开启）。
     pub log_json: bool,
+    /// v2-node 客户端配置（M3.2；缺省 `enabled=false`）。
+    pub node: NodeConfig,
     pub bots: Vec<BotConfig>,
     pub llm: LlmConfig,
 }
@@ -208,6 +289,7 @@ impl V2BotConfig {
             .get("logJson")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let node = parse_node(section.get("node"))?;
         let bots = parse_bots(section.get("bots"))?;
 
         let llm_section = section.get("llm").cloned().unwrap_or(Value::Null);
@@ -241,6 +323,7 @@ impl V2BotConfig {
             context,
             memory_file,
             log_json,
+            node,
             bots,
             llm,
         }))
@@ -250,6 +333,98 @@ impl V2BotConfig {
     pub fn chat_completions_url(&self) -> String {
         resolve_chat_completions_url(&self.llm.base_url)
     }
+}
+
+/// `v2bot.node`（M3.2）：缺省/ null 时返回默认值（不回连网关）；
+/// 启用时要求 `ws://` 或 `wss://` 的 url 且能力位包含 `bot.host`。
+fn parse_node(section: Option<&Value>) -> V2Result<NodeConfig> {
+    let mut node = NodeConfig::default();
+    let Some(value) = section else {
+        return Ok(node);
+    };
+    if value.is_null() {
+        return Ok(node);
+    }
+    let Some(obj) = value.as_object() else {
+        return Err(V2Error::Config("v2bot.node must be an object".into()));
+    };
+    if let Some(v) = obj.get("enabled").and_then(Value::as_bool) {
+        node.enabled = v;
+    }
+    if let Some(v) = obj.get("url").and_then(Value::as_str) {
+        node.url = v.trim().to_string();
+    }
+    if let Some(v) = obj.get("tokenEnv").and_then(Value::as_str) {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            node.token_env = trimmed.to_string();
+        }
+    }
+    if let Some(v) = obj.get("tokenFile").and_then(Value::as_str) {
+        let trimmed = v.trim();
+        if !trimmed.is_empty() {
+            node.token_file = expand_home(trimmed);
+        }
+    }
+    if let Some(v) = obj.get("protocolVersion").and_then(Value::as_i64) {
+        if v != i64::from(NODE_PROTOCOL_VERSION) {
+            return Err(V2Error::Config(format!(
+                "v2bot.node.protocolVersion must be {NODE_PROTOCOL_VERSION}, got {v}"
+            )));
+        }
+        node.protocol_version = NODE_PROTOCOL_VERSION;
+    }
+    if let Some(v) = obj.get("features") {
+        let Some(items) = v.as_array() else {
+            return Err(V2Error::Config(
+                "v2bot.node.features must be an array of strings".into(),
+            ));
+        };
+        let mut features: Vec<String> = Vec::new();
+        for item in items {
+            let Some(name) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+                return Err(V2Error::Config(
+                    "v2bot.node.features must contain non-empty strings".into(),
+                ));
+            };
+            // 未知能力位忽略（前向兼容）；已知能力按协议表过滤去重。
+            if super::protocol::CAPABILITIES.contains(&name) && !features.iter().any(|f| f == name)
+            {
+                features.push(name.to_string());
+            }
+        }
+        node.features = features;
+    }
+    if let Some(v) = obj.get("heartbeatSec").and_then(Value::as_u64) {
+        node.heartbeat_sec = v.clamp(5, 300);
+    }
+    if let Some(v) = obj.get("reconnectMinMs").and_then(Value::as_u64) {
+        node.reconnect_min_ms = v.clamp(100, 60_000);
+    }
+    if let Some(v) = obj.get("reconnectMaxMs").and_then(Value::as_u64) {
+        node.reconnect_max_ms = v.clamp(1000, 600_000);
+    }
+    if node.reconnect_max_ms < node.reconnect_min_ms {
+        node.reconnect_max_ms = node.reconnect_min_ms;
+    }
+    if node.enabled {
+        if node.url.is_empty() {
+            return Err(V2Error::Config(
+                "v2bot.node.url is required when node.enabled=true".into(),
+            ));
+        }
+        if !(node.url.starts_with("ws://") || node.url.starts_with("wss://")) {
+            return Err(V2Error::Config(
+                "v2bot.node.url must start with ws:// or wss://".into(),
+            ));
+        }
+        if !node.features.iter().any(|f| f == "bot.host") {
+            return Err(V2Error::Config(
+                "v2bot.node.features must include bot.host".into(),
+            ));
+        }
+    }
+    Ok(node)
 }
 
 fn parse_daemon(section: Option<&Value>) -> V2Result<DaemonConfig> {

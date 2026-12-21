@@ -25,8 +25,8 @@ audio = ["dep:cpal"]
 linux-audio = ["audio"]
 # v2 bot 宿主（M1 起）：本地 SQLite + 调度 + 最小 agentloop。v0.2.x 不启用时零影响。
 v2-bot = ["dep:rusqlite", "dep:time", "dep:serde"]
-# v2-node（M3 起）：网关↔runtime 节点连接；M3.1 先定义 feature，M3.2 起启用 WS 客户端依赖。
-v2-node = ["v2-bot"]
+# v2-node（M3 起）：网关↔runtime 节点连接；M3.2 起启用 WS 客户端依赖（tokio/tungstenite）。
+v2-node = ["v2-bot", "dep:tokio", "dep:tokio-tungstenite", "dep:futures-util", "dep:tokio-util"]
 
 [dependencies]
 base64 = "0.22"
