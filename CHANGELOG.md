@@ -7,13 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.77] - 2026-12-21
+
+Usability and structure batch: plugin-host session channel failures (permission response, channel connect, message send) now explain the cause in Chinese with a concrete next step, and session title storage was split out of `session_history.go` with tested pure helpers plus refreshed docs/version pins.
+
+### Usability
+
+- `hostChannelActionFailureText()` (`apps/web/src/features/plugin-host/webHostRuntimeFailureText.ts`, new 53 lines) turns failures of the plugin-host channel actions (`permission` 回传权限应答 / `connect` 连接会话通道 / `send` 发送消息) into a Chinese cause plus next step: 401/expired login asks to sign in again, 403 asks to confirm account/workspace ownership, WebSocket/socket errors say the channel is not connected yet and point to waiting for auto-reconnect or refreshing, timeouts say the request timed out, network failures point at the gateway, JSON/circular errors ask to refresh, and any fallback keeps the raw message. Wired at 3 call sites in `apps/web/src/features/plugin-host/webHostRuntime.ts` (540 → 541 lines, +4/−3), replacing the bare `err.message` / generic fallbacks. New `webHostRuntimeFailureText.test.ts` (41 lines, 4 tests / 19 assertions) went red first (`Cannot find module`) then green; `bun test src/features/plugin-host` 356 pass / 0 fail across 65 files / 1110 assertions; `bun x tsc --noEmit` passes.
+
+### Changed
+
+- Structure: `apps/server/internal/common/store/session_history.go` **548 → 389 lines**; session title storage moved to `session_title_store.go` (182 lines) and the title overwrite/cleanup rules were extracted into unexported helpers `sessionAITitleInput` / `sessionTitleOverwriteAllowed`. New `session_title_store_test.go` (50 lines / 2 tests / 12 subtests) went red first (`undefined: sessionAITitleInput`, `undefined: sessionTitleOverwriteAllowed`) then green (PASS). Exported declarations unchanged: `go doc -all ./internal/common/store` sorted diff 0 and source export list 229 = 229 (both proofs); `gofmt -l .` empty, `go vet ./...` rc=0.
+- Dependencies: no upgrades this batch; 4 outdated Go indirect modules (`kr/pretty` 0.3.1, `objx` 0.9.0, `x/mod` 0.44.0, `x/tools` 0.54.0) and 3 web prerelease/major versions (`@vscode/codicons` 0.0.46-24, `@vitejs/plugin-react` 6.3.1, `vite` 8.4.4) are only recorded. Open issues 4 (#14–#17) / PR 0 untouched; Dependabot alerts and traffic APIs returned 403 and are reported as-is.
+- Docs: license inventory and third-party license review baseline moved to `e2d34b6` (P79 review comments folded in); version pins and quickstart / self-hosting / demo / roadmap examples plus README (zh/en) updated to v0.2.77 (`pubspec.yaml` is `0.2.77+71`); bug report template placeholder bumped to `v0.2.77`.
+- Compliance: 12 compliance files non-empty, Markdown relative links missing 0, license inventory matches lock files (0 mismatches).
+
 ## [0.2.76] - 2026-12-21
 
 Usability and structure batch: Bot IM attachment/history load failures now end with a concrete next step (and rate-limit responses tell the user how long to wait), the runtime install script template was split into focused section files with the rendered script pinned byte-for-byte by a digest test, and docs/compliance touches from the previous docs-only commits are folded into this release.
 
 ### Usability
 
-- `botImFailureText()` (`apps/web/src/features/plugin-host/bot-timeline/botImFailureText.ts`, 46 → 54 lines, +12/−2) now appends a scope-aware next step to the fallback and empty-error branches: history failures say 「请返回列表重新打开该会话后重试；若仍失败请查看网关日志。」, media failures say 「请刷新会话后重试；若仍失败请确认附件仍在原路径。」. HTTP 429 / "too many requests" / "rate limit" responses return 「请求过于频繁；请等待约 1 分钟后重试。」. New cases in `botImFailureText.test.ts` (30 → 54 lines, +24; 4 new tests): the file went red first (4 fail) then green (9 pass / 19 assertions), and `bun x tsc --noEmit` passes.
+- `botImFailureText()` (`apps/web/src/features/plugin-host/bot-timeline/botImFailureText.ts`, 46 → 54 lines, +10/−2) now appends a scope-aware next step to the fallback and empty-error branches: history failures say 「请返回列表重新打开该会话后重试；若仍失败请查看网关日志。」, media failures say 「请刷新会话后重试；若仍失败请确认附件仍在原路径。」. HTTP 429 / "too many requests" / "rate limit" responses return 「请求过于频繁；请等待约 1 分钟后重试。」. New cases in `botImFailureText.test.ts` (30 → 54 lines, +24; 4 new tests): the file went red first (4 fail) then green (9 pass / 19 assertions), and `bun x tsc --noEmit` passes.
 
 ### Changed
 

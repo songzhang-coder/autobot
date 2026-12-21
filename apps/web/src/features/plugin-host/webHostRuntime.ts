@@ -20,6 +20,7 @@ import { dispatchPluginActionProgress, dispatchPluginActionResult, rejectPending
 import { setGatewayFrameSender } from './gatewayFrame'
 import { applyHostEnvelope } from './hostEnvelope'
 import { chatStreamErrorText } from './chatStreamErrorText'
+import { hostChannelActionFailureText } from './webHostRuntimeFailureText'
 import { chatSessions } from '@/features/chat/session/chatSessions'
 import { notifyEventFailed } from './pluginEvents'
 import { nativeBridgeMessage, registerWebNativeHandler, type NativePayload, isNativeHost } from './native'
@@ -119,7 +120,7 @@ class WebHostRuntime {
         ...(updatedInput ? { updatedInput } : {}),
       })
     } catch (err) {
-      pushChatError(err instanceof Error ? err.message : '无法回传权限应答')
+      pushChatError(hostChannelActionFailureText('permission', err))
     }
   }
 
@@ -300,7 +301,7 @@ class WebHostRuntime {
     try {
       next = new WebSocket(this.buildSocketUrl())
     } catch (err) {
-      pushChatError(err instanceof Error ? err.message : 'WebSocket 连接失败')
+      pushChatError(hostChannelActionFailureText('connect', err))
       return
     }
     this.ws = next
@@ -511,7 +512,7 @@ class WebHostRuntime {
     try {
       this.sendWs({ type: 'prompt', sessionId: sid, text })
     } catch (err) {
-      pushChatError(err instanceof Error ? err.message : '发送失败', sid)
+      pushChatError(hostChannelActionFailureText('send', err), sid)
     }
   }
 
