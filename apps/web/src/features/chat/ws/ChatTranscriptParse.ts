@@ -16,6 +16,7 @@ import {
   type ContentBlock,
 } from './chatTranscriptBlocks'
 import { extractToolPreviewFromEvent, type ToolPairMap } from './ChatTranscriptPreview'
+import { llmApiErrorGuidanceText } from './llmApiErrorGuidance'
 
 /** channel 入站包裹的元信息。 */
 type ChannelMeta = Record<string, string>
@@ -262,9 +263,12 @@ export function extractApiErrorText(m: unknown): string {
   if (attempt != null && max != null) {
     text += ' [重试 ' + attempt + '/' + max + ']'
   }
-  if (typeof root.status === 'number') {
-    text = 'HTTP ' + root.status + ': ' + text
+  const status = typeof root.status === 'number' ? (root.status as number) : null
+  if (status != null) {
+    text = 'HTTP ' + status + ': ' + text
   }
+  const guidance = llmApiErrorGuidanceText(text, status)
+  if (guidance) text += '；' + guidance
   return text
 }
 

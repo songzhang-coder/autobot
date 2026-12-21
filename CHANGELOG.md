@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.82] - 2026-12-21
+
+Usability and structure batch: model-service failures in the chat stream (`api_error`) now keep the upstream text and append a Chinese next step instead of showing raw English, and `internal/runtimepkg/workspace_cwd.go` was split into a file-operations sibling with the declaration list unchanged.
+
+### Usability
+
+- `llmApiErrorGuidanceText()` (`apps/web/src/features/chat/ws/llmApiErrorGuidance.ts`, new 46 lines) maps the upstream message plus optional HTTP status onto a Chinese 「下一步」: 401/403 → 模型设置 check address/API Key, quota/billing → 补充额度或换服务商, 429 → 请求过于频繁稍后重试, context-length → 缩短消息或换更大上下文模型, 5xx/timeout → 服务暂时不可用 + 网关日志, and a generic fallback for other English errors. Text that is already Chinese is left untouched, so the helper never double-explains.
+- `extractApiErrorText()` (`apps/web/src/features/chat/ws/ChatTranscriptParse.ts`, 317 → 321 lines) keeps the `HTTP <status>: <upstream text>` prefix and appends `；<guidance>` when the helper returns one. Before this, the chat bubble for e.g. `Incorrect API key provided` showed only the English text and pointed at nothing.
+- `llmApiErrorGuidance.test.ts` (new 64 lines / 8 tests / 22 assertions) went red first (`Cannot find module './llmApiErrorGuidance'`, 0 pass / 1 fail / 1 error) then green (8 pass / 0 fail / 22 expect); the full web suite is 722 pass / 9 skip / 0 fail (2361 expect, 137 files), i.e. +8 tests over the 714-pass baseline, with `tsc` clean.
+
+### Changed
+
+- Structure: `apps/server/internal/runtimepkg/workspace_cwd.go` **529 → 265 lines**; the file read/write/delete/mkdir/upload handlers (`handleWorkspaceCwdFile`, `serveWorkspaceCwdFile`, `writeWorkspaceCwdFile`, `deleteWorkspaceCwdFile`, `handleWorkspaceCwdMkdir`, `handleWorkspaceCwdUpload`, `countReader`) moved to `workspace_cwd_files.go` (277 lines; the +13 lines over the deleted block are the sibling file's package/import header). Behavior unchanged: sorted declaration list diff 0 (the file has no exported identifiers), `gofmt -l` empty, `go vet` ok, `go test ./internal/runtimepkg` passes, and `go test ./...` in `apps/server` is 36 ok packages.
+- Dependencies: no upgrades this batch; 4 outdated Go indirect modules (`kr/pretty` 0.3.0 → 0.3.1, `objx` 0.5.3 → 0.9.0, `x/mod` 0.43.0 → 0.44.0, `x/tools` 0.53.0 → 0.54.0) are only recorded (`objx` is a major bump and `x/tools`/`x/mod` track the toolchain). `bun audit` reports no vulnerabilities (180 packages). Open issues 4 (#14–#17) / PR 0 untouched; Dependabot alerts and traffic APIs returned 403 and are reported as-is.
+- Docs: version pins and quickstart / self-hosting / demo / roadmap examples plus README (zh/en) updated to v0.2.82 (`pubspec.yaml` is `0.2.82+76`); bug report template placeholder bumped to `v0.2.82`.
+
 ## [0.2.81] - 2026-12-21
 
 Usability and structure batch: loading older IM messages in the assistant chat pane no longer fails silently — the pane shows a Chinese cause plus a retry button — and `internal/bots/module.go` was split into handler and prompt files with the exported API unchanged.
