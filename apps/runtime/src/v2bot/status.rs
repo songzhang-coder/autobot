@@ -1,0 +1,618 @@
+//! M2.6 可观测性/诊断：`--v2-status` 只读运行态摘要与 `--v2-doctor` 离线自检。
+//!
+//! 约束：
+//! - 不启动调度、不取锁、不写 DB（只读连接 `SQLITE_OPEN_READ_ONLY`）；
+//! - 不实际调用模型；`--v2-doctor` 只跑 `curl --version` 与临时文件探测；
+//! - 输出只包含 `apiKeyConfigured` 布尔，**绝不输出** `apiKey`/token/`sk-`/`enc:v1:`。
+
+use std::path::Path;
+
+use serde_json::{json, Value};
+
+use super::config::V2BotConfig;
+use super::db::{self, BotRow, Db, OutboxCounts, WakeRunRow};
+use super::{format_ts, V2Error, V2Result};
+
+/// `recentWakeRuns` 最多返回条数。
+pub const RECENT_WAKE_RUNS_LIMIT: usize = 10;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StatusCounts {
+    pub sessions: i64,
+    pub messages: i64,
+    pub outbox: i64,
+    pub wake_runs: i64,
+    pub bots: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StatusBot {
+    pub bot_id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub source: String,
+    pub next_wake_at: Option<i64>,
+    pub next_retry_at: Option<i64>,
+    pub retry_count: i64,
+    pub sleep_until: Option<i64>,
+    pub last_wake_at: Option<i64>,
+}
+
+impl StatusBot {
+    fn from_row(b: &BotRow) -> Self {
+        Self {
+            bot_id: b.bot_id.clone(),
+            name: b.name.clone(),
+            enabled: b.enabled,
+            source: b.source.clone(),
+            next_wake_at: b.next_wake_at,
+            next_retry_at: b.next_retry_at,
+            retry_count: b.retry_count,
+            sleep_until: b.sleep_until,
+            last_wake_at: b.last_wake_at,
+        }
+    }
+}
+
+/// `--v2-status` 的只读摘要（JSON 键见 `to_value`）。
+#[derive(Debug, Clone)]
+pub struct StatusReport {
+    pub schema_version: i64,
+    pub db_path: String,
+    pub config_source: String,
+    pub counts: StatusCounts,
+    pub bots: Vec<StatusBot>,
+    pub outbox: OutboxCounts,
+    pub next_wake_at: Option<i64>,
+    pub recent_wake_runs: Vec<WakeRunRow>,
+    pub lock_present: bool,
+    pub llm_base_url: String,
+    pub llm_model: String,
+    pub api_key_configured: bool,
+}
+
+impl StatusReport {
+    pub fn to_value(&self) -> Value {
+        let bots: Vec<Value> = self
+            .bots
+            .iter()
+            .map(|b| {
+                json!({
+                    "botId": b.bot_id,
+                    "name": b.name,
+                    "enabled": b.enabled,
+                    "source": b.source,
+                    "nextWakeAt": b.next_wake_at,
+                    "nextRetryAt": b.next_retry_at,
+                    "retryCount": b.retry_count,
+                    "sleepUntil": b.sleep_until,
+                    "lastWakeAt": b.last_wake_at,
+                })
+            })
+            .collect();
+        let runs: Vec<Value> = self
+            .recent_wake_runs
+            .iter()
+            .map(|r| {
+                json!({
+                    "wakeId": r.wake_id,
+                    "botId": r.bot_id,
+                    "sessionId": r.session_id,
+                    "trigger": r.trigger,
+                    "status": r.status,
+                    "attempt": r.attempt,
+                    "startedAt": r.started_at,
+                    "finishedAt": r.finished_at,
+                    "lastError": r.last_error,
+                })
+            })
+            .collect();
+        json!({
+            "schemaVersion": self.schema_version,
+            "dbPath": self.db_path,
+            "configSource": self.config_source,
+            "counts": {
+                "sessions": self.counts.sessions,
+                "messages": self.counts.messages,
+                "outbox": self.counts.outbox,
+                "wakeRuns": self.counts.wake_runs,
+                "bots": self.counts.bots,
+            },
+            "bots": bots,
+            "outboxByStatus": {
+                "pending": self.outbox.pending,
+                "sent": self.outbox.sent,
+                "failed": self.outbox.failed,
+            },
+            "nextWakeAt": self.next_wake_at,
+            "recentWakeRuns": runs,
+            "lockPresent": self.lock_present,
+            "llm": {
+                "baseUrl": self.llm_base_url,
+                "model": self.llm_model,
+                "apiKeyConfigured": self.api_key_configured,
+            },
+        })
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut lines = Vec::new();
+        lines.push(format!("schemaVersion={}", self.schema_version));
+        lines.push(format!("dbPath={}", self.db_path));
+        lines.push(format!("configSource={}", self.config_source));
+        lines.push(format!(
+            "counts: sessions={} messages={} outbox={} wakeRuns={} bots={}",
+            self.counts.sessions,
+            self.counts.messages,
+            self.counts.outbox,
+            self.counts.wake_runs,
+            self.counts.bots
+        ));
+        lines.push(format!("bots: {}", self.bots.len()));
+        for b in &self.bots {
+            lines.push(format!(
+                "  {} name={} enabled={} source={} nextWakeAt={} nextRetryAt={} retryCount={} sleepUntil={} lastWakeAt={}",
+                b.bot_id,
+                if b.name.is_empty() { "-" } else { b.name.as_str() },
+                b.enabled,
+                b.source,
+                fmt_ts_opt(b.next_wake_at),
+                fmt_ts_opt(b.next_retry_at),
+                b.retry_count,
+                fmt_ts_opt(b.sleep_until),
+                fmt_ts_opt(b.last_wake_at),
+            ));
+        }
+        lines.push(format!(
+            "outbox: pending={} sent={} failed={}",
+            self.outbox.pending, self.outbox.sent, self.outbox.failed
+        ));
+        lines.push(format!("nextWakeAt={}", fmt_ts_opt(self.next_wake_at)));
+        lines.push(format!("lockPresent={}", self.lock_present));
+        lines.push(format!(
+            "llm: baseUrl={} model={} apiKey={}",
+            self.llm_base_url,
+            self.llm_model,
+            if self.api_key_configured {
+                "configured"
+            } else {
+                "missing"
+            }
+        ));
+        lines.push(format!("recentWakeRuns: {}", self.recent_wake_runs.len()));
+        for r in &self.recent_wake_runs {
+            lines.push(format!(
+                "  {} bot={} trigger={} status={} attempt={} startedAt={} finishedAt={}",
+                r.wake_id,
+                r.bot_id,
+                r.trigger,
+                r.status,
+                r.attempt,
+                fmt_ts_opt(Some(r.started_at)),
+                fmt_ts_opt(r.finished_at),
+            ));
+        }
+        lines.join("\n")
+    }
+}
+
+fn fmt_ts_opt(ts: Option<i64>) -> String {
+    match ts {
+        Some(t) => format!("{t} ({})", format_ts(t)),
+        None => "-".to_string(),
+    }
+}
+
+fn lock_path(db_path: &str) -> std::path::PathBuf {
+    Path::new(db_path).with_extension("lock")
+}
+
+/// 全部启用 bot 中最早的待唤醒时刻（取 `sleepUntil`/`nextRetryAt`/`nextWakeAt` 的最小值）。
+pub fn earliest_next_wake(bots: &[BotRow]) -> Option<i64> {
+    bots.iter()
+        .filter(|b| b.enabled)
+        .flat_map(|b| [b.sleep_until, b.next_retry_at, b.next_wake_at])
+        .flatten()
+        .min()
+}
+
+/// 只读汇总运行态：DB 文件不存在时返回 schemaVersion=0 的空摘要（不建库）。
+pub fn collect_status(config_path: &str, cfg: &V2BotConfig) -> V2Result<StatusReport> {
+    let db_path = cfg.db_path.clone();
+    let lock_present = db_path != ":memory:" && lock_path(&db_path).exists();
+    let mut report = StatusReport {
+        schema_version: 0,
+        db_path: db_path.clone(),
+        config_source: config_path.to_string(),
+        counts: StatusCounts::default(),
+        bots: Vec::new(),
+        outbox: OutboxCounts::default(),
+        next_wake_at: None,
+        recent_wake_runs: Vec::new(),
+        lock_present,
+        llm_base_url: cfg.llm.base_url.clone(),
+        llm_model: cfg.llm.model.clone(),
+        api_key_configured: !cfg.llm.api_key.is_empty(),
+    };
+    if db_path == ":memory:" || !Path::new(&db_path).exists() {
+        return Ok(report);
+    }
+    let db = Db::open_readonly(&db_path)?;
+    let version = db.schema_version()?;
+    if version > db::SCHEMA_VERSION {
+        return Err(V2Error::Db(format!(
+            "db schema version {version} is newer than supported {}",
+            db::SCHEMA_VERSION
+        )));
+    }
+    if version < db::SCHEMA_VERSION {
+        return Err(V2Error::Db(format!(
+            "db schema version {version} needs migration to {} (run --v2-daemon or --v2-selftest)",
+            db::SCHEMA_VERSION
+        )));
+    }
+    report.schema_version = version;
+    let counts = db.counts()?;
+    let bots = db.list_bots()?;
+    report.counts = StatusCounts {
+        sessions: counts.sessions,
+        messages: counts.messages,
+        outbox: counts.outbox,
+        wake_runs: counts.wake_runs,
+        bots: bots.len() as i64,
+    };
+    report.next_wake_at = earliest_next_wake(&bots);
+    report.bots = bots.iter().map(StatusBot::from_row).collect();
+    report.outbox = db.outbox_summary()?;
+    report.recent_wake_runs = db.latest_wake_runs(RECENT_WAKE_RUNS_LIMIT)?;
+    Ok(report)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DoctorCheck {
+    pub name: &'static str,
+    pub ok: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct DoctorReport {
+    pub checks: Vec<DoctorCheck>,
+}
+
+impl DoctorReport {
+    pub fn passed(&self) -> bool {
+        !self.checks.is_empty() && self.checks.iter().all(|c| c.ok)
+    }
+
+    pub fn failed_count(&self) -> usize {
+        self.checks.iter().filter(|c| !c.ok).count()
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut lines: Vec<String> = self
+            .checks
+            .iter()
+            .map(|c| {
+                format!(
+                    "[{}] {}: {}",
+                    if c.ok { "PASS" } else { "FAIL" },
+                    c.name,
+                    c.detail
+                )
+            })
+            .collect();
+        lines.push(format!(
+            "doctor: {} passed, {} failed",
+            self.checks.len() - self.failed_count(),
+            self.failed_count()
+        ));
+        lines.join("\n")
+    }
+}
+
+fn valid_llm_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    let rest = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"));
+    let Some(rest) = rest else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    !host.is_empty() && !host.chars().any(char::is_whitespace)
+}
+
+fn check_db(db_path: &str) -> DoctorCheck {
+    if db_path == ":memory:" {
+        return DoctorCheck {
+            name: "db",
+            ok: true,
+            detail: "in-memory db (nothing to inspect)".into(),
+        };
+    }
+    if !Path::new(db_path).exists() {
+        return DoctorCheck {
+            name: "db",
+            ok: true,
+            detail: format!("{db_path} not initialized yet (created on first daemon/selftest run)"),
+        };
+    }
+    match Db::open_readonly(db_path) {
+        Ok(db) => match db.schema_version() {
+            Ok(v) if v == db::SCHEMA_VERSION => DoctorCheck {
+                name: "db",
+                ok: true,
+                detail: format!(
+                    "schemaVersion={v} journal={}",
+                    db.journal_mode().unwrap_or_else(|_| "?".into())
+                ),
+            },
+            Ok(v) => DoctorCheck {
+                name: "db",
+                ok: false,
+                detail: format!(
+                    "schemaVersion={v}, expected {} (run --v2-daemon or --v2-selftest to migrate)",
+                    db::SCHEMA_VERSION
+                ),
+            },
+            Err(err) => DoctorCheck {
+                name: "db",
+                ok: false,
+                detail: format!("read schema version failed: {err}"),
+            },
+        },
+        Err(err) => DoctorCheck {
+            name: "db",
+            ok: false,
+            detail: format!("open_readonly failed: {err}"),
+        },
+    }
+}
+
+fn check_workspace(ws: &str) -> DoctorCheck {
+    let dir = Path::new(ws);
+    if !dir.is_dir() {
+        return DoctorCheck {
+            name: "workspace",
+            ok: false,
+            detail: format!("not a directory: {ws}"),
+        };
+    }
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let probe = dir.join(format!(
+        ".autobot-doctor-{}-{nanos}.tmp",
+        std::process::id()
+    ));
+    let result = std::fs::write(&probe, b"doctor").and_then(|_| std::fs::remove_file(&probe));
+    match result {
+        Ok(()) => DoctorCheck {
+            name: "workspace",
+            ok: true,
+            detail: format!("writable: {ws}"),
+        },
+        Err(err) => DoctorCheck {
+            name: "workspace",
+            ok: false,
+            detail: format!("not writable: {ws} ({err})"),
+        },
+    }
+}
+
+fn check_curl() -> DoctorCheck {
+    match std::process::Command::new("curl").arg("--version").output() {
+        Ok(out) if out.status.success() => {
+            let first = String::from_utf8_lossy(&out.stdout)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            DoctorCheck {
+                name: "curl",
+                ok: true,
+                detail: first,
+            }
+        }
+        Ok(out) => DoctorCheck {
+            name: "curl",
+            ok: false,
+            detail: format!("curl --version exited with {:?}", out.status.code()),
+        },
+        Err(err) => DoctorCheck {
+            name: "curl",
+            ok: false,
+            detail: format!("cannot run curl: {err}"),
+        },
+    }
+}
+
+fn check_llm(cfg: &V2BotConfig) -> DoctorCheck {
+    if !valid_llm_url(&cfg.llm.base_url) {
+        return DoctorCheck {
+            name: "llm",
+            ok: false,
+            detail: format!("invalid llm.baseUrl: {}", cfg.llm.base_url),
+        };
+    }
+    if cfg.llm.model.trim().is_empty() {
+        return DoctorCheck {
+            name: "llm",
+            ok: false,
+            detail: "llm.model is empty".into(),
+        };
+    }
+    DoctorCheck {
+        name: "llm",
+        ok: true,
+        detail: format!(
+            "baseUrl={} model={} apiKey={}",
+            cfg.llm.base_url,
+            cfg.llm.model,
+            if cfg.llm.api_key.is_empty() {
+                "missing"
+            } else {
+                "configured"
+            }
+        ),
+    }
+}
+
+fn check_lock(db_path: &str) -> DoctorCheck {
+    let path = lock_path(db_path);
+    let detail = if path.exists() {
+        format!(
+            "{} present (unix flock released on process exit; doctor does not acquire lock)",
+            path.display()
+        )
+    } else {
+        format!("{} absent", path.display())
+    };
+    DoctorCheck {
+        name: "lock",
+        ok: true,
+        detail,
+    }
+}
+
+/// 离线自检：配置解析、DB 只读打开+迁移版本、workspace 可写、`curl --version`、
+/// LLM URL/model 非空、锁文件状态。不取锁、不写 DB、不调用模型。
+pub fn doctor(config_path: &Path) -> DoctorReport {
+    let mut checks = Vec::new();
+    match V2BotConfig::load_from_file_lenient(config_path, false) {
+        Ok(Some(cfg)) => {
+            checks.push(DoctorCheck {
+                name: "config",
+                ok: true,
+                detail: format!("loaded {}", config_path.display()),
+            });
+            checks.push(check_db(&cfg.db_path));
+            checks.push(check_workspace(&cfg.workspace_root));
+            checks.push(check_curl());
+            checks.push(check_llm(&cfg));
+            checks.push(check_lock(&cfg.db_path));
+        }
+        Ok(None) => checks.push(DoctorCheck {
+            name: "config",
+            ok: false,
+            detail: format!("{} has no v2bot block", config_path.display()),
+        }),
+        Err(err) => checks.push(DoctorCheck {
+            name: "config",
+            ok: false,
+            detail: err.to_string(),
+        }),
+    }
+    DoctorReport { checks }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cfg(base_url: &str, model: &str) -> V2BotConfig {
+        V2BotConfig {
+            enabled: true,
+            db_path: ":memory:".into(),
+            db_path_explicit: false,
+            workspace_root: "/tmp".into(),
+            tz_offset_minutes: 480,
+            history_limit: 40,
+            tool_rounds: 2,
+            daemon: super::super::config::DaemonConfig::default(),
+            outbox: super::super::outbox::OutboxConfig::default(),
+            tools: super::super::tools::ToolPolicy::new("/tmp"),
+            context: super::super::context::ContextPolicy::default(),
+            memory_file: "MEMORY.md".into(),
+            log_json: false,
+            bots: Vec::new(),
+            llm: super::super::config::LlmConfig {
+                base_url: base_url.into(),
+                api_key: "test-key".into(),
+                model: model.into(),
+                timeout_sec: 60,
+            },
+        }
+    }
+
+    #[test]
+    fn llm_url_validation_rules() {
+        assert!(valid_llm_url("http://127.0.0.1:8080/v1"));
+        assert!(valid_llm_url("https://api.example.com"));
+        assert!(!valid_llm_url(""));
+        assert!(!valid_llm_url("ftp://x"));
+        assert!(!valid_llm_url("http://"));
+        assert!(!valid_llm_url("http:///v1"));
+        assert!(!valid_llm_url("http://bad host/v1"));
+    }
+
+    #[test]
+    fn status_report_json_shape_never_contains_api_key() {
+        let report = StatusReport {
+            schema_version: 5,
+            db_path: "/tmp/x.sqlite".into(),
+            config_source: "/tmp/c.json".into(),
+            counts: StatusCounts::default(),
+            bots: Vec::new(),
+            outbox: OutboxCounts::default(),
+            next_wake_at: None,
+            recent_wake_runs: Vec::new(),
+            lock_present: false,
+            llm_base_url: "http://127.0.0.1:9".into(),
+            llm_model: "m".into(),
+            api_key_configured: true,
+        };
+        let value = report.to_value();
+        for key in [
+            "schemaVersion",
+            "dbPath",
+            "counts",
+            "bots",
+            "outboxByStatus",
+            "nextWakeAt",
+            "recentWakeRuns",
+            "lockPresent",
+            "configSource",
+            "llm",
+        ] {
+            assert!(value.get(key).is_some(), "missing key {key}");
+        }
+        assert_eq!(value["llm"]["apiKeyConfigured"], true);
+        let text = value.to_string();
+        assert!(!text.contains("test-key"));
+        assert!(!text.contains("sk-"));
+        assert!(!text.contains("Bearer"));
+        assert!(!text.contains("enc:v1:"));
+    }
+
+    #[test]
+    fn earliest_next_wake_picks_min_across_enabled() {
+        let mk = |id: &str, next: Option<i64>, sleep: Option<i64>, enabled: bool| BotRow {
+            bot_id: id.into(),
+            name: String::new(),
+            enabled,
+            wake_text: String::new(),
+            wake_cron: String::new(),
+            next_wake_at: next,
+            model: String::new(),
+            config_version: 0,
+            updated_at: 0,
+            source: "local".into(),
+            sleep_until: sleep,
+            sleep_text: String::new(),
+            next_retry_at: None,
+            retry_count: 0,
+            last_wake_at: None,
+        };
+        let bots = vec![
+            mk("a", Some(300), None, true),
+            mk("b", Some(100), Some(50), true),
+            mk("c", Some(1), None, false),
+        ];
+        assert_eq!(earliest_next_wake(&bots), Some(50));
+        assert_eq!(earliest_next_wake(&[]), None);
+    }
+}

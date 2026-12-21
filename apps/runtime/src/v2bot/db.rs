@@ -2,7 +2,7 @@
 //!
 //! M1 只写本地库，不上报网关；`outbox` 是离线发件箱，M3 起由同步层消费。
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 
 use super::{V2Error, V2Result};
@@ -249,6 +249,22 @@ impl Db {
     pub fn open_in_memory() -> V2Result<Self> {
         let conn = Connection::open_in_memory()?;
         Self::init(conn, ":memory:".to_string())
+    }
+
+    /// 只读打开（M2.6）：`SQLITE_OPEN_READ_ONLY`，不建库、不建目录、不跑迁移、不取排他锁。
+    ///
+    /// 供 `--v2-status` / `--v2-doctor` 在 daemon 运行时读取（WAL 下与写连接并发安全）。
+    pub fn open_readonly(path: &str) -> V2Result<Self> {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+        conn.execute_batch("PRAGMA query_only = ON;")?;
+        Ok(Self {
+            conn,
+            path: path.to_string(),
+        })
     }
 
     fn init(conn: Connection, path: String) -> V2Result<Self> {
@@ -525,6 +541,19 @@ impl Db {
         )?;
         let rows = stmt
             .query_map(params![bot_id], map_wake_run)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// 最近的唤醒记录（M2.6）：按 `started_at` 降序、同秒按写入顺序降序，最多 `limit` 条。
+    pub fn latest_wake_runs(&self, limit: usize) -> V2Result<Vec<WakeRunRow>> {
+        let limit = limit.clamp(1, 1000) as i64;
+        let mut stmt = self.conn.prepare(
+            "SELECT wake_id, bot_id, session_id, trigger, scheduled_at, started_at, finished_at, status, attempt, last_error
+             FROM wake_runs ORDER BY started_at DESC, rowid DESC LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![limit], map_wake_run)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
     }
@@ -819,6 +848,25 @@ impl Db {
         Ok(rows)
     }
 
+    /// outbox 状态计数（M2.6，供 `--v2-status` 只读展示）；未知状态不计入。
+    pub fn outbox_summary(&self) -> V2Result<OutboxCounts> {
+        let mut out = OutboxCounts::default();
+        let mut stmt = self
+            .conn
+            .prepare("SELECT status, COUNT(*) FROM outbox GROUP BY status")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+        for row in rows {
+            let (status, n) = row?;
+            match status.as_str() {
+                "pending" => out.pending = n,
+                "sent" => out.sent = n,
+                "failed" => out.failed = n,
+                _ => {}
+            }
+        }
+        Ok(out)
+    }
+
     pub fn counts(&self) -> V2Result<Counts> {
         let count = |sql: &str| -> V2Result<i64> {
             Ok(self.conn.query_row(sql, [], |r| r.get::<_, i64>(0))?)
@@ -838,6 +886,14 @@ pub struct Counts {
     pub outbox: i64,
     pub wake_runs: i64,
     pub sessions: i64,
+}
+
+/// outbox 三种状态计数（M2.6）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct OutboxCounts {
+    pub pending: i64,
+    pub sent: i64,
+    pub failed: i64,
 }
 
 /// 读取 `PRAGMA user_version`，按顺序执行缺失迁移；失败回滚且不写新版本号。

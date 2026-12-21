@@ -2,6 +2,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -430,17 +431,78 @@ pub fn advance_schedule(
     Ok(next)
 }
 
+/// M2.6：JSON 日志开关（`--v2-log-json` 或 `v2bot.logJson=true`）。
+static LOG_JSON: AtomicBool = AtomicBool::new(false);
+
+pub fn set_log_json(enabled: bool) {
+    LOG_JSON.store(enabled, Ordering::SeqCst);
+}
+
+pub fn log_json_enabled() -> bool {
+    LOG_JSON.load(Ordering::SeqCst)
+}
+
+fn redact_token(tok: &str) -> String {
+    let lower = tok.to_ascii_lowercase();
+    if lower.starts_with("sk-") || lower.starts_with("bearer") || lower.contains("enc:v1:") {
+        "***".to_string()
+    } else {
+        tok.to_string()
+    }
+}
+
+/// 日志脱敏：把形如 `sk-...` / `Bearer ...` / `enc:v1:...` 的词替换为 `***`。
+pub fn redact_secret_text(s: &str) -> String {
+    s.split_whitespace()
+        .map(redact_token)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn error_code_for(phase: &str, extra: &str) -> Option<&'static str> {
+    if phase == "error" {
+        Some("wake_failed")
+    } else if extra.contains("exhausted") {
+        Some("retry_exhausted")
+    } else if extra.contains("already-ran") {
+        Some("already_ran")
+    } else {
+        None
+    }
+}
+
 fn log_line(phase: &str, bot_id: &str, wake_id: &str, attempt: i64, dur_ms: i64, extra: &str) {
-    eprintln!(
-        "ts={} bot={} wake={} phase={} attempt={} dur_ms={} {}",
-        format_ts(now_secs()),
-        bot_id,
-        wake_id,
-        phase,
-        attempt,
-        dur_ms,
-        agent::truncate_chars(extra, 160)
-    );
+    let msg = agent::truncate_chars(&redact_secret_text(extra), 160);
+    if log_json_enabled() {
+        let level = match phase {
+            "error" => "error",
+            "retry" | "skip" => "warn",
+            _ => "info",
+        };
+        let line = json!({
+            "ts": format_ts(now_secs()),
+            "level": level,
+            "phase": phase,
+            "bot": bot_id,
+            "wake": wake_id,
+            "attempt": attempt,
+            "durMs": dur_ms,
+            "errorCode": error_code_for(phase, extra),
+            "message": msg,
+        });
+        eprintln!("{line}");
+    } else {
+        eprintln!(
+            "ts={} bot={} wake={} phase={} attempt={} dur_ms={} {}",
+            format_ts(now_secs()),
+            bot_id,
+            wake_id,
+            phase,
+            attempt,
+            dur_ms,
+            msg
+        );
+    }
 }
 
 /// 前台轮询：轮询间隔读取 `cfg.daemon.poll_sec`（默认 15 秒）。
@@ -543,6 +605,7 @@ mod tests {
             tools: super::super::tools::ToolPolicy::new("/tmp"),
             context: super::super::context::ContextPolicy::default(),
             memory_file: "MEMORY.md".into(),
+            log_json: false,
             bots: Vec::new(),
             llm: super::super::config::LlmConfig {
                 base_url: "https://a".into(),

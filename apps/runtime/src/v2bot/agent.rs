@@ -279,6 +279,7 @@ mod tests {
             tools: super::super::tools::ToolPolicy::new("/tmp/ws"),
             context: context::ContextPolicy::default(),
             memory_file: "MEMORY.md".into(),
+            log_json: false,
             bots: Vec::new(),
             llm: super::super::config::LlmConfig {
                 base_url: "https://a".into(),

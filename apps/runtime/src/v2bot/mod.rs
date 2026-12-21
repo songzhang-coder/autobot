@@ -13,6 +13,7 @@ pub mod onboarding;
 pub mod outbox;
 pub mod scheduler;
 pub mod selftest;
+pub mod status;
 pub mod tools;
 
 use std::fmt;

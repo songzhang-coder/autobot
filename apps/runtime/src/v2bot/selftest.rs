@@ -24,6 +24,10 @@ pub struct SelfTestReport {
     pub model: String,
     pub rounds: usize,
     pub tool_calls: usize,
+    /// 待投递 outbox 条数（M2.6）。
+    pub outbox_pending: i64,
+    /// 最近一次 wake_run 的状态（M2.6；无记录为 None）。
+    pub last_wake_status: Option<String>,
 }
 
 impl SelfTestReport {
@@ -40,6 +44,8 @@ impl SelfTestReport {
             "model": self.model,
             "rounds": self.rounds,
             "toolCalls": self.tool_calls,
+            "outboxPending": self.outbox_pending,
+            "lastWakeStatus": self.last_wake_status,
         }))
         .unwrap_or_else(|_| "{\"ok\":false}".to_string())
     }
@@ -73,6 +79,9 @@ pub fn run(config_path: Option<&Path>) -> V2Result<SelfTestReport> {
     };
     let db_path = temp_db.clone().unwrap_or_else(|| cfg.db_path.clone());
 
+    if cfg.log_json {
+        scheduler::set_log_json(true);
+    }
     let now = now_secs();
     let report = {
         let db = Db::open(&db_path)?;
@@ -100,6 +109,8 @@ pub fn run(config_path: Option<&Path>) -> V2Result<SelfTestReport> {
         let counts = db.counts()?;
         let session_id = db.latest_session(bot_id)?.unwrap_or_default();
         let next_wake_at = db.get_bot(bot_id)?.and_then(|b| b.next_wake_at);
+        let outbox_pending = db.outbox_summary()?.pending;
+        let last_wake_status = db.latest_wake_runs(1)?.into_iter().next().map(|r| r.status);
         SelfTestReport {
             ok: run.ran == 1 && counts.messages >= 2,
             db_path: db_path.clone(),
@@ -112,6 +123,8 @@ pub fn run(config_path: Option<&Path>) -> V2Result<SelfTestReport> {
             model: cfg.llm.model.clone(),
             rounds: run.rounds_total,
             tool_calls: run.tool_calls_total,
+            outbox_pending,
+            last_wake_status,
         }
     };
 
@@ -147,6 +160,8 @@ mod tests {
             model: "m".into(),
             rounds: 0,
             tool_calls: 0,
+            outbox_pending: 3,
+            last_wake_status: Some("ok".into()),
         };
         let json = report.to_json();
         for key in [
@@ -154,6 +169,8 @@ mod tests {
             "\"messages\":2",
             "\"outbox\":3",
             "\"wakeRuns\":1",
+            "\"outboxPending\":3",
+            "\"lastWakeStatus\":\"ok\"",
         ] {
             assert!(json.contains(key), "{json}");
         }
