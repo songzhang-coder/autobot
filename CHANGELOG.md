@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.80] - 2026-12-21
+
+Usability and structure batch: directory picker failures now explain the cause and next step in Chinese instead of exposing raw HTTP/English errors, and `llmconfig` connectivity probe helpers were split out of `module.go` with unit tests.
+
+### Usability
+
+- `dirPickerFailureText()` (`apps/web/src/shared/ui/dirPickerFailureText.ts`, new 42 lines) replaces raw `userFacingError` output in the folder picker for both `list` and `mkdir` actions: 401/403/404/409/429/timeout/network/5xx each get a Chinese cause plus a next step (e.g. 目录不存在请返回上一级并刷新目录后重试), and the fallback keeps the raw detail. Wired into `DirPickerDialog.tsx` (`load` and `commitCreate`, 493 → 489 lines). New `dirPickerFailureText.test.ts` (34 lines / 2 tests / 14 assertions) went red first (`Cannot find module`) then green (2 pass / 0 fail / 14 expect).
+
+### Changed
+
+- Structure: `apps/server/internal/llmconfig/module.go` **501 → 399 lines** (−102, pure move); `probeResult`, `probeProvider`, `sanitizeProbeMessage` and `modelsURL` moved to `probe.go` (112 lines, behavior unchanged). New `probe_test.go` (72 lines / 3 tests) covers `modelsURL`, probe message redaction/truncation, protocol normalization and provider validation; `go test ./internal/llmconfig` passes. Exported declarations unchanged: `go doc -all ./internal/llmconfig` 18 lines both sides, diff 0; source export list 4 = 4; `gofmt -l` empty.
+- Dependencies: no upgrades this batch; 4 outdated Go indirect modules (`kr/pretty` 0.3.0 → 0.3.1, `objx` 0.5.3 → 0.9.0, `x/mod` 0.43.0 → 0.44.0, `x/tools` 0.53.0 → 0.54.0) and 3 web prerelease/major versions (`@vscode/codicons` 0.0.45 → 0.0.46-24, `@vitejs/plugin-react` 4.7.0 → 6.3.1, `vite` 6.4.3 → 8.4.5) are only recorded; no safe small-version security upgrade found. Open issues 4 (#14–#17) / PR 0 untouched; Dependabot alerts and traffic APIs returned 403 and are reported as-is.
+- Docs: version pins and quickstart / self-hosting / demo / roadmap examples plus README (zh/en) updated to v0.2.80 (`pubspec.yaml` is `0.2.80+74`); bug report template placeholder bumped to `v0.2.80`.
+- Compliance: 8 core compliance docs plus 5 issue/PR templates non-empty, Markdown relative links missing 0 (54 Markdown files, 239 relative + 26 external + 60 anchor-only), license inventory matches lock files (0 mismatches; Go 12 = 6 direct + 6 indirect, Cargo 370/341, Flutter 60 = 56 + 4, Bun 14).
+
 ## [0.2.79] - 2026-12-21
 
 Workflow scoping for the upcoming v2 line plus a usability and structure batch: the three release workflows now only fire on `v0.*` tags (and `ci`/`flutter` only run pull requests against `main`/`master`), two plugin-host failure paths explain the cause and the next step in Chinese, and `channel/session_file_changes.go` was split into a pure-parsing helper file with tests.

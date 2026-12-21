@@ -20,15 +20,11 @@ import {
   validFolderName,
 } from './dirPath'
 import { setDirPickerListener, type DirRequest } from './dirPickerBus'
-import { userFacingError } from '../api'
+import { dirPickerFailureText } from './dirPickerFailureText'
 
 type History = { list: string[]; idx: number }
 
 type TreeRow = { dir: string; name: string; depth: number }
-
-function errorText(err: unknown): string {
-  return userFacingError(err)
-}
 
 function dirLabel(dir: string): string {
   return dir === ROOT_DIR ? '根目录' : dir
@@ -84,7 +80,7 @@ function DirPickerDialog({ request }: { request: DirRequest }) {
         })
         return true
       } catch (err) {
-        setErrors((prev) => ({ ...prev, [dir]: errorText(err) }))
+        setErrors((prev) => ({ ...prev, [dir]: dirPickerFailureText('list', err) }))
         return false
       }
     },
@@ -209,7 +205,7 @@ function DirPickerDialog({ request }: { request: DirRequest }) {
       setCreateErr('')
       setPicked(dir)
     } catch (err) {
-      setCreateErr(errorText(err))
+      setCreateErr(dirPickerFailureText('mkdir', err))
     } finally {
       setBusy(false)
     }
