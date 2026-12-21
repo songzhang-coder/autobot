@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.78] - 2026-12-21
+
+Positioning and usability batch: the Chinese and English READMEs now lead with **resident bots — not one-shot agents** (per-bot duty, models, workspace, session ownership, channel and wake bindings), bot wake/history failures explain the cause and the next step, and `bots/life.go` was split into focused schedule helpers with tests.
+
+### Positioning (README)
+
+- **README lead rewritten (zh/en in sync)**: the first screen no longer opens with "browser workbench + Go gateway + runtime"; it starts with 「autobot 是一组常驻的 bot（长期助手），不是『你问一句、它答一句』的一次性 agent」 and a section 「和普通 agent 有什么不同」 / "How this differs from a plain agent": resident state with `bots.next_wake_at` / `wake_cron` / `wake_text` (`apps/server/internal/bots/life*.go`, `common/store/wake_cron.go`); one bot, one set of bindings (`POST /api/bots` fixes duty / primary + subtask models / workspace / session; `GET /api/bots` returns `channelSlots` / `wakeSlots` / `nextWakeAt` / `wakeCron`); multiple channels (`channelSlots` as `plugin/slotId`, several bots may bind the same slot, `POST /api/channel/ingress` routes by `botId`); event wakes (`wakeSlots` append inbound messages as wake text, 5-field `wakeCron` defaulting to `Asia/Shanghai`, `nextWakeAt` one-off follow-ups); many bots coexisting (`common/store/bot_im.go`). The former 「30 秒了解」 list is kept after the new lead with every item still verifiable in code/docs; Markdown relative links remain missing 0.
+
+### Usability
+
+- `botWakeRefreshFailureText()` (`apps/web/src/features/plugin-host/widgets/botWakeRefreshFailureText.ts`, new 39 lines) turns a failed wake-info refresh (`useHostBotsState.ts` `onToggleWake` → `fetchBot` catch) into a Chinese cause plus next step: 401 asks to sign in again, 403 asks to confirm bot ownership, 404 points to refreshing the bot list, 429 says wait a moment, timeout asks to check the network, connection errors point at the gateway, 5xx asks to retry later and check gateway logs, and the fallback keeps the raw message. Wired in `useHostBotsState.ts` (160 lines, +5/−2); new `botWakeRefreshFailureText.test.ts` (31 lines, 4 tests / 12 assertions) went red first (`Cannot find module`) then green; `bun x tsc --noEmit` passes.
+- `botRailOlderErrorText()` (`apps/web/src/features/plugin-host/bot-timeline/botRailOlderErrorText.ts`, new 38 lines) replaces the silently swallowed error in `useBotRail.ts` `loadOlder` (117 lines, +9/−2): the hook now returns `olderError`, and `HostBotTimeline.tsx` (479 lines, +16/−2) renders an inline alert with a 「重试」 button above the older timeline. 401/403/404/429/timeout/network/5xx each get a concrete next step and the fallback keeps the raw message. New `botRailOlderErrorText.test.ts` (26 lines, 4 tests / 9 assertions) went red first (`Cannot find module`) then green. Combined new tests: 8 pass / 0 fail / 21 assertions; full `bun test` 705 pass / 9 skip / 0 fail (714 tests / 133 files / 2309 assertions).
+
+### Changed
+
+- Structure: `apps/server/internal/bots/life.go` **545 → 317 lines** (+0/−228, pure move); the wake schedule functions (Start due-wake claiming, `clearWakeAtIfDue`, `ConsumeScheduled`, `EnsureWake`) moved to `life_schedule.go` (247 lines) with an unexported `dueWakePlan()` helper that folds due wake blocks, work-clock and cron text into one focus. New `life_schedule_test.go` (40 lines / `TestDueWakePlan` 4 subtests) went red first (`undefined: dueWakePlan`) then green (PASS); exported declarations unchanged (`go doc -all ./internal/bots` sorted diff 0, source export list 28 = 28); `gofmt -l` empty, `go vet ./...` rc=0.
+- Dependencies: no upgrades this batch; 4 outdated Go indirect modules (`kr/pretty` 0.3.1, `objx` 0.9.0, `x/mod` 0.44.0, `x/tools` 0.54.0) and 3 web prerelease/major versions (`@vscode/codicons` 0.0.46-24, `@vitejs/plugin-react` 6.3.1, `vite` 8.4.5) are only recorded. Open issues 4 (#14–#17) / PR 0 untouched; Dependabot alerts and traffic APIs returned 403 and are reported as-is.
+- Docs: version pins and quickstart / self-hosting / demo / roadmap examples plus README (zh/en) updated to v0.2.78 (`pubspec.yaml` is `0.2.78+72`); license inventory review baseline moved to the v0.2.77 release commit `d5497025`; bug report template placeholder bumped to `v0.2.78`.
+- Compliance: 12 compliance files non-empty, Markdown relative links missing 0, license inventory matches lock files (0 mismatches).
+
 ## [0.2.77] - 2026-12-21
 
 Usability and structure batch: plugin-host session channel failures (permission response, channel connect, message send) now explain the cause in Chinese with a concrete next step, and session title storage was split out of `session_history.go` with tested pure helpers plus refreshed docs/version pins.

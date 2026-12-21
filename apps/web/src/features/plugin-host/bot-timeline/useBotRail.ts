@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { fetchBotRailPage } from './botRailApi'
+import { botRailOlderErrorText } from './botRailOlderErrorText'
 import {
   entriesFromBotRail,
   mergeSilentRailPage,
@@ -11,6 +12,7 @@ export function useBotRail(sessionId: string): {
   entries: BotTimelineEntry[]
   loading: boolean
   error: string
+  olderError: string
   hasMore: boolean
   loadOlder: () => Promise<boolean>
   /** 后台拉最新一页合并定稿；不改动上翻游标。 */
@@ -20,6 +22,7 @@ export function useBotRail(sessionId: string): {
   const [entries, setEntries] = useState<BotTimelineEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [olderError, setOlderError] = useState('')
   const [hasMore, setHasMore] = useState(false)
   const [nextBefore, setNextBefore] = useState('')
   const loadingOlder = useRef(false)
@@ -30,6 +33,7 @@ export function useBotRail(sessionId: string): {
       setEntries([])
       setLoading(false)
       setError('')
+      setOlderError('')
       setHasMore(false)
       setNextBefore('')
       return
@@ -38,6 +42,7 @@ export function useBotRail(sessionId: string): {
     const abort = new AbortController()
     setLoading(true)
     setError('')
+    setOlderError('')
     void fetchBotRailPage({ sessionId: sid, signal: abort.signal })
       .then((page) => {
         if (my !== gen.current) return
@@ -74,6 +79,7 @@ export function useBotRail(sessionId: string): {
     if (!sid || !hasMore || !nextBefore || loadingOlder.current || loading) return false
     loadingOlder.current = true
     const my = gen.current
+    setOlderError('')
     try {
       const page = await fetchBotRailPage({ sessionId: sid, before: nextBefore })
       if (my !== gen.current) return false
@@ -99,12 +105,13 @@ export function useBotRail(sessionId: string): {
       setHasMore(page.hasMore)
       setNextBefore(page.nextBefore)
       return true
-    } catch {
+    } catch (err) {
+      if (my === gen.current) setOlderError(botRailOlderErrorText(err))
       return false
     } finally {
       loadingOlder.current = false
     }
   }, [sid, hasMore, nextBefore, loading])
 
-  return { entries, loading, error, hasMore, loadOlder, syncSilent }
+  return { entries, loading, error, olderError, hasMore, loadOlder, syncSilent }
 }

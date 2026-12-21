@@ -1,7 +1,7 @@
 <h1 align="center">autobot</h1>
 
 <p align="center">
-  <strong>A self-hosted agent workbench: browser UI + Go gateway + headless runtime, up and running in one command.</strong>
+  <strong>Resident bots: several long-lived assistants, each minding its own patch, woken by channel messages and scheduled events.</strong>
 </p>
 
 <p align="center">
@@ -12,12 +12,25 @@
 
 <p align="center"><a href="README.md">简体中文</a> · English · <a href="docs/quickstart.en.md">5-minute quickstart</a> · <a href="docs/production.en.md">Production deployment</a> · <a href="docs/roadmap.md">Roadmap</a> (中文) · <a href="docs/faq.md">FAQ</a> (中文) · <a href="docs/self-hosting.en.md">Self-hosting</a></p>
 
-> **Latest**: autobot v0.2.77 is out ([Release v0.2.77](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.77))
+> **Latest**: autobot v0.2.78 is out ([Release v0.2.78](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.78))
+
+**autobot is a set of resident bots (long-lived assistants), not a one-shot "ask once, get one answer" agent.**
+
+Each bot has its own duty, primary and subtask models, workspace and session ownership, and can bind its own **channels** and **wake sources**: channel messages (IM / bot plugins, etc.), Web and mobile chats, scheduled tasks and due follow-ups all wake the matching bot so it can pick its own work back up. Multiple bots can run side by side, each minding its own patch without crossing sessions; every session, setting and byte of data stays in your own PostgreSQL and local files (no telemetry).
+
+**How this differs from a plain agent**
+
+- **Resident, not one-shot**: a bot has state, a next wake time and periodic wakes; it sleeps when nobody needs it and wakes to continue when a message arrives or a schedule is due (`bots.next_wake_at` / `wake_cron` / `wake_text`, see `apps/server/internal/bots/life*.go` and `apps/server/internal/common/store/wake_cron.go`).
+- **One bot, one set of bindings**: duty (system rules), primary and subtask models, workspace and session are fixed when `POST /api/bots` creates the bot; `GET /api/bots` returns `channelSlots` / `wakeSlots` / `nextWakeAt` / `wakeCron` directly.
+- **Multiple channels**: plugins expose channel slots via `channelSlots`; a bot binds them in `channelSlots` (`plugin/slotId`, and several bots may bind the same slot); external messages reach a specific bot's session through `POST /api/channel/ingress` (`botId`), while the Web workbench and the Flutter client are built-in entry points (see [plugin kernel](docs/plugin-kernel.md)).
+- **Wakeable by events**: `wakeSlots` let a plugin append inbound messages as wake text; `wakeCron` holds standing periodic wakes (5-field cron, `Asia/Shanghai` by default); `nextWakeAt` is a one-off follow-up; when a schedule is due or a wake arrives, the bot starts its own turn.
+- **Many bots coexist**: one account can create many bots, each with its own channels, wake sources, models and workspaces; their messages live in their own sessions and the bot's own IM bubbles (`apps/server/internal/common/store/bot_im.go`).
 
 ![autobot workbench](docs/images/workbench-empty.png)
 
 **autobot in 30 seconds**
 
+- **The runtime under the resident bots**: Web workbench + Go gateway + Rust headless runtime, started in one command with `./scripts/quickstart.sh` or Docker; bot sessions, channel bindings and wake records all live in the gateway and PostgreSQL (see [docs/architecture.md](docs/architecture.md)).
 - **Browser as the workbench**: multi-session chat, plugin tabs, model settings and remote control in one Web UI — no local IDE required.
 - **Bring your own models**: OpenAI / Anthropic / Cursor / Realtime protocols; configure with env vars or the UI, and default-model changes apply without a restart. API keys saved in the UI are encrypted at rest with AES-256-GCM and never echoed back as plaintext; you can switch or delete the default provider, and deleting the wrong one gives an actionable hint instead of a raw error.
 - **Understandable failures**: model errors, empty output, over-long context and rate limiting surface as readable explanations in the conversation instead of a bare `model_error` reason code.

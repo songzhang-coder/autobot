@@ -1,7 +1,7 @@
 <h1 align="center">autobot</h1>
 
 <p align="center">
-  <strong>自托管的 Agent 工作台：浏览器界面 + Go 网关 + 无头 runtime，一条命令跑起来。</strong>
+  <strong>常驻的 bot：多个长期助手各管一摊，渠道消息与定时事件随时把它唤醒。</strong>
 </p>
 
 <p align="center">
@@ -12,12 +12,25 @@
 
 <p align="center">简体中文 · <a href="README.en.md">English</a> · <a href="docs/quickstart.md">5 分钟上手</a> · <a href="docs/production.md">正式环境部署</a> · <a href="docs/roadmap.md">路线图</a> · <a href="docs/faq.md">FAQ</a> · <a href="docs/self-hosting.md">自托管</a></p>
 
-> **最新动态**：autobot v0.2.77 已发布（[Release v0.2.77](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.77)）
+> **最新动态**：autobot v0.2.78 已发布（[Release v0.2.78](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.78)）
+
+**autobot 是一组常驻的 bot（长期助手），不是「你问一句、它答一句」的一次性 agent。**
+
+每个 bot 有自己的职责、主模型与子任务模型、工作环境和会话归属，还能单独绑定**通道**与**唤醒**来源：渠道消息（IM / 机器人插件等）、Web 与移动端对话、定时任务和到点跟进，都会把对应的 bot 唤醒，让它接着自己那摊活干。多个 bot 可以同时存在、各管一摊，互不串会话；所有会话、配置与数据都落在你自己的 PostgreSQL 与本地文件里（无遥测）。
+
+**和普通 agent 有什么不同**
+
+- **常驻，而不是一次性的**：bot 有状态、下次唤醒时间与周期唤醒；没人找时休眠，有消息或到点就醒来接着干（`bots.next_wake_at` / `wake_cron` / `wake_text`，见 `apps/server/internal/bots/life*.go` 与 `apps/server/internal/common/store/wake_cron.go`）。
+- **一个 bot 一套归属**：职责（系统规则）、主模型与子任务模型、工作环境、会话都在 `POST /api/bots` 创建时确定，`GET /api/bots` 直接返回 `channelSlots` / `wakeSlots` / `nextWakeAt` / `wakeCron` 等字段。
+- **多通道接入**：插件通过 `channelSlots` 提供通道插槽，bot 在 `channelSlots` 里绑定（`plugin/slotId`，多个 bot 可绑同一插槽）；外部消息经 `POST /api/channel/ingress` 投递给指定 bot 的会话（`botId`），Web 工作台与 Flutter 客户端是内置入口（见 [插件内核](docs/plugin-kernel.md)）。
+- **可被事件唤醒**：`wakeSlots` 让插件把入站消息追加为唤醒词；`wakeCron` 是站立周期（5 段 cron，默认 `Asia/Shanghai`）；`nextWakeAt` 是一次性跟进；到点或收到唤醒后由 bot 自己开轮处理。
+- **多个 bot 并存**：同一账号可建多个 bot，各自绑定不同的通道与唤醒来源、各用自己的模型与工作区；消息记录分别落在各自会话与本尊 IM 气泡里（`apps/server/internal/common/store/bot_im.go`）。
 
 ![autobot 工作台](docs/images/workbench-empty.png)
 
 **30 秒了解 autobot**
 
+- **常驻 bot 的运行底座**：Web 工作台 + Go 网关 + Rust 无头 runtime，`./scripts/quickstart.sh` 或 Docker 一条命令跑起来；bot 的会话、通道绑定与唤醒记录都在网关与 PostgreSQL 里（架构见 [docs/architecture.md](docs/architecture.md)）。
 - **浏览器即工作台**：多会话、插件页签、模型设置、远程操作都在一个 Web UI 里，无需本地 IDE。
 - **多模型、可自带 Key**：OpenAI / Anthropic / Cursor / Realtime 等协议；环境变量或 UI 配置均可，改默认模型热生效。UI 里保存的 API Key 用 AES-256-GCM 加密落库、不再回显明文，可随时切换或删除默认服务商（删错时会提示先把另一个设为默认）。
 - **报错看得懂**：模型调用失败、输出为空、上下文超长、限流等中断会在对话里给出中文可读原因，而不是只显示 `model_error` 之类的原因码。

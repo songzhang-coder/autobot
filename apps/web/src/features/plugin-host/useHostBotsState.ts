@@ -4,6 +4,7 @@
  */
 import { useCallback, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { hostActionError } from './hostActionError'
+import { botWakeRefreshFailureText } from './widgets/botWakeRefreshFailureText'
 import { botIdForSession, botIdOf, fetchBot, updateBot, type BotListItem } from './botListApi'
 import {
   adoptBotShelf,
@@ -133,9 +134,11 @@ export function useHostBotsState(
       if (!id) return
       void fetchBot(id)
         .then(onBotUpdated)
-        .catch(() => undefined)
+        .catch((error) => {
+          toast.error(botWakeRefreshFailureText(error))
+        })
     },
-    [onBotUpdated, wakeOpen],
+    [onBotUpdated, toast, wakeOpen],
   )
 
   return {

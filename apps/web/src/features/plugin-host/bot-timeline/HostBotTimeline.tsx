@@ -46,7 +46,7 @@ export function HostBotTimeline({
 }) {
   const view = useChatSession(sessionId)
   const live = view.turn !== 'idle'
-  const { entries: railEntries, loading, error, hasMore, loadOlder, syncSilent } =
+  const { entries: railEntries, loading, error, olderError, hasMore, loadOlder, syncSilent } =
     useBotRail(sessionId)
   const [heldTip, setHeldTip] = useState<BotTimelineEntry[]>([])
   const sawLive = useRef(false)
@@ -314,7 +314,20 @@ export function HostBotTimeline({
         ) : rail.length === 0 ? (
           <EmptyState className="host-bot-timeline-empty">岗位时间线在开工后出现</EmptyState>
         ) : (
-          <ol className="host-bot-im">
+          <>
+            {olderError ? (
+              <div className="host-inline-error" role="alert">
+                <span>{olderError}</span>
+                <button
+                  type="button"
+                  className="host-inline-error-btn"
+                  onClick={() => void loadOlder()}
+                >
+                  重试
+                </button>
+              </div>
+            ) : null}
+            <ol className="host-bot-im">
             {rail.map((item) => {
               if (item.kind === 'task') {
                 const task = item.task
@@ -420,6 +433,7 @@ export function HostBotTimeline({
               )
             })}
           </ol>
+          </>
         )}
       </div>
       <Modal
