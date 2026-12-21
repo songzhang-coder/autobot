@@ -13,6 +13,11 @@ const SCOPE_LABEL: Record<BotImFailureScope, string> = {
   media: '附件',
 }
 
+const SCOPE_NEXT: Record<BotImFailureScope, string> = {
+  history: '请返回列表重新打开该会话后重试；若仍失败请查看网关日志。',
+  media: '请刷新会话后重试；若仍失败请确认附件仍在原路径。',
+}
+
 function rawText(error: unknown): string {
   if (error instanceof Error && error.message.trim()) return error.message.trim()
   return String(error || '').trim()
@@ -21,7 +26,7 @@ function rawText(error: unknown): string {
 export function botImFailureText(scope: BotImFailureScope, error: unknown): string {
   const raw = rawText(error)
   const label = SCOPE_LABEL[scope]
-  if (!raw) return `加载${label}失败：未知错误；请稍后重试。`
+  if (!raw) return `加载${label}失败：未知错误；${SCOPE_NEXT[scope]}`
   if (/401|unauthorized|invalid token|登录已过期|未登录|登录状态已失效/i.test(raw)) {
     return `加载${label}失败：登录状态已失效，请重新登录后重试。`
   }
@@ -33,6 +38,9 @@ export function botImFailureText(scope: BotImFailureScope, error: unknown): stri
       ? '附件读取失败：文件可能已被移动或删除，请刷新会话后重试。'
       : '加载历史消息失败：会话可能已不存在，请返回列表重新打开。'
   }
+  if (/429|too many requests|rate limit|请求过于频繁/i.test(raw)) {
+    return `加载${label}失败：请求过于频繁；请等待约 1 分钟后重试。`
+  }
   if (/timeout|timed out|ETIMEDOUT|超时/i.test(raw)) {
     return `加载${label}失败：请求超时；请检查网络后重试。`
   }
@@ -42,5 +50,5 @@ export function botImFailureText(scope: BotImFailureScope, error: unknown): stri
   if (/50\d|internal server error|bad gateway|service unavailable|服务暂时不可用/i.test(raw)) {
     return `加载${label}失败：服务暂时不可用；请稍后重试。`
   }
-  return `加载${label}失败：${raw}`
+  return `加载${label}失败：${raw}；${SCOPE_NEXT[scope]}`
 }

@@ -7,10 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.76] - 2026-12-21
+
+Usability and structure batch: Bot IM attachment/history load failures now end with a concrete next step (and rate-limit responses tell the user how long to wait), the runtime install script template was split into focused section files with the rendered script pinned byte-for-byte by a digest test, and docs/compliance touches from the previous docs-only commits are folded into this release.
+
+### Usability
+
+- `botImFailureText()` (`apps/web/src/features/plugin-host/bot-timeline/botImFailureText.ts`, 46 → 54 lines, +12/−2) now appends a scope-aware next step to the fallback and empty-error branches: history failures say 「请返回列表重新打开该会话后重试；若仍失败请查看网关日志。」, media failures say 「请刷新会话后重试；若仍失败请确认附件仍在原路径。」. HTTP 429 / "too many requests" / "rate limit" responses return 「请求过于频繁；请等待约 1 分钟后重试。」. New cases in `botImFailureText.test.ts` (30 → 54 lines, +24; 4 new tests): the file went red first (4 fail) then green (9 pass / 19 assertions), and `bun x tsc --noEmit` passes.
+
+### Changed
+
+- Structure: `apps/server/internal/desktop/runtime_install_sh.go` **618 → 24 lines**; the install script template was split into `runtime_install_sh_preamble.go` (95 lines), `runtime_install_sh_linux_deps.go` (177), `runtime_install_sh_mac_app.go` (213) and `runtime_install_sh_restart.go` (146), joined by `installSHSections()` + `renderInstallSH()`. Each section still passes through `fmt.Sprintf` so the escaped `%%` sequences stay byte-identical. New `runtime_install_sh_sections_test.go` (57 lines / 2 tests) pins the rendered script to the baseline sha256 `b228a63d…d71a` and 611 newlines, went red first (`undefined: installSHSections`) then green; exported declarations unchanged (diff 0), `gofmt -l` empty, `go vet` rc=0.
+- Dependencies: no upgrades this batch; 4 outdated Go indirect modules (`kr/pretty` 0.3.1, `objx` 0.9.0, `x/mod` 0.44.0, `x/tools` 0.54.0) and 3 web prerelease/major versions (`@vscode/codicons` 0.0.46-24, `@vitejs/plugin-react` 6.3.1, `vite` 8.4.4) are only recorded. Open issues 4 (#14–#17) / PR 0 untouched; Dependabot alerts and traffic APIs returned 403 and are reported as-is.
+
 ### Docs
 
+- `env.example`: link the production deployment checklist (`docs/production.md` / `docs/production.en.md`) right next to the `WS_CLOUD_DESKTOP` and `GOOGLE_ALLOWED_*` examples. Comments only, no code changes.
 - Compliance docs: add `.github/ISSUE_TEMPLATE/config.yml` (disable blank issues; route vulnerability reports to GitHub Security Advisories and usage questions to the FAQ), add an English section to `SECURITY.md`, and document the vendored `termios 0.2.2` (MIT, `apps/runtime/third_party/termios`) attribution in `NOTICE`, `docs/licenses/third-party-inventory.md` and `docs/third-party-licenses.md`. No code, version or release changes.
 - Compliance distribution: the runtime Docker image now copies repo-root `LICENSE` and `NOTICE` into `/app/`, and `scripts/upload-release-assets.sh` packages both files at the root of `autobot-web-<version>.tar.gz` (index.html and assets unchanged); `docs/licenses/README.md` and `docs/third-party-licenses.md` note the shipped license files. `.github/dependabot.yml` adds the `pub` ecosystem for `/apps/mobile`, and `ci.yml` / `flutter.yml` declare top-level `permissions: contents: read`.
+- Version pins and quickstart / self-hosting / demo / roadmap examples plus README (zh/en) updated to v0.2.76 (`pubspec.yaml` is `0.2.76+70`); license inventory review baseline moved to `d9a97b6`; bug report template placeholder bumped to `v0.2.76`.
+- Compliance: 12 compliance files non-empty, Markdown relative links missing 0 (54 Markdown files, 235 relative + 26 external links, 60 anchor-only links), license inventory matches lock files (0 mismatches).
 
 ## [0.2.75] - 2026-12-21
 

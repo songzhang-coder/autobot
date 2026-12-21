@@ -28,3 +28,27 @@ describe('botImFailureText', () => {
     expect(botImFailureText('media', new Error('decode failed'))).toContain('decode failed')
   })
 })
+
+// P79-A：兜底分支与限流也要给出下一步——过去兜底只剩原始错误，用户不知道能做什么；
+// media（附件）与 history（历史消息）的可行动作不同（刷新会话 vs 返回列表重开）。
+describe('botImFailureText 兜底与限流（P79）', () => {
+  it('429/限流给出等待时长', () => {
+    const text = botImFailureText('history', new Error('429 Too Many Requests'))
+    expect(text).toContain('请求过于频繁')
+    expect(text).toContain('重试')
+  })
+  it('附件兜底提示刷新会话后重试', () => {
+    const text = botImFailureText('media', new Error('decode failed'))
+    expect(text).toContain('刷新会话后重试')
+    expect(text).toContain('decode failed')
+  })
+  it('历史消息兜底提示返回列表重新打开', () => {
+    const text = botImFailureText('history', new Error('unknown thing'))
+    expect(text).toContain('返回列表重新打开')
+    expect(text).toContain('unknown thing')
+  })
+  it('空错误也带可行动作', () => {
+    expect(botImFailureText('media', '')).toContain('刷新会话后重试')
+    expect(botImFailureText('history', '')).toContain('返回列表重新打开')
+  })
+})
