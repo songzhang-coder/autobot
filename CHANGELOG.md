@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.73] - 2026-12-21
+
+Usability and structure batch: opening the remote-control view (`打开远控`) now explains the real cause and a concrete next step instead of echoing a raw browser error, and the kernel environment helpers were split into focused files without changing exported behavior. Dependency audit found no security updates to apply, and docs make it explicit that `WS_LOCAL_LOGIN=1` is for local evaluation only.
+
+### Usability
+
+- Opening the remote-control view no longer surfaces the raw error (`打开远控失败：<raw>`). New `remoteOpenFailureText.ts` (`apps/web/src/features/plugin-host/remoteOpenFailureText.ts`, 50 lines, exporting `remoteOpenFailureText(error)`) maps the failure to a Chinese cause + next step: missing workspace id (pick or add a work environment), remote tab not ready (check the remote-control plugin and retry), duplicated or missing plugin host entry, expired login (401), missing permission (403), rate limit (429), unreachable gateway/network, timeout, gateway 5xx, and a fallback that keeps the original reason and suggests a retry.
+- `AutoAIHostApp.tsx` wiring: 1 call site (`toast.error('打开远控失败：' + errorText(err))` → `toast.error(remoteOpenFailureText(err))`) and the now-unused `errorText` import removed.
+- New `remoteOpenFailureText.test.ts` (41 lines, 5 tests / 14 assertions) went red first (`Cannot find module`) then green; `bun x tsc --noEmit` passes; the `src/features/plugin-host` suite passes 343 tests / 63 files / 1071 assertions.
+
+### Changed
+
+- Structure: `apps/server/internal/kernel/env.go` **564 → 262 lines**; reserved-key rules, model secret/record keys, type checks and env views moved to `env_keys.go` (162 lines), while session tags, composer selection patching, subtask model-provider rotation and `LongTaskEnvFromBot` moved to `env_subtask.go` (164 lines). Exported declarations unchanged (197 = 197, diff 0; both `go doc -all` and source-level export listing). New `env_split_test.go` (65 lines / 3 tests) covers the four reserved key classes, `CheckEnvWrite` rejection/allowance and `ComposerSelectionPatch` filtering. `gofmt -l` empty, `go vet ./...` rc=0, `go test ./...` 46 packages (36 ok / 10 without test files) green, also re-run under `env -i`.
+- Dependencies: no upgrades this batch; 4 outdated Go indirect modules (`kr/pretty` 0.3.1, `objx` 0.9.0, `x/mod` 0.44.0, `x/tools` 0.54.0) and 3 web prerelease/major versions (`@vscode/codicons` 0.0.46-24, `@vitejs/plugin-react` 6.3.1, `vite` 8.4.4) are only recorded. Dependabot alerts and traffic APIs returned 403 and are reported as-is.
+- Compliance: 12 compliance files non-empty, Markdown relative links 217 with 0 missing, license inventory matches lock files (Go 12 = 6 direct + 6 indirect, Cargo 370 packages / 341 unique, Bun 14 direct, Flutter 60 entries).
+
+### Docs
+
+- Version pins and quickstart / self-hosting / demo / roadmap examples plus README (zh/en) updated to v0.2.73 (24 files = 23 version-pin/doc files + this CHANGELOG; `pubspec.yaml` is `0.2.73+67`).
+- `docs/faq.md` (bilingual; the repository has no separate `faq.en.md`) now states in both the Chinese and English `WS_LOCAL_LOGIN=1` answers that externally reachable deployments must disable `WS_LOCAL_LOGIN` and set `AUTH_PUBLIC_URL` to the externally reachable address.
+
 ## [0.2.72] - 2026-12-21
 
 Usability and structure batch: approving or denying a pending tool permission now explains *why* it failed and what to do next instead of echoing a raw browser error, and the runtime-plane RPC helpers moved into their own file without changing exported behavior. Docs also make the GHCR image path copy-paste runnable.

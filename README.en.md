@@ -12,7 +12,7 @@
 
 <p align="center"><a href="README.md">简体中文</a> · English · <a href="docs/quickstart.en.md">5-minute quickstart</a> · <a href="docs/roadmap.md">Roadmap</a> (中文) · <a href="docs/faq.md">FAQ</a> (中文) · <a href="docs/self-hosting.en.md">Self-hosting</a></p>
 
-> **Latest**: autobot v0.2.72 is out ([Release v0.2.72](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.72))
+> **Latest**: autobot v0.2.73 is out ([Release v0.2.73](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.73))
 
 ![autobot workbench](docs/images/workbench-empty.png)
 

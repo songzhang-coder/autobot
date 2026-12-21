@@ -7,7 +7,7 @@
 ### 1. 登录与安全
 
 **Q：`WS_LOCAL_LOGIN=1` 是什么？能用在外网吗？**
-A：它开启零配置本地登录（`/api/auth/local/login`），仅用于**本机开发/体验**。开启后任何能访问该网关端口的人都能直接以 `local` 身份进入工作台，所以**不要在生产或公网环境开启**。生产环境请使用 Google OAuth（见 `docs/google-login.md`），或经反向代理加认证。页面在开启本机登录时会显示黄色提示条，告诉你当前处于免登模式。
+A：它开启零配置本地登录（`/api/auth/local/login`），仅用于**本机开发/体验**。开启后任何能访问该网关端口的人都能直接以 `local` 身份进入工作台，所以**不要在生产或公网环境开启**。**对外部署必须关闭 `WS_LOCAL_LOGIN`**（不设置或设为 `0`），并设置 `AUTH_PUBLIC_URL` 为外部可访问地址（如 `https://autobot.example.com`，用于回调与页面链接）。生产环境请使用 Google OAuth（见 `docs/google-login.md`），或经反向代理加认证。页面在开启本机登录时会显示黄色提示条，告诉你当前处于免登模式。
 
 **Q：登出后再点本机登录为什么还能进？**
 A：v0.2.7 起，启用 `WS_LOCAL_LOGIN=1` 时登录接口会幂等重建本地开发会话（`local-dev`），登出清掉后再次访问 `/api/auth/local/login` 会重新签发 30 天会话。若要彻底关闭本机登录，请移除该环境变量并重启网关（此时接口返回 404）。
@@ -96,7 +96,7 @@ A：不会全局 `pkill`/`systemctl stop`。它只管理自己在 `.autobot/` �
 ### 1. Login and security
 
 **Q: What is `WS_LOCAL_LOGIN=1`? Can I use it on a public server?**
-A: It enables zero-config local login (`/api/auth/local/login`) for **local development and demos only**. Anyone who can reach the gateway port can enter the workbench as `local`, so **never enable it in production or on the public internet**. Use Google OAuth (see `docs/google-login.md`) or an authenticating reverse proxy instead. The UI shows a yellow notice while local login is enabled.
+A: It enables zero-config local login (`/api/auth/local/login`) for **local development and demos only**. Anyone who can reach the gateway port can enter the workbench as `local`, so **never enable it in production or on the public internet**. **For any externally reachable deployment, disable `WS_LOCAL_LOGIN`** (unset or `0`) and set `AUTH_PUBLIC_URL` to the externally reachable address (for example `https://autobot.example.com`) so callbacks and page links use it. Use Google OAuth (see `docs/google-login.md`) or an authenticating reverse proxy instead. The UI shows a yellow notice while local login is enabled.
 
 **Q: Why can I log in again right after logging out?**
 A: Since v0.2.7, local login idempotently recreates the `local-dev` session when `WS_LOCAL_LOGIN=1` is set. Remove the variable and restart the gateway to disable it completely (the endpoint then returns 404).

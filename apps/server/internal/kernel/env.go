@@ -2,9 +2,7 @@ package kernel
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"autoai/agent/internal/common/config"
@@ -49,259 +47,6 @@ const (
 	KeyFastAppendKind         = "BOT_FAST_APPEND_KIND"
 )
 
-type reservedRule int
-
-const (
-	// reservedShared 用户与任何插件都可写。
-	reservedShared reservedRule = iota
-	// reservedUser 只由用户写入（宿主会话条、终端列表）。
-	reservedUser
-	// reservedModel 会话的模型，只由持有 session.model 的插件写入会话级。
-	reservedModel
-	// reservedVoice 会话的语音 realtime 服务商，只由持有 session.voice 的插件写入会话级。
-	reservedVoice
-)
-
-// ReservedKeys 平台保留键及其写入规则。
-var ReservedKeys = map[string]reservedRule{
-	KeyCWD:              reservedShared,
-	KeyTerminal:         reservedUser,
-	KeyTerminalLabel:    reservedUser,
-	KeyPermission:       reservedUser,
-	KeyAgentMode:        reservedUser,
-	KeyModelProtocol:    reservedModel,
-	KeyModelBaseURL:     reservedModel,
-	KeyModel:            reservedModel,
-	KeyModelAPIKey:      reservedModel,
-	KeyModelAuthToken:   reservedModel,
-	KeyContextWindow:    reservedModel,
-	KeySessionKeepalive: reservedShared,
-	KeyVoiceProtocol:    reservedVoice,
-	KeyVoiceBaseURL:     reservedVoice,
-	KeyVoiceModel:       reservedVoice,
-	KeyVoiceAPIKey:      reservedVoice,
-	KeyVoiceInputCodec:  reservedVoice,
-	KeyVoiceOutputCodec: reservedVoice,
-	KeyVoiceVoice:       reservedVoice,
-}
-
-// SessionTagFields 列表与 MCP 共用的会话标签字段。
-func SessionTagFields(env map[string]string) map[string]any {
-	if env == nil {
-		env = map[string]string{}
-	}
-	return map[string]any{
-		"keepalive": EnvFlag(env, KeySessionKeepalive),
-	}
-}
-
-// SessionTagPatch 把创建会话时的 keepalive 写成平台键。
-func SessionTagPatch(keepalive bool) map[string]string {
-	if !keepalive {
-		return map[string]string{}
-	}
-	return map[string]string{KeySessionKeepalive: "1"}
-}
-
-// ComposerSelectionPatch 本尊会话覆盖环境里长任务应继承的选择键
-// （工作空间、模型、权限、插件字段、CWD 等）。不含提示词分段、keepalive、记忆路径、长任务模型池与轮询下标。
-func ComposerSelectionPatch(parent map[string]string) map[string]string {
-	out := map[string]string{}
-	for key, value := range parent {
-		if strings.TrimSpace(value) == "" {
-			continue
-		}
-		switch {
-		case IsPromptSectionKey(key), key == KeySessionKeepalive, key == KeyMemory,
-			key == KeySubtaskModelProviderID, key == KeySubtaskModelProviderRR:
-			continue
-		}
-		out[key] = value
-	}
-	return out
-}
-
-// ParseSubtaskModelProviderIDs 解析本尊长任务模型池：单 id、逗号分隔，或 JSON 字符串数组。
-func ParseSubtaskModelProviderIDs(raw string) []string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil
-	}
-	if strings.HasPrefix(raw, "[") {
-		var rows []any
-		if err := json.Unmarshal([]byte(raw), &rows); err == nil {
-			return dedupeSubtaskProviderIDs(stringListOf(rows))
-		}
-		var ids []string
-		if err := json.Unmarshal([]byte(raw), &ids); err == nil {
-			return dedupeSubtaskProviderIDs(ids)
-		}
-	}
-	parts := strings.Split(raw, ",")
-	return dedupeSubtaskProviderIDs(parts)
-}
-
-// FormatSubtaskModelProviderIDs 写入本尊环境：空串、单 id，或多个 id 的 JSON 数组。
-func FormatSubtaskModelProviderIDs(ids []string) string {
-	ids = dedupeSubtaskProviderIDs(ids)
-	switch len(ids) {
-	case 0:
-		return ""
-	case 1:
-		return ids[0]
-	default:
-		raw, err := json.Marshal(ids)
-		if err != nil {
-			return strings.Join(ids, ",")
-		}
-		return string(raw)
-	}
-}
-
-// NextSubtaskModelProvider 按轮询下标取池中下一个服务商，并给出写入本尊的下一轮下标。
-func NextSubtaskModelProvider(ids []string, rrRaw string) (providerID string, nextRR string) {
-	ids = dedupeSubtaskProviderIDs(ids)
-	if len(ids) == 0 {
-		return "", ""
-	}
-	rr := parseNonNegInt(rrRaw)
-	return ids[rr%len(ids)], strconv.Itoa(rr + 1)
-}
-
-// LongTaskEnvFromBot 长任务会话环境：继承本尊 composer 选择，写 keepalive，CWD 空时用 bot-{id}。
-// 本尊若配置了长任务模型池，按 KeySubtaskModelProviderRR 轮询取一个；parentPatch 推进下标，调用方写回本尊。
-func LongTaskEnvFromBot(parent map[string]string, botID string) (env map[string]string, parentPatch map[string]string) {
-	out := SessionTagPatch(true)
-	for key, value := range ComposerSelectionPatch(parent) {
-		out[key] = value
-	}
-	ids := ParseSubtaskModelProviderIDs(parent[KeySubtaskModelProviderID])
-	if sub, nextRR := NextSubtaskModelProvider(ids, parent[KeySubtaskModelProviderRR]); sub != "" {
-		out[KeyModelProviderID] = sub
-		out[KeyModelProtocol] = ""
-		out[KeyModelBaseURL] = ""
-		out[KeyModel] = ""
-		out[KeyModelAPIKey] = ""
-		out[KeyModelAuthToken] = ""
-		out[KeyContextWindow] = ""
-		parentPatch = map[string]string{KeySubtaskModelProviderRR: nextRR}
-	}
-	if strings.TrimSpace(out[KeyCWD]) == "" {
-		if cwd := AssistantCWD(botID); cwd != "" {
-			out[KeyCWD] = cwd
-		}
-	}
-	return out, parentPatch
-}
-
-func dedupeSubtaskProviderIDs(ids []string) []string {
-	out := make([]string, 0, len(ids))
-	seen := map[string]struct{}{}
-	for _, id := range ids {
-		id = strings.TrimSpace(id)
-		if id == "" {
-			continue
-		}
-		if _, ok := seen[id]; ok {
-			continue
-		}
-		seen[id] = struct{}{}
-		out = append(out, id)
-	}
-	return out
-}
-
-func stringListOf(rows []any) []string {
-	out := make([]string, 0, len(rows))
-	for _, row := range rows {
-		switch v := row.(type) {
-		case string:
-			out = append(out, v)
-		case json.Number:
-			out = append(out, v.String())
-		default:
-			out = append(out, fmt.Sprint(v))
-		}
-	}
-	return out
-}
-
-func parseNonNegInt(raw string) int {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return 0
-	}
-	n, err := strconv.Atoi(raw)
-	if err != nil || n < 0 {
-		return 0
-	}
-	return n
-}
-
-// modelSecretKey 模型凭据键：只进运行时的 RuntimeSpec.Model，不进任何环境视图。
-func modelSecretKey(key string) bool {
-	return key == KeyModelAPIKey || key == KeyModelAuthToken || key == KeyVoiceAPIKey
-}
-
-// ModelRecordKey 服务商目录的行指针。会话存储里留着，供设置页、syncModel 与语音回查；
-// 不进模型提示，也不进模型进程和工具环境。
-func ModelRecordKey(key string) bool {
-	switch key {
-	case KeyModelProviderID, KeySubtaskModelProviderID, KeySubtaskModelProviderRR:
-		return true
-	default:
-		return false
-	}
-}
-
-func dropModelRecordKeys(env map[string]string) {
-	for key := range env {
-		if ModelRecordKey(key) {
-			delete(env, key)
-		}
-	}
-}
-
-// holds 插件持有该能力；caller 为空串（用户）时为 false。
-func (b Bundle) holds(caller string, cap Capability) bool {
-	if caller == "" {
-		return false
-	}
-	p, err := b.Find(caller)
-	return err == nil && p.Has(cap)
-}
-
-// EnvOwner 键的归属插件（env.schema 声明了该键）；平台保留键与无人声明的键返回空串。
-func (b Bundle) EnvOwner(key string) string {
-	for _, p := range b.Plugins {
-		if p.Package.UI.EnvProp(key) != nil {
-			return p.Name()
-		}
-	}
-	return ""
-}
-
-// envProp 键在归属插件 env.schema 里的 schema；无人声明时返回 nil。
-func (b Bundle) envProp(key string) map[string]any {
-	for _, p := range b.Plugins {
-		if prop := p.Package.UI.EnvProp(key); prop != nil {
-			return prop
-		}
-	}
-	return nil
-}
-
-func isStructured(prop map[string]any) bool {
-	t := prop["type"]
-	return t == "array" || t == "object"
-}
-
-// sessionViewKey 已归属的键能否进入会话视图：非密钥、非 JSON 值。
-func (b Bundle) sessionViewKey(key string) bool {
-	prop := b.envProp(key)
-	return prop != nil && prop["x-secret"] != true && !isStructured(prop)
-}
-
 // ErrEnvWrite 环境变量写入被拒绝。
 type ErrEnvWrite struct {
 	Key    string
@@ -321,7 +66,7 @@ func (b Bundle) CheckEnvWrite(caller string, patch map[string]string) error {
 		}
 	}
 	for key := range patch {
-		if rule, reserved := ReservedKeys[key]; reserved {
+		if rule, reserved := envKeyRule(key); reserved {
 			switch {
 			case rule == reservedModel && !b.holds(caller, CapSessionModel):
 				return ErrEnvWrite{Key: key, Reason: "只能由声明了 " + string(CapSessionModel) + " 的插件写入"}
@@ -471,31 +216,6 @@ func (k *Kernel) WriteUserEnv(ctx context.Context, b Bundle, plugin string, patc
 	return k.store.PatchBotEnv(ctx, b.User, b.BotID, next)
 }
 
-// checkEnvType 值与 env.schema 声明的 type 一致；未声明 type 的键按字符串。
-func checkEnvType(key string, prop map[string]any, value any) error {
-	want, _ := prop["type"].(string)
-	if want == "" {
-		want = "string"
-	}
-	ok := false
-	switch value.(type) {
-	case string:
-		ok = want == "string"
-	case bool:
-		ok = want == "boolean"
-	case float64, json.Number:
-		ok = want == "number" || want == "integer"
-	case []any:
-		ok = want == "array"
-	case map[string]any:
-		ok = want == "object"
-	}
-	if !ok {
-		return ErrEnvWrite{Key: key, Reason: "须是 env.schema 声明的 " + want + " 类型"}
-	}
-	return nil
-}
-
 // stateReader 一次状态读取内缓存用户级环境。
 type stateReader struct {
 	k    *Kernel
@@ -533,32 +253,10 @@ func (s *stateReader) sessionEnv(ctx context.Context, stored map[string]string) 
 		}
 	}
 	for key, value := range stored {
-		_, reserved := ReservedKeys[key]
+		_, reserved := envKeyRule(key)
 		if reserved && !modelSecretKey(key) || !reserved && (s.b.sessionViewKey(key) || IsPromptSectionKey(key)) {
 			env[key] = value
 		}
 	}
 	return env, nil
-}
-
-// envString 用户级值在环境里的文本：字符串原样，数字与布尔按字面，数组与对象为紧凑 JSON。
-func envString(v any) string {
-	switch t := v.(type) {
-	case nil:
-		return ""
-	case string:
-		return t
-	case float64:
-		return strconv.FormatFloat(t, 'f', -1, 64)
-	case bool:
-		return strconv.FormatBool(t)
-	case json.Number:
-		return t.String()
-	default:
-		raw, err := json.Marshal(t)
-		if err != nil {
-			return ""
-		}
-		return string(raw)
-	}
 }

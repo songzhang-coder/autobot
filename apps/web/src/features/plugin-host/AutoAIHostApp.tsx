@@ -60,6 +60,7 @@ import {
 } from './sessionEnv'
 import { sessionEnvLoadFailureText } from './sessionEnvFailureText'
 import { permissionResponseFailureText } from './permissionResponseFailureText'
+import { remoteOpenFailureText } from './remoteOpenFailureText'
 import {
   readWorkSessionIdFromHash,
   syncWorkSessionHash,
@@ -118,7 +119,6 @@ import { consumePluginSettingsFocus } from './workspaceHostBridge'
 import {
   authIdentity,
   emptyBucket,
-  errorText,
   hostEntryView,
   selectedWorkspaceId,
   type SessionBucket,
@@ -846,7 +846,7 @@ export function AutoAIHostApp() {
           }).layout,
         )
       } catch (err) {
-        toast.error('打开远控失败：' + errorText(err))
+        toast.error(remoteOpenFailureText(err))
       }
     },
     [commitLayout, toast, views],
