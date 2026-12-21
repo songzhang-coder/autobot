@@ -1,20 +1,23 @@
 /**
  * 助手本尊 IM 面板的失败指引：
- *  - history：首次/翻页拉取历史消息失败
+ *  - history：首次拉取历史消息失败
+ *  - older：向上翻更早消息失败（过去被静默吞掉，滚动到顶部没有任何反馈）
  *  - media：附件/图片按路径读取 Blob 失败
  *
  * 过去两者都把后端原始错误直接显示在列表空态或附件卡片标题上，用户分不清是
  * 会话不存在、文件已被移除、权限问题还是网络/网关问题。
  */
-export type BotImFailureScope = 'history' | 'media'
+export type BotImFailureScope = 'history' | 'older' | 'media'
 
 const SCOPE_LABEL: Record<BotImFailureScope, string> = {
   history: '历史消息',
+  older: '更早消息',
   media: '附件',
 }
 
 const SCOPE_NEXT: Record<BotImFailureScope, string> = {
   history: '请返回列表重新打开该会话后重试；若仍失败请查看网关日志。',
+  older: '请稍后点「重试」继续向上翻；若仍失败请刷新会话后重试。',
   media: '请刷新会话后重试；若仍失败请确认附件仍在原路径。',
 }
 

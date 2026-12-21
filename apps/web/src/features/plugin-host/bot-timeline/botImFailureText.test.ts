@@ -52,3 +52,29 @@ describe('botImFailureText 兜底与限流（P79）', () => {
     expect(botImFailureText('history', '')).toContain('返回列表重新打开')
   })
 })
+
+// P84-A：向上翻更早的 IM 消息失败过去被静默吞掉（catch 后直接 return false），
+// 用户滚到顶部没有任何提示也不知道能重试。新增 older 口径给出「更早消息」原因与重试指引。
+describe('botImFailureText 翻更早消息(older)（P84）', () => {
+  it('older 口径给出更早消息标签与重试下一步', () => {
+    const text = botImFailureText('older', new Error('boom'))
+    expect(text).toContain('更早消息')
+    expect(text).toContain('重试')
+  })
+
+  it('older 口径对登录过期、限流、网络错误分别给出对应指引', () => {
+    const auth = botImFailureText('older', new Error('401 unauthorized'))
+    expect(auth).toContain('重新登录')
+    const rate = botImFailureText('older', new Error('429 too many requests'))
+    expect(rate).toContain('请求过于频繁')
+    expect(rate).toContain('重试')
+    const net = botImFailureText('older', new Error('Failed to fetch'))
+    expect(net).toContain('网络不可达')
+  })
+
+  it('older 口径空错误也有可行动作', () => {
+    const text = botImFailureText('older', '')
+    expect(text).toContain('未知错误')
+    expect(text).toContain('重试')
+  })
+})

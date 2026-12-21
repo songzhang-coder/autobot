@@ -144,7 +144,7 @@
 | `@types/react-dom` | 19.3.0 | web 开发依赖 | MIT |
 | `@vitejs/plugin-react` | 4.7.0 | web 开发依赖 | MIT |
 | `typescript` | 7.1.2 | web 开发依赖 | Apache-2.0 |
-| `vite` | 6.4.3 | web 开发依赖 | MIT |
+| `vite` | 6.4.6 | web 开发依赖 | MIT |
 | `@types/bun` | 1.5.0 | 根开发依赖 | MIT |
 | `typescript` | 7.1.2 | 根开发依赖 | Apache-2.0 |
 
