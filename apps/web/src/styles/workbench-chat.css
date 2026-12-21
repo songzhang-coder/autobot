@@ -136,6 +136,18 @@
       line-height: 1.4;
       opacity: 0.72;
     }
+    .workspace-mention-fallback {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      align-items: flex-start;
+      min-width: 0;
+    }
+    .workspace-mention-failure {
+      font-size: 12px;
+      line-height: 1.4;
+      color: #b42318;
+    }
     .chat-msg-user:has(.workspace-mentions.is-media-only) {
       background: transparent;
       padding: 0;

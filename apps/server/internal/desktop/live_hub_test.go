@@ -1,7 +1,9 @@
 package desktop
 
 import (
+	"context"
 	"encoding/binary"
+	"errors"
 	"testing"
 )
 
@@ -41,4 +43,20 @@ func TestLatestFrameReplaces(t *testing.T) {
 	if len(p.poke) != 1 {
 		t.Fatalf("poke queued %d", len(p.poke))
 	}
+}
+
+// P90-B：LiveLink 拆分到 live_link.go 后，关闭/空链路错误保持可判别（errors.Is），
+// 避免调用方只能比对英文文本。
+func TestLiveLinkClosedSentinel(t *testing.T) {
+	var l *LiveLink
+	if _, err := l.Act(context.Background(), 1, 1, 1, nil); !errors.Is(err, errLiveLinkClosed) {
+		t.Fatalf("nil link err = %v, want errLiveLinkClosed", err)
+	}
+	if got, ok := l.Latest(); ok || got.Seq != 0 {
+		t.Fatalf("nil latest = %+v ok=%v", got, ok)
+	}
+	if l.Poke() != nil || l.Preempt() != 0 {
+		t.Fatalf("nil link accessors should be zero")
+	}
+	l.Close()
 }

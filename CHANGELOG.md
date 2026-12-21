@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.87] - 2026-12-22
+
+Usability and structure batch: failed inline `@workspace` media previews in chat bubbles now explain the cause and next step in Chinese instead of silently falling back to a file card, and `internal/desktop/live_hub.go` was split with a live-link sibling while its function and exported sets stayed unchanged.
+
+### Usability
+
+- `workspaceMentionMediaFailureText()` (`apps/web/src/features/chat/workspaceMentionMediaFailureText.ts`, new 37 lines) maps a workspace media preview read failure onto a Chinese cause plus next step: 401 → 登录状态已失效，请重新登录后重试; 403 → 确认工作区权限或让发送方重新发送; 404 / missing file → 文件可能已被移动或删除，请刷新会话后重试或让发送方重新发送; 429 → 稍等约 1 分钟后重试; timeout → 检查网络后重试; network / fetch failed → 确认网关与网络状态后重试; 5xx → 服务暂时不可用，请稍后重试; unknown errors keep the raw text in the fallback, and blank errors never render `undefined`.
+- `WorkspaceMentionBody.tsx` (102 → 120 lines) now remembers the last read error and, when an image/video/audio preview fails in both workspace scopes, renders the existing file card plus an alert line with `workspaceMentionMediaFailureText(reason)`; previously the failure was swallowed and only the file card appeared with no reason or next step. `workbench-chat.css` adds the fallback block and failure text styles.
+- `workspaceMentionMediaFailureText.test.ts` (new 56 lines / 7 tests / 20 assertions) went red first (`Cannot find module './workspaceMentionMediaFailureText'`, 0 pass / 1 fail / 1 error) then green (7 pass / 0 fail / 20 expect); the full web suite is 763 pass / 9 skip / 0 fail (2483 expect, 772 tests / 142 files), i.e. +7 tests over the 756-pass baseline, with `tsc` clean.
+
+### Changed
+
+- Structure: `apps/server/internal/desktop/live_hub.go` **462 → 329 lines**; the `LiveLink` accessors/actions and frame parsing helpers moved to `live_link.go` (145 lines). A new `errLiveLinkClosed` sentinel replaces the inline `live link closed` error so callers can use `errors.Is`. The function set is unchanged (24 = 24) and exported functions remain 11 = 11; `live_hub_test.go` grew from 44 to 62 lines with a sentinel regression test (red first on undefined `errLiveLinkClosed`, then green). `gofmt -l` empty, `go vet` ok, and `go test -count=1 ./...` in `apps/server` is 36 ok packages (47 packages total, 11 with no test files, 0 failed).
+- Dependencies: no upgrades this batch. `bun audit` reports no vulnerabilities (180 packages); `bun outdated` only offers a prerelease (`@vscode/codicons` 0.0.46-24) and majors (`vite` 8, `@vitejs/plugin-react` 6) that are out of scope for a patch batch. Open issues 4 (#14–#17) / PR 0 untouched; Dependabot alerts and traffic APIs returned 403 and are reported as-is.
+- Docs: version pins, quickstart / self-hosting / demo / roadmap examples and README (zh/en) updated to v0.2.87 (`pubspec.yaml` is `0.2.87+81`); bug report template placeholder bumped to `v0.2.87`. `docs/faq.md` (zh/en troubleshooting tables) gained a row explaining an inline `@workspace` media preview failure and its next steps.
+
 ## [0.2.86] - 2026-12-22
 
 Usability and structure batch: failed cloud-desktop fleet panel actions (add node, drain, retire, pull image) now show a Chinese cause plus next step instead of the raw server error, and `internal/common/store/session_events.go` was split with a session-lifecycle sibling while its function and exported sets stayed unchanged.
