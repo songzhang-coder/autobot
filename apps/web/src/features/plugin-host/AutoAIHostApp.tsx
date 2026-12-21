@@ -58,6 +58,7 @@ import {
   fetchSessionOverrideEnv,
   mergeFetchedSessionEnv,
 } from './sessionEnv'
+import { sessionEnvLoadFailureText } from './sessionEnvFailureText'
 import {
   readWorkSessionIdFromHash,
   syncWorkSessionHash,
@@ -497,7 +498,7 @@ export function AutoAIHostApp() {
         setEnvReadyBySession((prev) => (prev[sid] ? prev : { ...prev, [sid]: true }))
       })
       .catch((error) => {
-        toast.error('加载会话环境失败：' + errorText(error))
+        toast.error(sessionEnvLoadFailureText(error))
       })
       .finally(() => {
         envFetchInflightRef.current.delete(sid)

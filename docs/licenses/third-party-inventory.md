@@ -2,7 +2,7 @@
 
 > **非法律意见声明**：本文件是工程侧对依赖清单的自动化汇总与初步分类，**不构成法律意见**，也不能替代针对具体分发方式（源码、二进制、镜像、移动端安装包）或司法辖区的专业法律意见。已完成工程合规自查结论，见文末「合规自查结论与分发义务」及仓库根 `NOTICE`；如有具体专利、出口或再分发疑问，请咨询专业律师。
 
-- 基线：`fa42774e9a0c6c5d4d3ee155846ef651d1587307`（`fa42774`，v0.2.20 之后），2026-12-20 P58 复扫更新（Go 间接依赖新增 `testify`、`go.yaml.in/yaml/v3` 并更新版本；Bun 直接依赖版本对齐当前 `bun.lock`）（Cargo.lock：`apple-cf` 0.12.0、`cpal` 0.18.2、`screencapturekit` 12.0.2；Bun：TypeScript 7.0.2、react-router-dom 7.18.7；Go 与 Flutter 依赖无变化）。
+- 基线：`078560139367d692e0c06bb8e4ead7a04b7e2785`（2026-12-21 P72 复核，v0.2.70 发布前的依赖扫描）：Go 12 项（6 直接 + 6 间接）、Cargo 直接依赖 26 行、Bun 直接依赖 14 行、Flutter 锁 60 条（hosted 56 + sdk 4）与当前 `apps/server/go.mod` / `apps/runtime/Cargo.lock` / `bun.lock` / `apps/mobile/pubspec.lock` 逐项比对一致（Bun：TypeScript 7.1.2、react-router-dom 7.18.8、`@types/react` 19.3.4；Go 与 Flutter 依赖无变化）。2026-12-20 P58 曾补入 Go 间接依赖 `testify`、`go.yaml.in/yaml/v3` 并更新 Cargo/Bun 版本（`apple-cf` 0.12.0、`cpal` 0.18.2、`screencapturekit` 12.0.2）。
 - 范围：`apps/runtime/Cargo.lock`（Rust）、`apps/server/go.mod` / `go.sum`（Go）、`apps/web/package.json` 与根 `package.json` / `bun.lock`（Bun/JS）、`apps/mobile/pubspec.yaml` / `pubspec.lock`（Flutter 移动端）。
 - 不在本表范围：构建机工具链与 SDK 本身（Go/Bun/Rust/Flutter SDK/Android SDK/Gradle 等；Flutter SDK/引擎声明见 Flutter 章节提示）、用户自行安装的 Cursor CLI 等专有二进制。
 - 本文件只保留汇总结论；自动生成的逐包全文（HTML/CSV）体积较大，不提交到仓库，按 [README.md](README.md) 的命令在本地重现。

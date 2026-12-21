@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.70] - 2026-12-21
+
+Usability and structure batch: the host session-environment load and plugin session-environment write paths now explain failures in Chinese with a next step, and the workspace/terminal forwarding plus prompt-cancel bookkeeping moved out of `channel/manager.go` without changing exported behavior.
+
+### Usability
+
+- 宿主「加载会话环境失败」与插件页「插件 X 写会话环境失败」不再直接拼接 `errorText(error)`：新增 `sessionEnvFailureText.ts`（`apps/web/src/features/plugin-host/sessionEnvFailureText.ts`，72 行，导出 `sessionEnvLoadFailureText()` / `pluginSessionEnvWriteFailureText()`），区分网络不可达或超时（确认网关进程在运行、网络可达后刷新重试）、登录状态失效（重新登录）、插件越权或键归属校验失败（确认该键已在插件 `env.schema` 中声明并启用对应插件）、会话不存在或已结束（重新选择会话后再打开插件）、会话终端或网关 5xx（确认工作环境在线后重试），兜底保留原文并提示刷新页面与查看网关日志；`AutoAIHostApp.tsx`（1126 行）与 `HostPluginPane.tsx`（209 行）两处接线。
+- 新增 `sessionEnvFailureText.test.ts`（6 测 / 20 断言），先红后绿；`bun x tsc --noEmit` 通过；相关目录（`src/features/plugin-host`）复跑 328 测 / 60 文件通过（1032 断言）。
+
+### Changed
+
+- Structure: `apps/server/internal/channel/manager.go` 563 → 422 行，拆出 `manager_workspace_host.go`（100 行）与 `manager_prompt_cancel.go`（57 行）：工作环境/终端转发（`DesktopManager`、`LinuxHost`、`EnsureWorkspace`、`Ensure`、`EnsureDevice`、`EnsurePlatformDesktop`、`AllocateBotPublishPort`、`ReleaseWorkspace`、`Release`、`OnlineTerminals`、`TerminalLabel`、`SetProvisioner`）与 prompt 取消登记（`registerPromptCancel`、`unregisterPromptCancel`、`cancelActivePrompt`）独立成文件，导出符号集合不变（108 = 108，diff 0）；新增 `manager_workspace_host_test.go`（57 行，3 个测试）与 `manager_prompt_cancel_test.go`（47 行，1 个测试），`gofmt -l` 空、`go vet`、`go test ./internal/...`（34 个包 ok）全绿，并在 `env -i` 下复跑通过。
+- 合规：许可清单与当前锁文件逐项核对一致（Cargo.lock 370 包 / 直接依赖 26 行、Go 12 项、Bun 直接依赖 14 行、Flutter 锁 60 条 = hosted 56 + sdk 4，mismatches 0），`docs/licenses/third-party-inventory.md` 基线复核到 v0.2.70 发布前（修正 TypeScript 7.1.2 / react-router-dom 7.18.8 版本说明）。
+
+### Docs
+
+- 版本钉与 quickstart / self-hosting / demo / roadmap 示例、README 中英最新动态更新到 v0.2.70（21 个版本钉文件，`pubspec.yaml` 为 `0.2.70+64`）。
+
 ## [0.2.69] - 2026-12-21
 
 Usability and structure batch: the plugin-host login page and voice call now explain failures in Chinese with a next step, and the realtime payload helpers moved out of `botruntime/realtime_driver.go` without changing exported behavior.

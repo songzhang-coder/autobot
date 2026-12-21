@@ -24,7 +24,7 @@ services:
       args:
         # 镜像内置 runtime 的版本（默认与仓库版本一致）；离线/内网可先用
         # scripts/fetch-runtime-for-docker.sh 预置 docker/runtime/<platform>/ 再 build。
-        RUNTIME_VERSION: "${AUTOBOT_RUNTIME_VERSION:-0.2.69}"
+        RUNTIME_VERSION: "${AUTOBOT_RUNTIME_VERSION:-0.2.70}"
     ports:
       - "${AUTOBOT_PORT:-8765}:8765"
     environment:

@@ -4,7 +4,8 @@ import type { ContextUsage } from '@/features/chat/contextUsage'
 import type { PluginViewContribution } from '@/features/plugins/contributionHost'
 import { findSessionOwnerBot, isBotMigratingForSession } from './hostSessionOwner'
 import { patchSessionEnv } from './sessionEnv'
-import { emptyBucket, errorText, selectedWorkspaceId, type SessionBucket } from './autoAIHostAppModel'
+import { emptyBucket, selectedWorkspaceId, type SessionBucket } from './autoAIHostAppModel'
+import { pluginSessionEnvWriteFailureText } from './sessionEnvFailureText'
 import type { ContentContext } from './contentFetch'
 import type { HostTab } from './hostContentTabs'
 import { botTasksOf, type BotListItem } from './botListApi'
@@ -196,7 +197,7 @@ export function HostPluginPane(props: HostPluginPaneProps) {
             try {
               await patchSessionEnv(paneSid, next, caller)
             } catch (error) {
-              toast.error(`插件 ${caller} 写会话环境失败：${errorText(error)}`)
+              toast.error(pluginSessionEnvWriteFailureText(caller, error))
               throw error
             }
             onEnvPatched(paneSid, next)
