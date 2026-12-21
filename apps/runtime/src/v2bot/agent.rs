@@ -298,6 +298,7 @@ mod tests {
             history_limit: 40,
             tool_rounds: 2,
             daemon: super::super::config::DaemonConfig::default(),
+            outbox: super::super::outbox::OutboxConfig::default(),
             bots: Vec::new(),
             llm: super::super::config::LlmConfig {
                 base_url: "https://a".into(),

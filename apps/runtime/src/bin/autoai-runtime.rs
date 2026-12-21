@@ -556,6 +556,7 @@ fn print_usage() {
     eprintln!("  --v2-init --config PATH [--bot-id ID] [--model MODEL] [--force]  生成不含密钥的 v2bot 配置模板");
     eprintln!("  --v2-check-config --config PATH  校验 v2bot 配置并打印脱敏摘要");
     eprintln!("  --v2-daemon --config PATH        前台常驻：同步配置 bots → 单进程锁 → 恢复 → 定时调度");
+    eprintln!("  --v2-outbox status|dump|ack|prune --config PATH [--limit N] [--status S] [--ids a,b]  离线发件箱状态/导出/确认/裁剪");
   }
 }
 
@@ -570,6 +571,14 @@ struct CliOptions {
   model: Option<String>,
   #[cfg(feature = "v2-bot")]
   force: bool,
+  #[cfg(feature = "v2-bot")]
+  outbox_action: Option<String>,
+  #[cfg(feature = "v2-bot")]
+  outbox_limit: Option<usize>,
+  #[cfg(feature = "v2-bot")]
+  outbox_status: Option<String>,
+  #[cfg(feature = "v2-bot")]
+  outbox_ids: Option<Vec<i64>>,
 }
 
 fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
@@ -620,6 +629,48 @@ fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
       }
       #[cfg(feature = "v2-bot")]
       "--force" => out.force = true,
+      #[cfg(feature = "v2-bot")]
+      "--v2-outbox" => {
+        out.command = Some(arg.to_string());
+        if let Some(next) = args.get(i + 1) {
+          if !next.starts_with("--") {
+            out.outbox_action = Some(next.clone());
+            i += 1;
+          }
+        }
+      }
+      #[cfg(feature = "v2-bot")]
+      "--limit" => {
+        i += 1;
+        let Some(value) = args.get(i).and_then(|s| s.trim().parse::<usize>().ok()) else {
+          return Err("--limit requires a non-negative integer".into());
+        };
+        out.outbox_limit = Some(value);
+      }
+      #[cfg(feature = "v2-bot")]
+      "--status" => {
+        i += 1;
+        let Some(value) = args.get(i).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+          return Err("--status requires a value".into());
+        };
+        out.outbox_status = Some(value.to_string());
+      }
+      #[cfg(feature = "v2-bot")]
+      "--ids" => {
+        i += 1;
+        let Some(value) = args.get(i).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+          return Err("--ids requires comma separated ids".into());
+        };
+        let mut ids = Vec::new();
+        for part in value.split(',') {
+          let id = part
+            .trim()
+            .parse::<i64>()
+            .map_err(|_| "--ids requires comma separated integers".to_string())?;
+          ids.push(id);
+        }
+        out.outbox_ids = Some(ids);
+      }
       "--help" | "-h" | "--version" | "--grant-rc" | "--grant-rc-ax" | "--grant-rc-screen"
       | "--check-rc-ax" | "--check-rc-screen" | "--smoke-computer" | "--smoke-chrome" | "--uninstall" => {
         if i + 1 != args.len() {
@@ -632,6 +683,118 @@ fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
     i += 1;
   }
   Ok(out)
+}
+
+#[cfg(feature = "v2-bot")]
+fn dispatch_outbox(cli: &CliOptions) -> ! {
+  use autoai_runtime::v2bot::{config::V2BotConfig, db::Db, outbox};
+
+  let Some(path) = cli.config.as_deref() else {
+    eprintln!("autoai-runtime: --v2-outbox requires --config PATH");
+    std::process::exit(2);
+  };
+  let Some(action) = cli.outbox_action.as_deref() else {
+    eprintln!("autoai-runtime: --v2-outbox 缺少动作词（支持 status|dump|ack|prune）");
+    std::process::exit(2);
+  };
+  if !matches!(action, "status" | "dump" | "ack" | "prune") {
+    eprintln!("autoai-runtime: --v2-outbox 动作词非法: {action}（支持 status|dump|ack|prune）");
+    std::process::exit(2);
+  }
+  let cfg = match V2BotConfig::load_from_file_lenient(std::path::Path::new(path), false) {
+    Ok(Some(cfg)) => cfg,
+    Ok(None) => {
+      eprintln!("autoai-runtime: --v2-outbox 配置缺少 v2bot 段: {path}");
+      std::process::exit(2);
+    }
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-outbox 读取配置失败: {err}");
+      std::process::exit(2);
+    }
+  };
+  let db = match Db::open(&cfg.db_path) {
+    Ok(db) => db,
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-outbox 打开本地库失败: {err}");
+      std::process::exit(1);
+    }
+  };
+  let now = autoai_runtime::v2bot::now_secs();
+  match action {
+    "status" => {
+      let summary = match outbox::summary(&db) {
+        Ok(s) => s,
+        Err(err) => {
+          eprintln!("autoai-runtime: --v2-outbox status 失败: {err}");
+          std::process::exit(1);
+        }
+      };
+      println!(
+        "outbox: pending={} sent={} failed={}",
+        summary.pending, summary.sent, summary.failed
+      );
+      match summary.oldest_pending_at {
+        Some(ts) => println!(
+          "oldest_pending_at={ts} ({})",
+          autoai_runtime::v2bot::format_ts(ts)
+        ),
+        None => println!("oldest_pending_at=-"),
+      }
+      let histogram: Vec<String> = summary
+        .attempts_histogram
+        .iter()
+        .map(|(attempts, count)| format!("{attempts}={count}"))
+        .collect();
+      println!("attempts: {}", histogram.join(" "));
+      std::process::exit(0);
+    }
+    "dump" => {
+      let limit = cli
+        .outbox_limit
+        .unwrap_or(cfg.outbox.batch_size)
+        .clamp(1, 10_000);
+      match outbox::export_jsonl(&db, cli.outbox_status.as_deref(), limit) {
+        Ok(text) => {
+          print!("{text}");
+          std::process::exit(0);
+        }
+        Err(err) => {
+          eprintln!("autoai-runtime: --v2-outbox dump 失败: {err}");
+          std::process::exit(1);
+        }
+      }
+    }
+    "ack" => {
+      let Some(ids) = cli.outbox_ids.as_deref() else {
+        eprintln!("autoai-runtime: --v2-outbox ack 需要 --ids id1,id2");
+        std::process::exit(2);
+      };
+      match outbox::mark_sent(&db, ids, now) {
+        Ok(n) => {
+          println!("acked={n}");
+          std::process::exit(0);
+        }
+        Err(err) => {
+          eprintln!("autoai-runtime: --v2-outbox ack 失败: {err}");
+          std::process::exit(1);
+        }
+      }
+    }
+    "prune" => match outbox::prune(&db, &cfg.outbox, now) {
+      Ok(n) => {
+        println!("pruned={n}");
+        std::process::exit(0);
+      }
+      Err(err) => {
+        eprintln!("autoai-runtime: --v2-outbox prune 失败: {err}");
+        std::process::exit(1);
+      }
+    },
+    other => {
+      eprintln!("autoai-runtime: --v2-outbox 动作词非法: {other}（支持 status|dump|ack|prune）");
+      std::process::exit(2);
+    }
+  }
 }
 
 fn dispatch_cli(command: &str, cli: &CliOptions) -> ! {
@@ -774,6 +937,10 @@ fn dispatch_cli(command: &str, cli: &CliOptions) -> ! {
           std::process::exit(1);
         }
       }
+    }
+    #[cfg(feature = "v2-bot")]
+    "--v2-outbox" => {
+      dispatch_outbox(cli);
     }
     #[cfg(feature = "v2-bot")]
     "--v2-daemon" => {
@@ -997,6 +1164,22 @@ mod tests {
     let cli = parse_cli(&args(&["--config", "/tmp/c.json", "--v2-daemon"])).unwrap();
     assert_eq!(cli.command.as_deref(), Some("--v2-daemon"));
     assert!(parse_cli(&args(&["--bot-id"])).is_err());
+
+    let cli = parse_cli(&args(&[
+      "--v2-outbox", "dump", "--limit", "2", "--status", "pending", "--ids", "1,2", "--config", "/tmp/c.json",
+    ]))
+    .unwrap();
+    assert_eq!(cli.command.as_deref(), Some("--v2-outbox"));
+    assert_eq!(cli.outbox_action.as_deref(), Some("dump"));
+    assert_eq!(cli.outbox_limit, Some(2));
+    assert_eq!(cli.outbox_status.as_deref(), Some("pending"));
+    assert_eq!(cli.outbox_ids.as_deref(), Some(&[1, 2][..]));
+    // 非法/缺失动作词不在 parse 阶段吞掉，交由 dispatch 以退出码 2 + 中文错误处理。
+    let cli = parse_cli(&args(&["--v2-outbox", "bogus", "--config", "/tmp/c.json"])).unwrap();
+    assert_eq!(cli.outbox_action.as_deref(), Some("bogus"));
+    let cli = parse_cli(&args(&["--v2-outbox", "--config", "/tmp/c.json"])).unwrap();
+    assert_eq!(cli.outbox_action, None);
+    assert!(parse_cli(&args(&["--v2-outbox", "ack", "--ids", "1,x"])).is_err());
   }
 
   #[test]

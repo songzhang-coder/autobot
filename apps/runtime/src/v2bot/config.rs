@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::cron::{self, CronEntry};
+use super::outbox::OutboxConfig;
 use super::{V2Error, V2Result};
 
 pub const DEFAULT_DB_PATH: &str = "~/.local/share/autobot/runtime-v2.db";
@@ -81,6 +82,8 @@ pub struct V2BotConfig {
     pub history_limit: i64,
     pub tool_rounds: usize,
     pub daemon: DaemonConfig,
+    /// 离线发件箱运维参数（M2.3）：批量/裁剪/重试上限与退避。
+    pub outbox: OutboxConfig,
     pub bots: Vec<BotConfig>,
     pub llm: LlmConfig,
 }
@@ -175,6 +178,7 @@ impl V2BotConfig {
             .unwrap_or(DEFAULT_TOOL_ROUNDS);
 
         let daemon = parse_daemon(section.get("daemon"))?;
+        let outbox = parse_outbox(section.get("outbox"))?;
         let bots = parse_bots(section.get("bots"))?;
 
         let llm_section = section.get("llm").cloned().unwrap_or(Value::Null);
@@ -203,6 +207,7 @@ impl V2BotConfig {
             history_limit,
             tool_rounds,
             daemon,
+            outbox,
             bots,
             llm,
         }))
@@ -238,6 +243,36 @@ fn parse_daemon(section: Option<&Value>) -> V2Result<DaemonConfig> {
         daemon.retry_backoff_sec = v.clamp(10, 3600);
     }
     Ok(daemon)
+}
+
+/// `v2bot.outbox`（M2.3）：缺省用默认值；越界值按固定范围收敛并保持可用。
+fn parse_outbox(section: Option<&Value>) -> V2Result<OutboxConfig> {
+    let mut outbox = OutboxConfig::default();
+    let Some(value) = section else {
+        return Ok(outbox);
+    };
+    if value.is_null() {
+        return Ok(outbox);
+    }
+    let Some(obj) = value.as_object() else {
+        return Err(V2Error::Config("v2bot.outbox must be an object".into()));
+    };
+    if let Some(v) = obj.get("batchSize").and_then(Value::as_u64) {
+        outbox.batch_size = (v as usize).clamp(1, 1000);
+    }
+    if let Some(v) = obj.get("maxRows").and_then(Value::as_u64) {
+        outbox.max_rows = (v as usize).min(1_000_000);
+    }
+    if let Some(v) = obj.get("retentionDays").and_then(Value::as_u64) {
+        outbox.retention_days = v.clamp(1, 3650);
+    }
+    if let Some(v) = obj.get("maxAttempts").and_then(Value::as_u64) {
+        outbox.max_attempts = (v as i64).clamp(1, 20);
+    }
+    if let Some(v) = obj.get("backoffSec").and_then(Value::as_u64) {
+        outbox.backoff_sec = v.clamp(1, 86_400);
+    }
+    Ok(outbox)
 }
 
 fn parse_bots(section: Option<&Value>) -> V2Result<Vec<BotConfig>> {
@@ -530,6 +565,37 @@ mod tests {
             .to_string();
         assert!(err.contains("model") || err.contains("apiKey"), "{err}");
         assert!(!err.contains("sk-"));
+    }
+
+    #[test]
+    fn outbox_defaults_and_clamps() {
+        let root = json!({"v2bot": {"enabled": false}});
+        let cfg = V2BotConfig::from_value(&root, false).unwrap().unwrap();
+        assert_eq!(cfg.outbox, OutboxConfig::default());
+        assert_eq!(cfg.outbox.retention_days, 7);
+        assert_eq!(cfg.outbox.max_rows, 10_000);
+
+        let root = json!({"v2bot": {"enabled": false, "outbox": {
+            "batchSize": 0, "maxRows": 9_999_999, "retentionDays": 0,
+            "maxAttempts": 99, "backoffSec": 0
+        }}});
+        let cfg = V2BotConfig::from_value(&root, false).unwrap().unwrap();
+        assert_eq!(cfg.outbox.batch_size, 1);
+        assert_eq!(cfg.outbox.max_rows, 1_000_000);
+        assert_eq!(cfg.outbox.retention_days, 1);
+        assert_eq!(cfg.outbox.max_attempts, 20);
+        assert_eq!(cfg.outbox.backoff_sec, 1);
+
+        let root = json!({"v2bot": {"enabled": false, "outbox": {
+            "batchSize": 2, "maxAttempts": 3, "backoffSec": 45
+        }}});
+        let cfg = V2BotConfig::from_value(&root, false).unwrap().unwrap();
+        assert_eq!(cfg.outbox.batch_size, 2);
+        assert_eq!(cfg.outbox.max_attempts, 3);
+        assert_eq!(cfg.outbox.backoff_sec, 45);
+
+        let root = json!({"v2bot": {"enabled": false, "outbox": []}});
+        assert!(V2BotConfig::from_value(&root, false).is_err());
     }
 
     #[test]
