@@ -87,6 +87,7 @@ fn t2_restart_recovery_marks_orphan_run() {
 fn t3_tool_round_feeds_file_content_back() {
     let ws = workspace("t3-ws");
     std::fs::write(ws.join("note.txt"), "工作区里的待办：写报告\n").expect("write note");
+    std::fs::write(ws.join("MEMORY.md"), "工作区记忆：先写报告再休息").expect("write memory");
     let mock = MockLlm::start(vec![
         json!({"choices": [{"message": {"role": "assistant", "content": null, "tool_calls": [
             {"id": "call_1", "type": "function", "function": {"name": "read_file", "arguments": "{\"path\":\"note.txt\"}"}}
@@ -108,8 +109,20 @@ fn t3_tool_round_feeds_file_content_back() {
         second_text.contains("写报告"),
         "tool result not fed back: {second_text}"
     );
-    // M2.4：默认策略暴露 read/write/list/stat，不暴露默认关闭的 exec。
+    // M2.5：system 提示含 bot 名/ID、workspace 与 MEMORY.md 记忆。
     let (_, first) = mock.request(0);
+    let system = first["messages"][0]["content"]
+        .as_str()
+        .expect("system prompt");
+    for want in [
+        "test bot",
+        "bot-test",
+        ws.to_string_lossy().as_ref(),
+        "工作区记忆：先写报告再休息",
+    ] {
+        assert!(system.contains(want), "system missing {want:?}: {system}");
+    }
+    // M2.4：默认策略暴露 read/write/list/stat，不暴露默认关闭的 exec。
     let tool_names: Vec<&str> = first["tools"]
         .as_array()
         .expect("tools")

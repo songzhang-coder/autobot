@@ -541,6 +541,8 @@ mod tests {
             daemon: super::super::config::DaemonConfig::default(),
             outbox: super::super::outbox::OutboxConfig::default(),
             tools: super::super::tools::ToolPolicy::new("/tmp"),
+            context: super::super::context::ContextPolicy::default(),
+            memory_file: "MEMORY.md".into(),
             bots: Vec::new(),
             llm: super::super::config::LlmConfig {
                 base_url: "https://a".into(),

@@ -3,12 +3,14 @@
 use serde_json::{json, Value};
 
 use super::config::V2BotConfig;
-use super::db::{BotRow, Db, MessageRow};
+use super::context;
+use super::db::{BotRow, Db};
 use super::llm::{self, ChatMessage, ChatRequest, ToolCall};
 use super::tools;
-use super::{format_ts, V2Error, V2Result};
+use super::{V2Error, V2Result};
 
-pub const TOOL_RESULT_MAX_CHARS: usize = 4_000;
+/// M1 的工具结果字符上限常量（M2.5 起实际取 `v2bot.context.toolResultChars`，默认同值）。
+pub const TOOL_RESULT_MAX_CHARS: usize = context::DEFAULT_TOOL_RESULT_CHARS;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WakeOutcome {
@@ -17,37 +19,6 @@ pub struct WakeOutcome {
     pub rounds: usize,
     pub tool_calls: usize,
     pub model: String,
-}
-
-pub fn build_system_prompt(bot: &BotRow, cfg: &V2BotConfig, now: i64) -> String {
-    format!(
-        "你是常驻 autobot（bot「{}」），不是一次性助手。\n当前是定时唤醒（{}）。\n工作区：{}\n\
-         需要查看文件时调用 read_file；没有可做的事就简短说明本轮做了什么，不要编造。",
-        if bot.name.is_empty() {
-            &bot.bot_id
-        } else {
-            &bot.name
-        },
-        format_ts(now),
-        cfg.workspace_root
-    )
-}
-
-pub fn messages_from_history(history: &[MessageRow]) -> Vec<ChatMessage> {
-    let mut out = Vec::with_capacity(history.len());
-    for m in history {
-        let calls = m
-            .tool_calls
-            .as_deref()
-            .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
-        out.push(ChatMessage {
-            role: m.role.clone(),
-            content: m.content.clone(),
-            tool_calls: calls,
-            tool_call_id: m.tool_call_id.clone(),
-        });
-    }
-    out
 }
 
 /// 跑一轮唤醒。成功返回 outcome；失败让调用方标记 `wake_runs` 并写 outbox。
@@ -59,9 +30,15 @@ pub fn run_wake(
     wake_id: &str,
     now: i64,
 ) -> V2Result<WakeOutcome> {
+    // 首轮 fallback 标题：取 wake_text 前 titleMaxChars 字符；为空用 bot 名 + " 会话"。
+    let title = context::fallback_title(bot, wake_text, cfg.context.title_max_chars);
     let session_id = match db.latest_session(&bot.bot_id)? {
-        Some(s) => s,
-        None => db.create_session(&bot.bot_id, now)?,
+        Some(s) => {
+            // 调度器可能已先建了空标题会话；这里只在标题为空时补上 fallback 标题。
+            db.set_session_title_if_empty(&s, &title)?;
+            s
+        }
+        None => db.create_session_with_title(&bot.bot_id, &title, now)?,
     };
     db.touch_session(&session_id, now)?;
     db.insert_message(
@@ -74,13 +51,11 @@ pub fn run_wake(
         now,
     )?;
 
-    let history = db.messages_tail(&session_id, cfg.history_limit)?;
+    // system 提示 + 历史窗口（显式 context → 字符预算；缺省 → M1 historyLimit）。
+    let (system, history) = context::build_context(db, cfg, bot, &session_id, now)?;
     let mut messages = Vec::with_capacity(history.len() + 1);
-    messages.push(ChatMessage::text(
-        "system",
-        &build_system_prompt(bot, cfg, now),
-    ));
-    messages.extend(messages_from_history(&history));
+    messages.push(ChatMessage::text("system", &system));
+    messages.extend(history);
 
     let model = if bot.model.trim().is_empty() {
         cfg.llm.model.clone()
@@ -144,7 +119,7 @@ pub fn run_wake(
         messages.push(assistant);
         for call in &resp.tool_calls {
             let result = tools::run_tool(&cfg.tools, &call.name, &call.arguments)
-                .map(|s| truncate_chars(&s, TOOL_RESULT_MAX_CHARS))
+                .map(|s| truncate_chars(&s, cfg.context.tool_result_chars))
                 .unwrap_or_else(|e| format!("ERROR: {e}"));
             db.insert_message(
                 &session_id,
@@ -208,6 +183,7 @@ fn finish_turn(
         Some(wake_id),
         now,
     )?;
+    db.touch_session(session_id, now)?;
     let payload = json!({
         "messageId": message_id,
         "sessionId": session_id,
@@ -265,6 +241,7 @@ pub fn wake_failure_payload(bot: &BotRow, session_id: &str, wake_id: &str, err: 
 
 #[cfg(test)]
 mod tests {
+    use super::super::db::MessageRow;
     use super::*;
 
     fn bot() -> BotRow {
@@ -300,6 +277,8 @@ mod tests {
             daemon: super::super::config::DaemonConfig::default(),
             outbox: super::super::outbox::OutboxConfig::default(),
             tools: super::super::tools::ToolPolicy::new("/tmp/ws"),
+            context: context::ContextPolicy::default(),
+            memory_file: "MEMORY.md".into(),
             bots: Vec::new(),
             llm: super::super::config::LlmConfig {
                 base_url: "https://a".into(),
@@ -308,8 +287,9 @@ mod tests {
                 timeout_sec: 60,
             },
         };
-        let prompt = build_system_prompt(&bot(), &cfg, 1_797_814_800);
+        let prompt = context::build_system_prompt(&bot(), &cfg, 1_797_814_800);
         assert!(prompt.contains("小助手"));
+        assert!(prompt.contains("bot-1"));
         assert!(prompt.contains("/tmp/ws"));
         assert!(prompt.contains("2026-12-21"));
     }
@@ -323,6 +303,7 @@ mod tests {
                 content: "hi".into(),
                 tool_calls: None,
                 tool_call_id: None,
+                char_count: 2,
             },
             MessageRow {
                 id: 2,
@@ -330,9 +311,10 @@ mod tests {
                 content: "file".into(),
                 tool_calls: None,
                 tool_call_id: Some("call_1".into()),
+                char_count: 4,
             },
         ];
-        let msgs = messages_from_history(&history);
+        let msgs = context::messages_from_history(&history);
         assert_eq!(msgs[0].role, "user");
         assert_eq!(msgs[1].tool_call_id.as_deref(), Some("call_1"));
     }

@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::{V2Error, V2Result};
 
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -104,12 +104,25 @@ ALTER TABLE outbox ADD COLUMN last_error TEXT;
 CREATE INDEX IF NOT EXISTS idx_outbox_due ON outbox(status, next_attempt_at, id);
 "#;
 
-/// 按版本顺序执行的迁移表；新库执行 1+2+3+4，旧库只执行缺的版本。
+/// M2.5：schema v4 → v5，会话标题来源/最近轮次时间、消息字符数与按 bot 的会话索引。
+///
+/// 迁移时用 SQLite `length()` 回填旧行 `messages.char_count = length(content)`；
+/// 查询侧对仍为 0 的旧行继续回退 `content` 字符数。
+pub const MIGRATION_V5_SQL: &str = r#"
+ALTER TABLE sessions ADD COLUMN title_source TEXT NOT NULL DEFAULT 'fallback';
+ALTER TABLE sessions ADD COLUMN last_turn_at INTEGER;
+ALTER TABLE messages ADD COLUMN char_count INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_sessions_bot ON sessions(bot_id, updated_at DESC);
+UPDATE messages SET char_count = length(content);
+"#;
+
+/// 按版本顺序执行的迁移表；新库执行 1+2+3+4+5，旧库只执行缺的版本。
 pub const MIGRATIONS: &[(i64, &str)] = &[
     (1, SCHEMA_SQL),
     (2, MIGRATION_V2_SQL),
     (3, MIGRATION_V3_SQL),
     (4, MIGRATION_V4_SQL),
+    (5, MIGRATION_V5_SQL),
 ];
 
 const BOT_COLUMNS: &str = "bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source, sleep_until, sleep_text, next_retry_at, retry_count, last_wake_at";
@@ -199,6 +212,22 @@ pub struct MessageRow {
     pub content: String,
     pub tool_calls: Option<String>,
     pub tool_call_id: Option<String>,
+    /// 写入时的字符数（content + tool_calls JSON）；旧行迁移回填，仍为 0 时查询回退 content 字符数。
+    pub char_count: i64,
+}
+
+/// 会话行（M2.5）：标题来源、最近一轮时间与消息条数（供 `--v2-sessions` 展示）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionRow {
+    pub session_id: String,
+    pub bot_id: String,
+    pub title: String,
+    pub title_source: String,
+    pub kind: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub last_turn_at: Option<i64>,
+    pub message_count: i64,
 }
 
 pub struct Db {
@@ -635,12 +664,22 @@ impl Db {
     }
 
     pub fn create_session(&self, bot_id: &str, now: i64) -> V2Result<String> {
+        self.create_session_with_title(bot_id, "", now)
+    }
+
+    /// 新建会话并写入首轮 fallback 标题（`title_source='fallback'`，同时记录 `last_turn_at`）。
+    pub fn create_session_with_title(
+        &self,
+        bot_id: &str,
+        title: &str,
+        now: i64,
+    ) -> V2Result<String> {
         for attempt in 0..4 {
             let session_id = next_session_id(now, attempt);
             let changed = self.conn.execute(
-                "INSERT OR IGNORE INTO sessions (session_id, bot_id, title, kind, created_at, updated_at)
-                 VALUES (?1, ?2, '', 'bot', ?3, ?3)",
-                params![session_id, bot_id, now],
+                "INSERT OR IGNORE INTO sessions (session_id, bot_id, title, title_source, kind, created_at, updated_at, last_turn_at)
+                 VALUES (?1, ?2, ?3, 'fallback', 'bot', ?4, ?4, ?4)",
+                params![session_id, bot_id, title, now],
             )?;
             if changed > 0 {
                 return Ok(session_id);
@@ -649,12 +688,47 @@ impl Db {
         Err(V2Error::Db("could not allocate a session id".into()))
     }
 
+    /// 标题只在为空时填充（不覆盖已有标题），返回实际更新行数。
+    pub fn set_session_title_if_empty(&self, session_id: &str, title: &str) -> V2Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE sessions SET title = ?2 WHERE session_id = ?1 AND title = ''",
+            params![session_id, title],
+        )?)
+    }
+
     pub fn touch_session(&self, session_id: &str, now: i64) -> V2Result<()> {
         self.conn.execute(
-            "UPDATE sessions SET updated_at = ?2 WHERE session_id = ?1",
+            "UPDATE sessions SET updated_at = ?2, last_turn_at = ?2 WHERE session_id = ?1",
             params![session_id, now],
         )?;
         Ok(())
+    }
+
+    /// 列出会话（可按 bot 过滤），按 `updated_at` 降序、`created_at`/`session_id` 降序，最多 `limit` 条。
+    pub fn list_sessions(&self, bot_id: Option<&str>, limit: i64) -> V2Result<Vec<SessionRow>> {
+        let limit = limit.max(0);
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let base = "SELECT s.session_id, s.bot_id, s.title, s.title_source, s.kind, s.created_at, s.updated_at, s.last_turn_at,
+                    (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.session_id)
+                    FROM sessions s";
+        let order = " ORDER BY s.updated_at DESC, s.created_at DESC, s.session_id DESC LIMIT ?";
+        let rows: Vec<SessionRow> = match bot_id {
+            Some(bot_id) => {
+                let mut stmt = self
+                    .conn
+                    .prepare(&format!("{base} WHERE s.bot_id = ?1{order}2"))?;
+                let rows = stmt.query_map(params![bot_id, limit], map_session_row)?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            }
+            None => {
+                let mut stmt = self.conn.prepare(&format!("{base}{order}1"))?;
+                let rows = stmt.query_map(params![limit], map_session_row)?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            }
+        };
+        Ok(rows)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -668,10 +742,21 @@ impl Db {
         wake_id: Option<&str>,
         now: i64,
     ) -> V2Result<i64> {
+        let char_count =
+            content.chars().count() + tool_calls.map(|s| s.chars().count()).unwrap_or(0);
         self.conn.execute(
-            "INSERT INTO messages (session_id, role, content, tool_calls, tool_call_id, wake_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![session_id, role, content, tool_calls, tool_call_id, wake_id, now],
+            "INSERT INTO messages (session_id, role, content, tool_calls, tool_call_id, wake_id, char_count, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                session_id,
+                role,
+                content,
+                tool_calls,
+                tool_call_id,
+                wake_id,
+                char_count as i64,
+                now
+            ],
         )?;
         Ok(self.conn.last_insert_rowid())
     }
@@ -682,22 +767,28 @@ impl Db {
             return Ok(Vec::new());
         }
         let mut stmt = self.conn.prepare(
-            "SELECT id, role, content, tool_calls, tool_call_id FROM messages
+            "SELECT id, role, content, tool_calls, tool_call_id, char_count FROM messages
              WHERE session_id = ?1 ORDER BY id DESC LIMIT ?2",
         )?;
         let mut rows: Vec<MessageRow> = stmt
-            .query_map(params![session_id, limit], |r| {
-                Ok(MessageRow {
-                    id: r.get(0)?,
-                    role: r.get(1)?,
-                    content: r.get(2)?,
-                    tool_calls: r.get(3)?,
-                    tool_call_id: r.get(4)?,
-                })
-            })?
+            .query_map(params![session_id, limit], map_message_row)?
             .collect::<Result<Vec<_>, _>>()?;
         rows.reverse();
         Ok(rows)
+    }
+
+    /// 按字符预算取历史窗口（oldest-first）：从最新向前累计 `char_count`（旧行回退 `content` 字符数），
+    /// 到预算后停止；若窗口起点是 `tool`，向前扩展对应 assistant `tool_calls`（tool 对完整）。
+    /// 不删除任何消息；详见 `context::select_history`。
+    pub fn messages_window(&self, session_id: &str, max_chars: usize) -> V2Result<Vec<MessageRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, role, content, tool_calls, tool_call_id, char_count FROM messages
+             WHERE session_id = ?1 ORDER BY id ASC",
+        )?;
+        let rows: Vec<MessageRow> = stmt
+            .query_map(params![session_id], map_message_row)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(super::context::select_history(&rows, max_chars))
     }
 
     pub fn insert_outbox(
@@ -816,6 +907,31 @@ fn map_wake_run(r: &rusqlite::Row<'_>) -> rusqlite::Result<WakeRunRow> {
     })
 }
 
+fn map_message_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<MessageRow> {
+    Ok(MessageRow {
+        id: r.get(0)?,
+        role: r.get(1)?,
+        content: r.get(2)?,
+        tool_calls: r.get(3)?,
+        tool_call_id: r.get(4)?,
+        char_count: r.get(5)?,
+    })
+}
+
+fn map_session_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRow> {
+    Ok(SessionRow {
+        session_id: r.get(0)?,
+        bot_id: r.get(1)?,
+        title: r.get(2)?,
+        title_source: r.get(3)?,
+        kind: r.get(4)?,
+        created_at: r.get(5)?,
+        updated_at: r.get(6)?,
+        last_turn_at: r.get(7)?,
+        message_count: r.get(8)?,
+    })
+}
+
 fn next_session_id(now: i64, attempt: u32) -> String {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -930,7 +1046,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 4);
+        assert_eq!(SCHEMA_VERSION, 5);
         let bot = db.get_bot("gw-bot").unwrap().unwrap();
         assert_eq!(bot.source, "gateway");
         assert_eq!(bot.name, "gw");
@@ -1207,5 +1323,69 @@ mod tests {
             .collect();
         assert!(later.contains(&"retry-pending".to_string()), "{later:?}");
         assert!(!later.contains(&"disabled".to_string()), "{later:?}");
+    }
+
+    #[test]
+    fn v4_database_migrates_to_v5_backfills_char_count_and_title_source() {
+        let path = temp_db_path("migrate-v4-context");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V2_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V3_SQL).unwrap();
+            conn.execute_batch(MIGRATION_V4_SQL).unwrap();
+            conn.pragma_update(None, "user_version", 4).unwrap();
+            conn.execute(
+                "INSERT INTO bots (bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source)
+                 VALUES ('legacy', 'old', 1, 'w', '', NULL, '', 0, 7, 'local')",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO sessions (session_id, bot_id, title, kind, created_at, updated_at)
+                 VALUES ('s1', 'legacy', 't', 'bot', 1, 2)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO messages (session_id, role, content, created_at) VALUES ('s1', 'user', '中文😀ab', 3)",
+                [],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO messages (session_id, role, content, created_at) VALUES ('s1', 'user', 'second', 4)",
+                [],
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        let rows = db.list_sessions(Some("legacy"), 10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].title_source, "fallback");
+        assert_eq!(rows[0].last_turn_at, None);
+        assert_eq!(rows[0].message_count, 2);
+        let tail = db.messages_tail("s1", 10).unwrap();
+        assert_eq!(tail[0].char_count, 5, "SQLite length() 按字符回填");
+        assert_eq!(tail[1].char_count, 6);
+        let index: String = db
+            .conn
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_sessions_bot'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(index, "idx_sessions_bot");
+
+        // 手工把 char_count 置 0 模拟未回填的旧行：窗口按 content 字符数回退（5+6=11 全部纳入）。
+        db.conn
+            .execute("UPDATE messages SET char_count = 0", [])
+            .unwrap();
+        let window = db.messages_window("s1", 11).unwrap();
+        assert_eq!(window.len(), 2, "fallback must count chars, not bytes");
+        assert_eq!(window[0].content, "中文😀ab");
+        drop(db);
+        let _ = std::fs::remove_file(&path);
     }
 }

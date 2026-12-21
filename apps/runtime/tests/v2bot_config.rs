@@ -110,6 +110,8 @@ fn c2_cli_init_and_check_config() {
     assert_eq!(parsed["v2bot"]["enabled"], true);
     assert_eq!(parsed["v2bot"]["bots"][0]["botId"], "demo");
     assert_eq!(parsed["v2bot"]["llm"]["model"], "test-model");
+    assert_eq!(parsed["v2bot"]["context"]["maxChars"], 24000);
+    assert_eq!(parsed["v2bot"]["memoryFile"], "MEMORY.md");
     assert!(
         parsed["v2bot"]["llm"].get("apiKey").is_none(),
         "template must not contain apiKey"
@@ -131,6 +133,14 @@ fn c2_cli_init_and_check_config() {
     assert!(
         check_out.contains("apiKey"),
         "summary should mention apiKey: {check_out}"
+    );
+    assert!(
+        check_out.contains("context.maxChars=24000") && check_out.contains("memoryFile=MEMORY.md"),
+        "summary should include context policy: {check_out}"
+    );
+    assert!(
+        check_out.contains("mode=charBudget"),
+        "template context should enable char budget mode: {check_out}"
     );
     assert!(
         !check_out.contains("super-secret-check-key")
@@ -249,8 +259,8 @@ fn c4_migrates_v1_database_to_v2() {
         .expect("insert legacy bot");
     }
     let db = Db::open(db_path.to_string_lossy().as_ref()).expect("open and migrate");
-    assert_eq!(SCHEMA_VERSION, 4);
-    assert_eq!(db.schema_version().expect("schema version"), 4);
+    assert_eq!(SCHEMA_VERSION, 5);
+    assert_eq!(db.schema_version().expect("schema version"), 5);
     let legacy = db.get_bot("legacy").expect("get bot").expect("legacy row");
     assert_eq!(legacy.name, "old bot");
     assert_eq!(legacy.source, "local");
@@ -262,7 +272,7 @@ fn c4_migrates_v1_database_to_v2() {
     drop(db);
     // 再次打开不应重复执行迁移。
     let again = Db::open(db_path.to_string_lossy().as_ref()).expect("reopen");
-    assert_eq!(again.schema_version().expect("schema version"), 4);
+    assert_eq!(again.schema_version().expect("schema version"), 5);
     drop(again);
     cleanup(&db_path);
 }
