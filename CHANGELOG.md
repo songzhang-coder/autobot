@@ -15,7 +15,7 @@ Usability and structure batch: approving or denying a pending tool permission no
 
 - 工具权限应答（允许/拒绝）回传失败时不再只弹原始错误（过去是 `回传权限应答失败：Failed to fetch`，用户既不知道工具调用还在等，也不知道该重连、重新登录还是刷新页面）：新增 `permissionResponseFailureText.ts`（`apps/web/src/features/plugin-host/permissionResponseFailureText.ts`，64 行，导出 `permissionResponseFailureText(behavior, error)`），区分登录失效（提示重新登录）、会话连接断开（提示等待自动重连或刷新）、网络不可达（提示确认网关进程与网络）、超时、权限请求已结束（404/已取消，提示刷新看工具结果）、网关 5xx（带原文并提示看网关日志）与兜底；文案区分「允许」「拒绝」两种动作，且不写死版本号。
 - `AutoAIHostApp.tsx` 接线 1 处调用点（原 `toast.error('回传权限应答失败：' + errorText(err))`）。
-- 新增 `permissionResponseFailureText.test.ts`（5 测 / 20 断言），先红（`Cannot find module`）后绿；`bun x tsc --noEmit` 通过；相关目录（`src/features/plugin-host`）复跑 338 测 / 62 文件 / 1057 断言通过。
+- 新增 `permissionResponseFailureText.test.ts`（5 测 / 15 断言，48 行），先红（`Cannot find module`）后绿；`bun x tsc --noEmit` 通过；相关目录（`src/features/plugin-host`）复跑 338 测 / 62 文件 / 1057 断言通过。
 
 ### Changed
 
@@ -25,7 +25,7 @@ Usability and structure batch: approving or denying a pending tool permission no
 
 ### Docs
 
-- 版本钉与 quickstart / self-hosting / demo / roadmap 示例、README 中英最新动态更新到 v0.2.72（22 个文件，`pubspec.yaml` 为 `0.2.72+66`）。
+- 版本钉与 quickstart / self-hosting / demo / roadmap 示例、README 中英最新动态更新到 v0.2.72（22 个文件 = 21 个版本钉文件 + 本 CHANGELOG，`pubspec.yaml` 为 `0.2.72+66`）。
 - `docs/self-hosting.md` / `docs/self-hosting.en.md` §4.6 的 `docker run` 示例补上 `-e WS_LOCAL_LOGIN=1`，照抄即可打开首页点「本地登录」（并保留「对外部署必须关闭」的警告）；新增 `docs/examples/compose.ghcr.yml`（`ghcr.io/songzhang-coder/autobot:latest`，只 pull 不 build，含 PostgreSQL 健康检查与 `WS_LOCAL_LOGIN`）。
 - `README.en.md` 给中文-only 的文档链接标注 `(中文)`，并说明目前只有 quickstart 与 self-hosting 有英文版。
 
