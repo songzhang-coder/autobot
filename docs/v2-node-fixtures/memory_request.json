@@ -1,0 +1,16 @@
+{
+  "v": 2,
+  "type": "memory.request",
+  "id": "00000000-0000-4000-8000-000000000027",
+  "ts": "2026-12-23T10:00:00Z",
+  "nodeId": "rt-6c2112a44e224a4e",
+  "botId": "bot-1",
+  "data": {
+    "requestId": "mem-req-1",
+    "botId": "bot-1",
+    "action": "add",
+    "layer": "profile",
+    "key": "reply-style",
+    "content": "回答用中文，先给结论。"
+  }
+}

@@ -5,6 +5,7 @@
 
 pub mod assign;
 pub mod client;
+pub mod memory;
 pub mod permission;
 pub mod provider;
 pub mod state;

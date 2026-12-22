@@ -15,6 +15,8 @@ import { ModelSettingsDialog } from '@/features/llm-config/ModelSettingsDialog'
 import { LOCAL_LOGIN_NOTICE_DISMISS_KEY, LocalLoginNotice } from './LocalLoginNotice'
 import { isModelSettingsPath } from '@/features/llm-config/modelSettings'
 import { NodesSettingsDialog } from '@/features/v2-nodes/NodesSettingsDialog'
+import { MemorySettingsDialog } from '@/features/memory/MemorySettingsDialog'
+import { isMemorySettingsPath } from '@/features/memory/memoryModel'
 import { isNodesSettingsPath } from '@/features/v2-nodes/nodeModel'
 import { setOpenPluginViewHandler } from './openPluginView'
 import { redirectToLogin } from '@/shared/loginRedirect'
@@ -189,6 +191,12 @@ export function AutoAIHostApp() {
     if (isNodesSettingsPath(window.location.pathname)) window.history.replaceState(null, '', '/')
   }, [])
   const openNodesSettings = useCallback(() => setNodesSettingsOpen(true), [])
+  const [memorySettingsOpen, setMemorySettingsOpen] = useState(() => isMemorySettingsPath(window.location.pathname))
+  const closeMemorySettings = useCallback(() => {
+    setMemorySettingsOpen(false)
+    if (isMemorySettingsPath(window.location.pathname)) window.history.replaceState(null, '', '/')
+  }, [])
+  const openMemorySettings = useCallback(() => setMemorySettingsOpen(true), [])
   const [onboardingDismissed, dismissOnboarding] = useDismissibleFlag('autobot.onboarding.dismissed')
   const [localLoginNoticeDismissed, dismissLocalLoginNotice] = useDismissibleFlag(
     LOCAL_LOGIN_NOTICE_DISMISS_KEY,
@@ -979,6 +987,7 @@ export function AutoAIHostApp() {
         onCloseBotSettingsTab={closeBotSettingsTab}
         onOpenModelSettings={openModelSettings}
         onOpenNodesSettings={openNodesSettings}
+        onOpenMemorySettings={openMemorySettings}
         onOpenHelp={openHelp}
       />
       </div>
@@ -1145,6 +1154,7 @@ export function AutoAIHostApp() {
       ) : null}
       <ModelSettingsDialog open={modelSettingsOpen} onClose={closeModelSettings} />
       <NodesSettingsDialog open={nodesSettingsOpen} onClose={closeNodesSettings} />
+      <MemorySettingsDialog open={memorySettingsOpen} onClose={closeMemorySettings} />
     </div>
   )
 }

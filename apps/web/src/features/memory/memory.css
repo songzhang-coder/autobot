@@ -1,0 +1,165 @@
+.mem-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 4px 2px 12px;
+}
+
+.mem-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.mem-toolbar-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.mem-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary, #94a3b8);
+}
+
+.mem-field-grow {
+  flex: 1 1 220px;
+  min-width: 160px;
+}
+
+.mem-field input,
+.mem-field select,
+.mem-field textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border: 1px solid var(--border-default, #334155);
+  border-radius: 6px;
+  background: var(--bg-input, transparent);
+  color: inherit;
+  font: inherit;
+}
+
+.mem-field textarea {
+  resize: vertical;
+  font-family: inherit;
+}
+
+.mem-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary, #94a3b8);
+  line-height: 1.5;
+}
+
+.mem-banner {
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.mem-banner.is-error {
+  background: rgba(220, 38, 38, 0.12);
+  border: 1px solid rgba(220, 38, 38, 0.35);
+}
+
+.mem-banner.is-ok {
+  background: rgba(22, 163, 74, 0.12);
+  border: 1px solid rgba(22, 163, 74, 0.35);
+}
+
+.mem-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mem-card {
+  border: 1px solid var(--border-default, #334155);
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mem-card-meta,
+.mem-card-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary, #94a3b8);
+}
+
+.mem-card-foot {
+  justify-content: space-between;
+}
+
+.mem-layer-badge {
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-default, #334155);
+  color: var(--text-primary, inherit);
+}
+
+.mem-key {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--text-primary, inherit);
+}
+
+.mem-content {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: inherit;
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.mem-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.mem-edit,
+.mem-create {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mem-edit-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: flex-end;
+}
+
+.mem-create {
+  border-top: 1px dashed var(--border-default, #334155);
+  padding-top: 12px;
+}
+
+.mem-section-title {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+}
+
+.mem-time {
+  white-space: nowrap;
+}

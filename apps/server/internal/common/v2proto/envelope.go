@@ -50,6 +50,8 @@ const (
 	MsgSyncAck            MessageType = "sync.ack"
 	MsgPing               MessageType = "ping"
 	MsgPong               MessageType = "pong"
+	MsgMemoryRequest      MessageType = "memory.request"
+	MsgMemoryResponse     MessageType = "memory.response"
 )
 
 var knownTypes = map[MessageType]bool{
@@ -75,6 +77,8 @@ var knownTypes = map[MessageType]bool{
 	MsgSyncAck:            true,
 	MsgPing:               true,
 	MsgPong:               true,
+	MsgMemoryRequest:      true,
+	MsgMemoryResponse:     true,
 }
 
 // IsKnownType 判断消息类型是否在协议白名单内。

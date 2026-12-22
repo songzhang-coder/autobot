@@ -22,6 +22,7 @@ export type HostSidebarRailProps = {
   onCloseBotSettingsTab?: () => void
   onOpenModelSettings: () => void
   onOpenNodesSettings?: () => void
+  onOpenMemorySettings?: () => void
   onOpenHelp: () => void
 }
 
@@ -40,6 +41,7 @@ export function HostSidebarRail({
   onCloseBotSettingsTab,
   onOpenModelSettings,
   onOpenNodesSettings,
+  onOpenMemorySettings,
   onOpenHelp,
 }: HostSidebarRailProps) {
   return (
@@ -93,6 +95,17 @@ export function HostSidebarRail({
               onClick={onOpenNodesSettings}
             >
               <Codicon name="server-process" size={DS_ICON_MD} />
+            </IconButton>
+          ) : null}
+          {onOpenMemorySettings ? (
+            <IconButton
+              className="host-sidebar-foot-btn"
+              label="助手记忆"
+              title="助手记忆"
+              tooltipPlacement="right"
+              onClick={onOpenMemorySettings}
+            >
+              <Codicon name="database" size={DS_ICON_MD} />
             </IconButton>
           ) : null}
           <IconButton

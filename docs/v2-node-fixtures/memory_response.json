@@ -1,0 +1,25 @@
+{
+  "v": 2,
+  "type": "memory.response",
+  "id": "00000000-0000-4000-8000-000000000028",
+  "ts": "2026-12-23T10:00:01Z",
+  "nodeId": "rt-6c2112a44e224a4e",
+  "botId": "bot-1",
+  "data": {
+    "requestId": "mem-req-1",
+    "ok": true,
+    "action": "add",
+    "item": {
+      "id": "mem-1",
+      "botId": "bot-1",
+      "layer": "profile",
+      "key": "reply-style",
+      "content": "回答用中文，先给结论。",
+      "source": "web",
+      "provenance": "gateway-web",
+      "createdAt": 1800000100,
+      "updatedAt": 1800000100,
+      "deletedAt": null
+    }
+  }
+}
