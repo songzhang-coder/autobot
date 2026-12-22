@@ -23,7 +23,7 @@
 | `stat` | `path` | 开（`allowStat=false` 关） | workspace 内；只返回 `type/size/mtime`，不读文件内容 |
 | `exec` | `argv: []`, `cwd?`, `timeoutSec?` | **关** | 见 §3 |
 
-## 3. exec 的边界（默认关闭，且不是安全沙箱）
+## 3. exec 的边界（默认关闭，可选沙箱，O5d / R20）
 
 开启方式：配置里显式写
 
@@ -34,10 +34,17 @@
     "allow": ["printf", "git"],
     "timeoutSec": 10,
     "maxOutputBytes": 65536,
-    "path": "/usr/local/bin:/usr/bin:/bin"
+    "path": "/usr/local/bin:/usr/bin:/bin",
+    "sandbox": { "mode": "auto" }
   }
 }
 ```
+
+**可选沙箱（`tools.exec.sandbox`，O5d / R20）**：`mode` 取 `off`（默认，保持旧行为）、`auto`、`bwrap`、
+`landlock`、`docker`。`auto` 在每次启动与执行前按 **bwrap → Landlock → Docker** 顺序只读探测（不拉镜像、
+不启容器），选第一个可用者；请求的沙箱不可用且未显式设置 `allowUnsafe: true` 时**拒绝 exec**（不静默降级）。
+`bwrap` 隔离根文件系统只读、仅 workspace 可写并关闭网络；`landlock` 仅限制写类访问（其余沿用进程权限）；
+`docker` 用 `--network none --read-only` 并在容器内挂载 workspace。详见 [v2.md §28](v2.md#28-exec-沙箱三选与审批-ui-强化o5d--r20)。
 
 约束（缺一不可）：
 
@@ -58,10 +65,12 @@
    返回 `{exitCode, stdout, stderr, stdoutTruncated, stderrTruncated}`；非 0 退出码作为正常结果返回（不抛错），
    由模型/上层决定后续动作。
 
-> **警告：exec 不是安全沙箱。** 它只是「默认关闭 + allowlist + argv 数组 + workspace cwd + 超时 + 输出上限」的
-> 低风险约束，不做容器、命名空间、seccomp、用户隔离，也无法阻止被允许的程序本身执行任意操作
-> （例如允许 `git` 时 `git` 可以读写它有权访问的路径）。**只对可信 bot 开启**；`--v2-check-config` 在
-> `exec.enabled=true` 时会打印 `WARNING: tools.exec.enabled=true — exec 不是安全沙箱，只对可信 bot 开启；命令限制在 allow 列表与 workspace 内`。
+> **警告：exec 默认不是安全沙箱。** 关闭沙箱（`mode=off`，默认）时它只是「默认关闭 + allowlist + argv 数组 +
+> workspace cwd + 超时 + 输出上限」的低风险约束，不做容器、命名空间或写隔离，也无法阻止被允许的程序本身执行
+> 任意操作（例如允许 `git` 时 `git` 可以读写它有权访问的路径）。**只对可信 bot 开启**，或设
+> `tools.exec.sandbox.mode=auto` 让可用沙箱生效（沙箱不可用时按上段语义拒绝或显式 `allowUnsafe=true` 降级）。
+> `--v2-check-config` 在 `exec.enabled=true` 时按裁决结果追加一行 `WARNING:`（无沙箱/降级）或 `NOTE:`（沙箱就绪），
+> 文本中仍包含「不是安全沙箱」风险提示。
 
 ## 4. 配置项（`v2bot.tools`）
 
@@ -77,6 +86,9 @@
 | `exec.timeoutSec` | `10` | 1 – 300 | 单次命令超时 |
 | `exec.maxOutputBytes` | `65536`（64 KB） | 1 – 10 MB | stdout/stderr 各自截断上限 |
 | `exec.path` | 平台默认 | — | 注入子进程的 `PATH` |
+| `exec.sandbox.mode` | `"off"` | — | `off` / `auto` / `bwrap` / `landlock` / `docker`（非法值中文报错） |
+| `exec.sandbox.allowUnsafe` | `false` | — | 请求的沙箱不可用时是否显式允许降级为无沙箱执行 |
+| `exec.sandbox.dockerImage` | `"debian:stable-slim"` | — | `mode=docker` 时使用的镜像（非空字符串） |
 
 `v2bot.tools` / `v2bot.tools.exec` 不是对象、或 `exec.allow` 不是字符串数组时，配置解析直接报错（`v2bot.tools must be an object` 等）。
 
@@ -89,7 +101,14 @@ tools.read=true write=true list=true stat=true maxWriteBytes=262144 maxListEntri
 tools.exec.enabled=false allow=[] timeoutSec=10 maxOutputBytes=65536
 ```
 
-`exec.enabled=true` 时追加一行 `WARNING: …`（见 §3）。
+另追加两行（只增行，不改既有行）：
+
+```text
+tools.exec.sandbox.mode=off allowUnsafe=false dockerImage=debian:stable-slim effective=off degraded=false refused=false
+sandbox.probe: bwrap=未安装 bwrap（tools.exec.path 未找到可执行文件） landlock=Landlock ABI v4 可用 docker=已安装 docker CLI（/usr/local/bin/docker）但守护进程不可达（未找到 /var/run/docker.sock 且未配置 DOCKER_HOST）
+```
+
+`exec.enabled=true` 时按裁决追加 `WARNING: …`（无沙箱/降级/拒绝）或 `NOTE: …`（已在沙箱内执行，见 §3）。
 
 ## 6. 与 agent 的关系
 

@@ -135,6 +135,53 @@ impl MemoryStatus {
     }
 }
 
+/// O5d / R20：exec 沙箱状态摘要（探测结果 + 裁决；供 `--v2-status` 新键 `execSandbox`）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecSandboxStatus {
+    pub decision: super::sandbox::SandboxDecision,
+    pub probe: super::sandbox::SandboxProbe,
+    pub allow_unsafe: bool,
+    pub docker_image: String,
+}
+
+impl ExecSandboxStatus {
+    pub fn from_config(cfg: &V2BotConfig) -> Self {
+        let probe = super::sandbox::probe_host(&cfg.tools.exec);
+        let decision = super::sandbox::resolve(&cfg.tools.exec, &probe);
+        Self {
+            decision,
+            probe,
+            allow_unsafe: cfg.tools.exec.sandbox.allow_unsafe,
+            docker_image: cfg.tools.exec.sandbox.docker_image.clone(),
+        }
+    }
+
+    pub fn to_value(&self) -> Value {
+        let mut value = self.decision.to_value();
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("allowUnsafe".into(), json!(self.allow_unsafe));
+            obj.insert("dockerImage".into(), json!(self.docker_image));
+            obj.insert("probe".into(), self.probe.to_value());
+        }
+        value
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut line = format!(
+            "execSandbox: mode={} effective={} degraded={} refused={} allowUnsafe={}",
+            self.decision.requested.as_str(),
+            self.decision.effective.as_str(),
+            self.decision.degraded,
+            self.decision.refused,
+            self.allow_unsafe
+        );
+        if let Some(w) = &self.decision.warning {
+            line.push_str(&format!("\n  warning: {w}"));
+        }
+        line
+    }
+}
+
 /// `--v2-status` 的只读摘要（JSON 键见 `to_value`）。
 #[derive(Debug, Clone)]
 pub struct StatusReport {
@@ -156,6 +203,8 @@ pub struct StatusReport {
     pub providers: Vec<String>,
     /// R8：记忆注入预算与分层计数摘要。
     pub memory: MemoryStatus,
+    /// O5d / R20：exec 沙箱探测与裁决摘要（只增键）。
+    pub exec_sandbox: ExecSandboxStatus,
 }
 
 impl StatusReport {
@@ -233,6 +282,7 @@ impl StatusReport {
                 None => Value::Null,
             },
             "memory": self.memory.to_value(),
+            "execSandbox": self.exec_sandbox.to_value(),
         })
     }
 
@@ -270,6 +320,7 @@ impl StatusReport {
         ));
         lines.push(format!("nextWakeAt={}", fmt_ts_opt(self.next_wake_at)));
         lines.push(format!("lockPresent={}", self.lock_present));
+        lines.push(self.exec_sandbox.to_text());
         lines.push(format!(
             "llm: baseUrl={} model={} apiKey={} providers={}",
             self.llm_base_url,
@@ -372,6 +423,7 @@ pub fn collect_status(config_path: &str, cfg: &V2BotConfig) -> V2Result<StatusRe
         node: Some(NodeStatus::from_config(cfg)),
         providers: Vec::new(),
         memory: MemoryStatus::from_config(cfg),
+        exec_sandbox: ExecSandboxStatus::from_config(cfg),
     };
     if db_path == ":memory:" || !Path::new(&db_path).exists() {
         return Ok(report);
@@ -885,6 +937,61 @@ fn check_outbox_backlog(db_path: &str) -> DoctorCheck {
     }
 }
 
+/// O5d / R20：exec 沙箱检查（exec 关闭 → PASS；启用但无可用沙箱/显式降级 → FAIL + 中文告警）。
+fn check_sandbox(cfg: &V2BotConfig) -> DoctorCheck {
+    if !cfg.tools.exec.enabled {
+        return DoctorCheck {
+            name: "sandbox",
+            ok: true,
+            detail: "exec 未启用（tools.exec.enabled=false），无需沙箱".into(),
+        };
+    }
+    let probe = super::sandbox::probe_host(&cfg.tools.exec);
+    let decision = super::sandbox::resolve(&cfg.tools.exec, &probe);
+    if decision.refused {
+        return DoctorCheck {
+            name: "sandbox",
+            ok: false,
+            detail: format!(
+                "exec 已启用但沙箱不可用：{}",
+                decision
+                    .refuse_reason
+                    .unwrap_or_else(|| "沙箱不可用".into())
+            ),
+        };
+    }
+    if decision.effective == super::sandbox::SandboxKind::Off {
+        return DoctorCheck {
+            name: "sandbox",
+            ok: false,
+            detail: if decision.degraded {
+                format!(
+                    "exec 已启用但未在沙箱内运行：{}",
+                    decision
+                        .warning
+                        .unwrap_or_else(|| "allowUnsafe=true".into())
+                )
+            } else {
+                "exec 已启用但 tools.exec.sandbox.mode=off（无沙箱，模型可直接读写宿主文件并访问网络）；建议设 mode=auto 或 bwrap/landlock/docker".into()
+            },
+        };
+    }
+    let detail = probe
+        .item(decision.effective)
+        .map(|i| i.detail.clone())
+        .unwrap_or_default();
+    DoctorCheck {
+        name: "sandbox",
+        ok: true,
+        detail: format!(
+            "exec 沙箱：mode={} → effective={}（{}）",
+            decision.requested.as_str(),
+            decision.effective.as_str(),
+            detail
+        ),
+    }
+}
+
 /// 离线自检：配置解析、DB 只读打开+迁移版本、workspace 可写、`curl --version`、
 /// LLM URL/model 非空、锁文件状态、credentialExpiry（含 mTLS 证书 14 天到期告警）、outbox 积压。
 /// 不取锁、不写 DB、不调用模型。
@@ -904,6 +1011,7 @@ pub fn doctor(config_path: &Path) -> DoctorReport {
             checks.push(check_lock(&cfg.db_path));
             checks.push(check_credential_expiry(&cfg, &cfg.db_path));
             checks.push(check_outbox_backlog(&cfg.db_path));
+            checks.push(check_sandbox(&cfg));
         }
         Ok(None) => checks.push(DoctorCheck {
             name: "config",
@@ -991,6 +1099,7 @@ mod tests {
                 write_policy: "ask".into(),
                 layers: MemoryLayerStats::default(),
             },
+            exec_sandbox: ExecSandboxStatus::from_config(&cfg("http://127.0.0.1:9", "m")),
         };
         let value = report.to_value();
         for key in [

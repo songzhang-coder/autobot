@@ -118,10 +118,36 @@ impl ConfigCheck {
             self.node.heartbeat_sec,
             self.node.features.join(","),
         ));
-        if self.tools.exec.enabled {
-            text.push_str(
-                "\nWARNING: tools.exec.enabled=true — exec 不是安全沙箱，只对可信 bot 开启；命令限制在 allow 列表与 workspace 内",
-            );
+        // O5d / R20：沙箱配置与探测摘要（只增行，不改既有行）。
+        {
+            let probe = super::sandbox::probe_host(&self.tools.exec);
+            let decision = super::sandbox::resolve(&self.tools.exec, &probe);
+            text.push_str(&format!(
+                "\ntools.exec.sandbox.mode={} allowUnsafe={} dockerImage={} effective={} degraded={} refused={}",
+                self.tools.exec.sandbox.mode.as_str(),
+                self.tools.exec.sandbox.allow_unsafe,
+                self.tools.exec.sandbox.docker_image,
+                decision.effective.as_str(),
+                decision.degraded,
+                decision.refused,
+            ));
+            text.push_str(&format!(
+                "\nsandbox.probe: bwrap={} landlock={} docker={}",
+                probe.bwrap.detail, probe.landlock.detail, probe.docker.detail
+            ));
+            if self.tools.exec.enabled {
+                if let Some(warn) = &decision.warning {
+                    text.push_str(&format!("\nWARNING: {warn}"));
+                } else if decision.effective.as_str() == "off" {
+                    text.push_str(
+                        "\nWARNING: tools.exec.enabled=true 且 tools.exec.sandbox.mode=off — exec 不是安全沙箱，当前在无沙箱状态运行：模型可直接读写宿主文件并访问网络；建议设 tools.exec.sandbox.mode=auto",
+                    );
+                } else {
+                    text.push_str(
+                        "\nNOTE: tools.exec.enabled=true — 命令限制在 allow 列表与 workspace 内，并在已配置的沙箱中执行",
+                    );
+                }
+            }
         }
         text
     }

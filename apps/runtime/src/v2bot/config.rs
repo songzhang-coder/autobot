@@ -944,7 +944,57 @@ fn parse_exec(section: Option<&Value>) -> V2Result<ExecPolicy> {
             exec.path = Some(trimmed.to_string());
         }
     }
+    if let Some(v) = obj.get("sandbox") {
+        exec.sandbox = parse_exec_sandbox(v)?;
+    }
     Ok(exec)
+}
+
+/// O5d / R20：`v2bot.tools.exec.sandbox`（`mode` 默认 `off`，`allowUnsafe` 默认 false，
+/// `dockerImage` 默认 `debian:stable-slim`）；非法值 → 中文配置错误。
+fn parse_exec_sandbox(value: &Value) -> V2Result<super::sandbox::ExecSandboxPolicy> {
+    use super::sandbox::{ExecSandboxPolicy, SandboxMode};
+    let mut sandbox = ExecSandboxPolicy::default();
+    if value.is_null() {
+        return Ok(sandbox);
+    }
+    let Some(obj) = value.as_object() else {
+        return Err(V2Error::Config(
+            "v2bot.tools.exec.sandbox must be an object".into(),
+        ));
+    };
+    if let Some(v) = obj.get("mode") {
+        let Some(raw) = v.as_str() else {
+            return Err(V2Error::Config(
+                "v2bot.tools.exec.sandbox.mode must be a string (off|auto|bwrap|landlock|docker)"
+                    .into(),
+            ));
+        };
+        let Some(mode) = SandboxMode::parse(raw) else {
+            return Err(V2Error::Config(
+                "v2bot.tools.exec.sandbox.mode must be one of off|auto|bwrap|landlock|docker"
+                    .into(),
+            ));
+        };
+        sandbox.mode = mode;
+    }
+    if let Some(v) = obj.get("allowUnsafe") {
+        let Some(flag) = v.as_bool() else {
+            return Err(V2Error::Config(
+                "v2bot.tools.exec.sandbox.allowUnsafe must be a boolean".into(),
+            ));
+        };
+        sandbox.allow_unsafe = flag;
+    }
+    if let Some(v) = obj.get("dockerImage") {
+        let Some(raw) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(V2Error::Config(
+                "v2bot.tools.exec.sandbox.dockerImage must be a non-empty string".into(),
+            ));
+        };
+        sandbox.docker_image = raw.to_string();
+    }
+    Ok(sandbox)
 }
 
 /// `v2bot.context`（M2.5）：缺省/null 时返回默认值且 `explicit=false`（回退 M1 `historyLimit`）；
