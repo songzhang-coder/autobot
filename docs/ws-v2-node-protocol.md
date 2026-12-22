@@ -206,14 +206,15 @@ Go 测试：`cd apps/server && go test ./internal/common/v2proto -count=1`；Rus
 ## 12. M3.6 实测冻结（2026-12-22，隔离环境 e2e）
 
 以下取值来自 `scripts/v2-node-e2e.sh` 在隔离环境（临时 PG 15439/`agent_v2_e2e`、网关 18082、反向开关网关
-18084、mock LLM 18083）的两轮实跑（`/home/autoai/v2-m3-evidence/run1`、`run2`，各 **74 项 PASS / 0 FAIL**）；
+18084、mock LLM 18083）的隔离实跑（首轮 `/home/autoai/v2-m3-evidence/run1`、复跑 `run2`，各 **74 项 PASS / 0 FAIL**；
+此后 M4 各片在同一 e2e 脚本上追加断言，最终计数见 §16）；
 未在本轮 e2e 逐条触发的约定单列在末尾，避免把「实现约定」写成「实测」。
 
 | 项 | 实测冻结值 |
 |---|---|
 | 节点身份 | `nodeId=rt-3c93de16ecfa4abb`（`rt-`+sha256(machine-id)[:16]）；`runtime_nodes` 行 `status=online`、`protocol_version=2`、`platform=linux-x64` |
 | token 存储 | PG `runtime_node_tokens.token_hash` == SHA-256(token)、`token_prefix` == 前 8 字符、`last_used_at` 更新；网关日志只出现 `tokenPrefix`（前 8 字符，每次签发不同：run1 `nt_KFe_n`、run2 `nt_Z8n3q`），不出现明文 token |
-| `node.hello`→`node.welcome` | 能力交集 `[bot.host provider.push session.sync]`；`heartbeatSec=20`、`maxFrameBytes=1048576`、`rateLimitPerSec=50`（**仅声明**，runtime 侧未实现限流） |
+| `node.hello`→`node.welcome` | 能力交集 `[bot.host provider.push session.sync]`；`heartbeatSec=20`、`maxFrameBytes=1048576`、`rateLimitPerSec=50`（M3.6 时仅声明；**M4.6 已实现**服务端逐帧令牌桶，值同源 `WS_NODE_RATE_LIMIT_PER_SEC`，见 §17 与 `docs/security-v2-node-review.md`） |
 | `bot.assign`/`bot.config` | 本地 `bots` 行 `source='gateway'`、`name` 一致、`owner_node_id` 命中、`lease_expires_at` 非空；`config_version` 以网关响应为准（网关插入 1 → 分配自增后实测 **2**） |
 | `provider.config` | 本地 `providers` 行 `protocol='openai-chat'`、`base_url` 指向 mock、`model` 保留下发值、`sealed_api_key` 为 `nv1:`（实测 85 字符）、`sealed_auth_token` 可空、`enabled=1`、`key_version=1`；网关 `node_audit` 记 `provider.push`（`detail->>providerId`、`mode=online`） |
 | 模型调用 | `turn.prompt` 触发 runtime 调 mock LLM（`POST /v1/chat/completions`）时 **Authorization 为 provider 解密后的 key**（非本地兜底 key）；请求体 `model` 字段为 gateway 下发的 `LLM_PROVIDER_ID`（即 provider id），非 provider 行的 `model` 名（按 `resolve_llm_config_by_model` 的匹配口径） |

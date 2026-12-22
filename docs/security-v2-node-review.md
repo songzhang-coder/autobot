@@ -2,8 +2,8 @@
 
 - 评审对象：v2 分支 M3 控制面（`apps/server/internal/nodes`、`apps/runtime/src/v2bot/node/*`、
   `crypto.rs`、`provider_store.rs`、`docs/ws-v2-node-protocol.md`、迁移 066–069）
-- 评审日期：2026-12-22（M3.6 收口）
-- 结论：**未发现阻断性（High/Critical）问题**；中低风险项与未做项在 §5/§6 如实列出，随 M4 及后续里程碑跟进。
+- 评审日期：2026-12-22（M3.6 收口；M4 各片增量见 §8）
+- 结论：**未发现阻断性（High/Critical）问题**；中低风险项与未做项在 §5/§6 如实列出。M4 收口时（M4.8）已做限流、审计截断/脱敏、过期 token 吊销、事件持久化、`sync.pull`、权限确认转发与渠道 relay；mTLS、Windows 跨平台验收、多节点 HA/跨机房分区留待 M5（§8）。
 - 关联文档：[`v2-node.md`](v2-node.md)（部署与操作）、[`ws-v2-node-protocol.md`](ws-v2-node-protocol.md)（协议冻结）。
 
 ## 1. 资产与威胁模型
@@ -116,10 +116,10 @@
 | 本地 DB 静止保护范围 | 部分 | SQLite 仅对 `providers.sealed_*` 列做应用层加密；token 文件与 DB 同机可读即可解锁（防的是 DB 备份/拷贝泄漏，不防主机被攻陷）。建议 token 放独立权限目录、磁盘加密 |
 | 本地兜底 `llm.apiKey` | 明文配置 | D2 兜底路径的本地 key 仍在 runtime JSON 配置中（设计如此）；建议用 `apiKeyEnv` 或 0600 配置文件，生产优先走 gateway provider |
 | 未设置 `AUTOBOT_SECRET_KEY` 的网关 | 兼容模式告警 | 未配置主密钥时 `llm_providers` 凭据按明文兼容保存（既有行为）；生产部署必须配置 32 字节主密钥 |
-| 浏览器 v4 ↔ v2 翻译 / Web 管理 UI | M4 部分完成 | M4.2 已接浏览器真实入口 `/ws` 实时桥接；M4.4 已把 `ask` 权限确认经网关推浏览器并接收答复；仍未新增独立的节点/权限管理前端页面（节点/令牌仍为 Web 鉴权 API），确认交互依赖既有 v4 控制消息客户端 |
-| IM/渠道接入 | 未接（M4） | `channel_*`/`bot_im_*` 未改动，D3：IM 入站转投 runtime 属 M4 |
-| `sync.pull` | 占位 | 返回 `supported:false, reason:"sync.pull not implemented in M3"`；重连补发依赖 `resumeCursor` + outbox 重发 |
-| `turn.event` 持久化/回放 | 未做（M4） | 网关只在内存去重 + `node_audit` 元信息，不写 PG `session_events` 副本；重启后去重表清空（eventId 仍由 runtime outbox 唯一保证） |
+| 浏览器 v4 ↔ v2 翻译 / Web 管理 UI | 已完成（M4.2/M4.3/M4.4） | M4.2 已接浏览器真实入口 `/ws` 实时桥接；M4.3 新增 Web 节点管理页（`/settings/nodes`，列表/详情、一次性 token 弹层、改名、签发/轮换/吊销、bot 离线改派、审计分页与读时脱敏、调试面板）；M4.4 把 `ask` 权限确认经网关推浏览器并接收答复（`permission.response` 仍走既有 v4 控制消息，未单独新增权限管理页） |
+| IM/渠道接入 | 已接 ingress relay（M4.7） | 对归属 v2 节点的助手，`POST /api/channel/ingress` 经网关转 `turn.prompt{trigger:"channel"}` 并由 `channel.reply` 回流（`v2_channel_messages`，迁移 073）；仅文本、仅 ingress 通道认证，未接真实 IM 插件联调、富媒体与斜杠命令（M5） |
+| `sync.pull` | **已实现（M4.5）** | runtime→gw `sync.pull` / gw→runtime `sync.pull.result` 分页拉取（仅 owner 节点、`bot_seq` 游标、`hasMore`），runtime SQLite v8 重建 `synced_events`/`messages` 且幂等不重复上送；未做跨 20 页上限的实测（单测 clamp） |
+| `turn.event` 持久化/回放 | **已完成（M4.1）** | `v2_node_events`/`v2_node_sessions`（迁移 070）+ 回放 API + `session_events` 投影；直发与 `sync.push` 共用落库去重，跨网关重启重复 `sync.push` 全部 duplicate 且不消耗 `bot_seq`；事件保留期自动清理留 M5 |
 | `permissionPolicy=allow` | 受控调试 | 全部放行仅用于受控调试；`exec` 工具本身也不是安全沙箱（M2 已注明），生产默认 `deny`/`readonly` |
 | `permissionPolicy=ask` 的确认面 | 已实现（M4.4） | 只读工具直放，`write_file`/`exec` 需会话 owner 浏览器确认；`argv` 不含写入内容/token/凭据，审计不落 `argv`；超时（默认 60s，clamp 5–600）、无浏览器、断线、取消一律 deny；待决行落 PG `v2_node_permission_requests`（迁移 071，重启不丢，超时扫描置 `expired`）。残余：确认只保证「有人点允许」，不提供命令逐字展示之外的沙箱隔离，`exec` 仍非安全沙箱；未新增独立权限管理前端页 |
 | 审计 detail 容量 | **已缓解（M4.6）** | 写侧统一脱敏 + 截断（敏感键值→`***`、`nv1:` 字符串→`***`、单值 >512 字符截断、整条 >4096 字节存 `{"truncated":true,"preview":…}`），读侧保留同样脱敏兜底 |
@@ -137,3 +137,20 @@
 
 本轮未修改产品代码（M3.6 仅新增验收脚本、文档与 CI 语法检查），无安全缺陷修复项；
 隔离端到端验收（`scripts/v2-node-e2e.sh`）与证据扫描 0 命中作为本评审的实测支撑。
+
+## 8. M4 收口增量（M4.8 文档冻结）
+
+- **已收敛**：逐帧限流（M4.6，评审发现 #1 已修复）、outbox 保留期清理、权限请求过期扫描、过期 token 后台吊销、
+  审计写侧脱敏截断（M4.6）、`turn.event` 持久化/回放（M4.1）、浏览器真实入口（M4.2）、节点管理页（M4.3）、
+  `ask` 权限确认转发（M4.4）、`sync.pull` 历史恢复（M4.5）、渠道 ingress relay（M4.7）。
+- **M4.8 故障注入验收**：新增 `scripts/v2-node-chaos.sh`（隔离环境，独立 chaos 端口段 15440/18085–18087），
+  在长跑 + 周期性 `kill -9` runtime/网关 + 整段断网（停网关 > 租约×2）下实测：租约回收与离线重指派、
+  离线队列 `turn.prompt` 补发、新节点 `sync.pull` 历史、旧节点重连不再持有 bot、SIGKILL 中途 turn 经
+  `recover_interrupted_prompts` 产出 `status:"failed", reason:"interrupted"` 且不重复调模型、每 prompt 恰一个终态、
+  事件去重与序号连续、runtime 库 `integrity_check=ok`、网关重启重放 `sync.push` 全 duplicate、
+  日志 0 未白名单 panic/FATAL/ERROR、证据凭据扫描 0 命中。实测值见 `docs/ws-v2-node-protocol.md` §16。
+- **仍留 M5（不纳入 M4 判据）**：mTLS / 客户端证书（当前节点身份仅 Bearer token，生产必须 `wss://`）、
+  Windows `tokenFile` 0600 等价与跨平台 e2e/chaos、token 自动轮换调度与到期提醒、多节点集群调度/HA、
+  跨机房/公网丢包注入、事件保留期压缩归档、真实 IM 插件联调与富媒体、每节点连接数上限。
+- 本片未改产品代码（仅 chaos 脚本、`WS_NODE_LEASE_SEC` 可配置化与文档/CI 语法检查）；chaos 证据目录
+  `/home/autoai/v2-m4-evidence/chaos-*/` 扫描 token/provider key/本地兜底 key 明文与厂商密钥前缀 **0 命中**。

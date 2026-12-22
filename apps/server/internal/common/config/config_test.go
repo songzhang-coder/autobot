@@ -24,3 +24,18 @@ func TestGuestHTTPOrigin(t *testing.T) {
 		t.Fatalf("fallback=%q", got)
 	}
 }
+
+func TestV2NodeLeaseSecEnv(t *testing.T) {
+	t.Setenv("WS_NODE_LEASE_SEC", "")
+	if got := Load().V2NodeLeaseSec; got != 90 {
+		t.Fatalf("default lease=%d", got)
+	}
+	t.Setenv("WS_NODE_LEASE_SEC", "5")
+	if got := Load().V2NodeLeaseSec; got != 5 {
+		t.Fatalf("env lease=%d", got)
+	}
+	t.Setenv("WS_NODE_LEASE_SEC", "-3")
+	if got := Load().V2NodeLeaseSec; got != 90 {
+		t.Fatalf("negative lease=%d", got)
+	}
+}
