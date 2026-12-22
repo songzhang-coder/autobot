@@ -64,8 +64,8 @@ func TestFixturesDecode(t *testing.T) {
 			t.Fatalf("%s: nil data", ent.Name())
 		}
 	}
-	if n != 14 {
-		t.Fatalf("expected 14 fixtures, got %d", n)
+	if n != 16 {
+		t.Fatalf("expected 16 fixtures, got %d", n)
 	}
 }
 
@@ -193,6 +193,23 @@ func TestFixtureDetails(t *testing.T) {
 	}
 	if ack.Type != MsgSyncAck || ack.Data["cursor"].(float64) != 2 {
 		t.Fatalf("sync.ack type=%q data=%v", ack.Type, ack.Data)
+	}
+
+	memReq, err := Decode(readFixture(t, "memory_request.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if memReq.Type != MsgMemoryRequest || memReq.BotID != "bot-1" || memReq.Data["requestId"] != "mem-req-1" || memReq.Data["action"] != "add" {
+		t.Fatalf("memory.request type=%q botId=%q data=%v", memReq.Type, memReq.BotID, memReq.Data)
+	}
+
+	memResp, err := Decode(readFixture(t, "memory_response.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, ok := memResp.Data["item"].(map[string]any)
+	if memResp.Type != MsgMemoryResponse || memResp.Data["requestId"] != "mem-req-1" || memResp.Data["ok"] != true || !ok || item["source"] != "web" {
+		t.Fatalf("memory.response type=%q data=%v", memResp.Type, memResp.Data)
 	}
 }
 

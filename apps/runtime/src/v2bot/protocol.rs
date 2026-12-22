@@ -73,10 +73,14 @@ pub enum MessageType {
     Ping,
     #[serde(rename = "pong")]
     Pong,
+    #[serde(rename = "memory.request")]
+    MemoryRequest,
+    #[serde(rename = "memory.response")]
+    MemoryResponse,
 }
 
 /// 全部已知消息类型（规范顺序）。
-pub const ALL_MESSAGE_TYPES: [MessageType; 22] = [
+pub const ALL_MESSAGE_TYPES: [MessageType; 24] = [
     MessageType::NodeHello,
     MessageType::NodeHeartbeat,
     MessageType::NodeWelcome,
@@ -99,6 +103,8 @@ pub const ALL_MESSAGE_TYPES: [MessageType; 22] = [
     MessageType::SyncAck,
     MessageType::Ping,
     MessageType::Pong,
+    MessageType::MemoryRequest,
+    MessageType::MemoryResponse,
 ];
 
 impl MessageType {
@@ -127,6 +133,8 @@ impl MessageType {
             MessageType::SyncAck => "sync.ack",
             MessageType::Ping => "ping",
             MessageType::Pong => "pong",
+            MessageType::MemoryRequest => "memory.request",
+            MessageType::MemoryResponse => "memory.response",
         }
     }
 

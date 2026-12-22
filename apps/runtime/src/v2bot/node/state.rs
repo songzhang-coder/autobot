@@ -84,7 +84,7 @@ fn next_frame_id(msg_type: MessageType) -> String {
     format!("{}-{nanos:x}-{seq:x}", msg_type.as_str())
 }
 
-fn make_frame(
+pub(super) fn make_frame(
     msg_type: MessageType,
     node_id: &str,
     bot_id: Option<&str>,
@@ -214,6 +214,9 @@ pub struct SessionStats {
     pub sync_pull_pages: usize,
     pub sync_pull_events: usize,
     pub sync_pull_messages: usize,
+    /// R9：收到的 `memory.request` 次数与回发的 `memory.response` 帧数。
+    pub memory_requests: usize,
+    pub memory_responses: usize,
 }
 
 /// M4.5：单个 bot 的 `sync.pull` 分页任务状态（每 bot 单飞）。
@@ -399,6 +402,14 @@ impl NodeSession {
             MessageType::SyncPullResult => {
                 self.handle_pull_result(env, now)?;
                 return Ok(Vec::new());
+            }
+            MessageType::MemoryRequest => {
+                // R9：网关代理的 Web 记忆读写（list/search/add/update/forget），只接受已分配 gateway bot。
+                self.stats.memory_requests += 1;
+                let frames =
+                    super::memory::handle_memory_request(&self.db, &self.node_id, env, now)?;
+                self.stats.memory_responses += frames.len();
+                return Ok(frames);
             }
             _ => {}
         }

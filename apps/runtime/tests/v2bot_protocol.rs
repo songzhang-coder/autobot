@@ -37,7 +37,7 @@ fn fixture_names() -> Vec<String> {
 #[test]
 fn p1_all_fixtures_decode_on_both_sides() {
     let names = fixture_names();
-    assert_eq!(names.len(), 14, "expected 14 shared fixtures: {names:?}");
+    assert_eq!(names.len(), 16, "expected 16 shared fixtures: {names:?}");
     for name in &names {
         let raw = read_fixture(name);
         let env = Envelope::parse(&raw).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -130,6 +130,19 @@ fn p1_fixture_details() {
     let ack = Envelope::parse(&read_fixture("sync_ack.json")).unwrap();
     assert_eq!(ack.msg_type, MessageType::SyncAck);
     assert_eq!(ack.data["cursor"], json!(2));
+
+    let mem_req = Envelope::parse(&read_fixture("memory_request.json")).unwrap();
+    assert_eq!(mem_req.msg_type, MessageType::MemoryRequest);
+    assert_eq!(mem_req.bot_id.as_deref(), Some("bot-1"));
+    assert_eq!(mem_req.data["requestId"], json!("mem-req-1"));
+    assert_eq!(mem_req.data["action"], json!("add"));
+    assert_eq!(mem_req.data["layer"], json!("profile"));
+
+    let mem_resp = Envelope::parse(&read_fixture("memory_response.json")).unwrap();
+    assert_eq!(mem_resp.msg_type, MessageType::MemoryResponse);
+    assert_eq!(mem_resp.data["requestId"], json!("mem-req-1"));
+    assert_eq!(mem_resp.data["ok"], json!(true));
+    assert_eq!(mem_resp.data["item"]["source"], json!("web"));
 }
 
 #[test]

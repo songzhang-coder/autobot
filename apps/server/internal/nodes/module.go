@@ -16,6 +16,7 @@ import (
 	"autoai/agent/internal/auth"
 	"autoai/agent/internal/common/app"
 	"autoai/agent/internal/common/httpx"
+	"autoai/agent/internal/common/v2proto"
 
 	"github.com/gorilla/websocket"
 )
@@ -93,6 +94,9 @@ type Module struct {
 	tlsServer   *http.Server
 	tlsListener net.Listener
 	tlsAddr     string
+	// R9：等待 runtime 响应的 memory.request 待决表（只在内存，live-only）。
+	memoryMu      sync.Mutex
+	memoryPending map[string]chan *v2proto.Envelope
 }
 
 // NewModule 构造节点模块；零值选项使用默认值（心跳 20s、握手超时 10s、心跳超时 3×心跳间隔）。
@@ -399,6 +403,11 @@ func (m *Module) Init(ctx *app.AppContext) error {
 	m.ctx = ctx
 	m.store = NewStore(ctx.Store.DB())
 	m.hub = NewHubWithLimits(m.opts.MaxConnsPerNode, m.opts.MaxConnsTotal)
+	m.memoryMu.Lock()
+	if m.memoryPending == nil {
+		m.memoryPending = map[string]chan *v2proto.Envelope{}
+	}
+	m.memoryMu.Unlock()
 	return nil
 }
 
@@ -637,6 +646,10 @@ func (m *Module) handleNodeItem(w http.ResponseWriter, r *http.Request) {
 			m.handleNodeAudit(w, r, user, ref)
 			return
 		}
+		if parts[1] == "memories" {
+			m.handleNodeMemories(w, r, user, ref)
+			return
+		}
 		if parts[1] == "cancel" {
 			m.handleNodeCancel(w, r, user, ref)
 			return
@@ -686,6 +699,10 @@ func (m *Module) handleNodeItem(w http.ResponseWriter, r *http.Request) {
 	case 3:
 		if parts[1] == "bots" {
 			m.handleNodeBotItem(w, r, user, ref, parts[2])
+			return
+		}
+		if parts[1] == "memories" {
+			m.handleNodeMemoryItem(w, r, user, ref, parts[2])
 			return
 		}
 		if parts[1] != "tokens" {

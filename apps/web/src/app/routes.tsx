@@ -16,6 +16,7 @@ export const router = createBrowserRouter([
   { path: '/', element: <WorkPage /> },
   { path: '/settings/models', element: <WorkPage /> },
   { path: '/settings/nodes', element: <WorkPage /> },
+  { path: '/settings/memory', element: <WorkPage /> },
   { path: '/admin', element: <Navigate to="/" replace /> },
   { path: '/admin/*', element: <Navigate to="/" replace /> },
   { path: '/work', element: <RedirectWorkToHome /> },

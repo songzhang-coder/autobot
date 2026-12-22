@@ -287,6 +287,66 @@ pub fn add(db: &Db, input: &NewMemory, now: i64) -> V2Result<MemoryRow> {
     get(db, &id)?.ok_or_else(|| V2Error::Db(format!("记忆写入后回读失败：{id}")))
 }
 
+/// R9 / O3c：编辑一条未删除的记忆（content/layer/key 可只改其中一项）。
+///
+/// 规则：保留 `source` / `provenance` / `created_at`（不伪造来源），刷新 `updated_at`；
+/// 同 `(bot_id, layer, key)` 的其它活记忆冲突时拒绝（`V2Error::Config`，含「已存在」提示）；
+/// 目标 id 不存在（或已忘记）返回 `Ok(None)`。`key=Some("")` 表示清空 key（允许）。
+pub fn update(
+    db: &Db,
+    id: &str,
+    layer: Option<&str>,
+    key: Option<&str>,
+    content: Option<&str>,
+    now: i64,
+) -> V2Result<Option<MemoryRow>> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Err(V2Error::Config(
+            "更新记忆需要 id（先刷新记忆列表获取 id）".into(),
+        ));
+    }
+    let Some(existing) = get(db, id)? else {
+        return Ok(None);
+    };
+    let new_layer = match layer.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => normalize_layer(raw)?.to_string(),
+        None => existing.layer.clone(),
+    };
+    let new_key = match key {
+        Some(raw) => normalize_key(raw)?,
+        None => existing.key.clone(),
+    };
+    let new_content = match content {
+        Some(raw) => normalize_content(raw)?,
+        None => existing.content.clone(),
+    };
+    if new_key != existing.key || new_layer != existing.layer {
+        if !new_key.is_empty() {
+            let conflict: Option<String> = db
+                .conn()
+                .query_row(
+                    "SELECT id FROM memories
+                     WHERE bot_id = ?1 AND layer = ?2 AND key = ?3 AND deleted_at IS NULL AND id <> ?4",
+                    params![existing.bot_id, new_layer, new_key, id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if conflict.is_some() {
+                return Err(V2Error::Config(format!(
+                    "同层同 key 的记忆已存在（layer={new_layer}, key={new_key}），请换一个 key 或先合并旧记忆"
+                )));
+            }
+        }
+    }
+    db.conn().execute(
+        "UPDATE memories SET layer = ?2, key = ?3, content = ?4, updated_at = ?5
+         WHERE id = ?1 AND deleted_at IS NULL",
+        params![id, new_layer, new_key, new_content, now],
+    )?;
+    get(db, id)
+}
+
 /// 按 id 读取一条**未删除**的记忆。
 pub fn get(db: &Db, id: &str) -> V2Result<Option<MemoryRow>> {
     let id = id.trim();

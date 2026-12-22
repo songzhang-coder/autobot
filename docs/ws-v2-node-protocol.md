@@ -4,7 +4,7 @@
 
 - 协议主版本：`v = 2`（信封字段 `v`）
 - 单帧上限：`1048576` 字节（1 MiB，按 UTF-8 编码后 JSON 字节数）
-- 共享 fixtures：`docs/v2-node-fixtures/*.json`（14 个；Go 与 Rust 两侧测试读取同一目录解码对比）
+- 共享 fixtures：`docs/v2-node-fixtures/*.json`（16 个；Go 与 Rust 两侧测试读取同一目录解码对比）
 - 双端实现：Go `apps/server/internal/common/v2proto/envelope.go`；Rust `apps/runtime/src/v2bot/protocol.rs`
 
 ## 1. 信封
@@ -63,14 +63,18 @@
 | runtime→gw | `sync.pull` | 拉取网关侧缺失事件区间（M4.5：runtime 发起，按 `botSeq` 升序分页） | `botId`, `afterSeq`, `limit`（缺省 50，clamp 1..100） |
 | gw→runtime | `sync.pull.result` | `sync.pull` 的应答：本页事件、游标与是否还有下一页（M4.5） | `botId`, `afterSeq`, `events[{eventId,type,seq,botSeq,payload}]`, `cursor`, `hasMore`, `supported` |
 | 双向 | `sync.ack` | 游标确认（单调） | `botId`, `cursor`, `ackedIds[]` |
+| gw→runtime | `memory.request` | 网关代理 Web 记忆页的读写请求（R9；live-only，按 `requestId` 关联） | `requestId`, `botId`, `action`（`list\|search\|add\|update\|forget`）, `layer?`, `key?`, `content?`, `id?`, `query?`, `limit?` |
+| runtime→gw | `memory.response` | `memory.request` 的应答（R9；live-only，不进 outbox） | `requestId`, `ok`, `action?`, `items?`, `item?`, `forgotten?`, `error?{code,message}` |
 | 双向 | `ping` / `pong` | 保活 | `nonce?` |
+
+当前白名单共 **24** 种（M4.5 冻结时 22 种 + R9 新增 `memory.request`/`memory.response`）。
 
 ## 3. 能力协商
 
 - `CAPABILITIES`（规范顺序）：`bot.host`、`bot.offline`、`provider.push`、`channel.relay`、`session.sync`。
 - `bot.host` 为必须能力；协商结果 = 双方都支持且在能力表内的项，按规范顺序输出；缺少 `bot.host` 返回 `missing_capability`（握手阶段回 `node.reject`）。
 - 未知能力位被忽略（便于前向兼容）。
-- **M4.7 决策（`channel.relay`）**：能力位保留在 `CAPABILITIES` 白名单中，但双端默认都不启用——网关 `ServerCapabilities` 默认仍是 `bot.host`/`provider.push`/`session.sync`，runtime `v2bot.node.features` 默认同（`docs/v2-node-fixtures/hello_ok.json` 不变）。渠道 ingress relay（M4.7，见 `docs/v2.md` §18 与 `docs/v2-node.md` §8.6）完全由网关侧实现，不依赖 runtime 新增能力，`v=2` 与消息类型 22 种均不变；需要协商该位可在后续版本把 `channel.relay` 加进两侧默认 features，协议无需改动。
+- **M4.7 决策（`channel.relay`）**：能力位保留在 `CAPABILITIES` 白名单中，但双端默认都不启用——网关 `ServerCapabilities` 默认仍是 `bot.host`/`provider.push`/`session.sync`，runtime `v2bot.node.features` 默认同（`docs/v2-node-fixtures/hello_ok.json` 不变）。渠道 ingress relay（M4.7，见 `docs/v2.md` §18 与 `docs/v2-node.md` §8.6）完全由网关侧实现，不依赖 runtime 新增能力，`v=2` 与消息类型 22 种均不变；需要协商该位可在后续版本把 `channel.relay` 加进两侧默认 features，协议无需改动（R9 新增记忆代理两型后白名单为 24 种，见 §2 与 §17）。
 
 ## 4. 校验规则与错误码
 
@@ -194,6 +198,8 @@
 | `sync_push.json` | `sync.push` | `events` 长度 2 |
 | `sync_ack.json` | `sync.ack` | `cursor=2` |
 | `sync_pull_result.json` | `sync.pull.result` | `botId="bot-1"`、`supported=true`、`events` 长度 2、`events[0].payload.type="item.completed"`、`hasMore=false` |
+| `memory_request.json` | `memory.request` | `botId="bot-1"`、`requestId="mem-req-1"`、`action="add"`、`layer="profile"` |
+| `memory_response.json` | `memory.response` | `requestId="mem-req-1"`、`ok=true`、`item.source="web"`、`item.provenance="gateway-web"` |
 
 Go 测试：`cd apps/server && go test ./internal/common/v2proto -count=1`；Rust 测试：`cd apps/runtime && cargo test --features headless,v2-bot --test v2bot_protocol`。
 
@@ -311,3 +317,14 @@ fixture、`recover_interrupted_prompts`）。e2e 未制造跨 20 页上限与 mu
 
 **本次未在 chaos 中覆盖的项**：真实公网丢包/跨机房分区、多节点集群调度与 HA、mTLS、Windows 跨平台 chaos
 （均已在规划中留待 M5）；chaos 只做单网关 + 两节点（A/B）与一个重放节点，不作连接数上限压测。
+
+## 17. R9 记忆代理（`memory.request` / `memory.response`）
+
+Web 记忆页（`docs/v2.md` §27）不要求 runtime 监听入站 HTTP（D4）：浏览器 → 网关 REST → 既有 `/ws/v2/node` → runtime 本地 SQLite（`memories`，schema v10）。
+
+- **方向与关联**：`memory.request` 仅 gw→runtime（信封带 `botId` 与 `data.requestId`）；runtime 对每个非空 `requestId` 回恰好一帧 `memory.response`（`data.requestId` 回显），live-only 不写 outbox。网关按 `(nodeId, requestId)` 在内存等待表关联，默认超时 8 秒（超时 504），不改 PG 表/迁移。
+- **`memory.request.data`**：`{requestId, botId, action, layer?, key?, content?, id?, query?, limit?}`；`action ∈ list|search|add|update|forget`。`limit` 缺省 50、上限 200。
+- **`memory.response.data`**：成功 `{requestId, ok:true, action, items?|item?|forgotten?}`；失败 `{requestId, ok:false, action?, error:{code,message}}`，`code ∈ invalid_args|not_found|bot_not_found|forbidden|conflict|internal`。记忆条目的 JSON 字段：`id,botId,layer,key,content,source,provenance,createdAt,updatedAt,deletedAt`。
+- **安全边界**：runtime 只接受已分配给本节点（`source="gateway"` 且 `owner_node_id == 自身 nodeId`）的 bot；其它节点/本地/不存在 bot 分别回 `forbidden`/`bot_not_found`。动作白名单与 layer 白名单（`profile|projects|episodic`）；内容 ≤ 65536 字符、key/query/id ≤ 200 字符；`source` 由 runtime 固定写入（Web 新建为 `web`、`provenance="gateway-web"`，编辑保留原来源），响应不带节点 token/密文。参数/长度校验与归属校验在网关侧同样先做一遍（HTTP 400/403/404/409/413/503/504）。
+- **失败与回滚**：节点离线 503、未超时未回 504；协议为新增消息类型，旧 runtime 不识别时网关超时/报错，不影响既有 22 种消息与 `v=2`；关闭 Web 入口（不点开记忆按钮）即无额外帧。
+- **共享 fixtures**：新增 `docs/v2-node-fixtures/memory_request.json`、`memory_response.json`（fixtures **14 → 16**，白名单 **22 → 24**）；Go/Rust 双端 `TestFixturesDecode`/`p1_all_fixtures_decode_on_both_sides` 断言 16 个。
