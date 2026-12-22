@@ -95,6 +95,8 @@ func main() {
 		HeartbeatSec:        cfg.V2NodeHeartbeatSec,
 		LeaseSec:            cfg.V2NodeLeaseSec,
 		RateLimitPerSec:     cfg.V2NodeRateLimitPerSec,
+		MaxConnsPerNode:     cfg.V2NodeMaxConnsPerNode,
+		MaxConnsTotal:       cfg.V2NodeMaxConnsTotal,
 		OutboxPruneInterval: cfg.V2NodeOutboxPruneInterval,
 		OutboxRetention:     time.Duration(cfg.V2NodeOutboxRetentionDays) * 24 * time.Hour,
 		PermissionSweepSec:  cfg.V2NodePermissionSweepSec,

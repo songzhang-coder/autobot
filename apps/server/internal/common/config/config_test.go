@@ -39,3 +39,24 @@ func TestV2NodeLeaseSecEnv(t *testing.T) {
 		t.Fatalf("negative lease=%d", got)
 	}
 }
+
+func TestV2NodeConnLimitEnv(t *testing.T) {
+	t.Setenv("WS_V2_NODE_MAX_CONNS_PER_NODE", "")
+	t.Setenv("WS_V2_NODE_MAX_CONNS_TOTAL", "")
+	cfg := Load()
+	if cfg.V2NodeMaxConnsPerNode != 4 || cfg.V2NodeMaxConnsTotal != 1000 {
+		t.Fatalf("default conn limits = %d/%d, want 4/1000", cfg.V2NodeMaxConnsPerNode, cfg.V2NodeMaxConnsTotal)
+	}
+	t.Setenv("WS_V2_NODE_MAX_CONNS_PER_NODE", "2")
+	t.Setenv("WS_V2_NODE_MAX_CONNS_TOTAL", "7")
+	cfg = Load()
+	if cfg.V2NodeMaxConnsPerNode != 2 || cfg.V2NodeMaxConnsTotal != 7 {
+		t.Fatalf("env conn limits = %d/%d, want 2/7", cfg.V2NodeMaxConnsPerNode, cfg.V2NodeMaxConnsTotal)
+	}
+	t.Setenv("WS_V2_NODE_MAX_CONNS_PER_NODE", "abc")
+	t.Setenv("WS_V2_NODE_MAX_CONNS_TOTAL", "-1")
+	cfg = Load()
+	if cfg.V2NodeMaxConnsPerNode != 4 || cfg.V2NodeMaxConnsTotal != 1000 {
+		t.Fatalf("invalid conn limits = %d/%d, want defaults", cfg.V2NodeMaxConnsPerNode, cfg.V2NodeMaxConnsTotal)
+	}
+}

@@ -14,6 +14,15 @@
 #   --smoke   默认 3 分钟（CHAOS_DURATION_SEC=180），租约缩短为 5s（WS_NODE_LEASE_SEC 仅隔离用）
 #   --full    默认 30 分钟（CHAOS_DURATION_SEC=1800），租约 90s，整段断网 200s（> 90s×2）
 #
+# 弱网注入（S10 / M5.7，可选）：
+#   --netem <percent>       经 scripts/netem-proxy.py（python3 标准库用户态 TCP 代理，零 sudo）
+#                           对 runtime ↔ 网关 WS 注入丢包（按 TCP 重传语义延迟 --netem-retransmit 后补发）
+#   --netem-delay <dur>     每块基础延迟（默认 0ms，如 200ms）
+#   --netem-jitter <dur>    ±抖动（默认 0ms，如 50ms）
+#   --netem-retransmit <dur> 丢包补发前等待（默认 200ms）
+#   代理监听 127.0.0.1:${CHAOS_NETEM_PORT:-$ALT_PORT}，上游为隔离网关 127.0.0.1:${GW_PORT}；
+#   runtime A/B 的 node.url 指向代理；不修改内核 tc、不需要 root（有 root 环境的 tc 写法见 docs/v2.md §24）。
+#
 # 阶段：
 #   1) 长跑循环：每 10s 发 prompt（fast / slow / tool），周期性 kill -9 runtime（full ~2min / smoke ~30s）
 #      与 kill -9 网关（full ~3min / smoke ~45s）并重启；网关停机窗口写入离线排队 turn.prompt 验证补发。
@@ -40,20 +49,51 @@ set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MODE="smoke"
-for arg in "$@"; do
-  case "$arg" in
-    --smoke) MODE="smoke" ;;
-    --full) MODE="full" ;;
+NETEM_LOSS=""
+NETEM_DELAY="0ms"
+NETEM_JITTER="0ms"
+NETEM_RETRANSMIT="200ms"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --smoke) MODE="smoke"; shift ;;
+    --full) MODE="full"; shift ;;
+    --netem)
+      [ "$#" -ge 2 ] || { echo "v2-node-chaos: --netem 需要 <percent> 参数（0-100）" >&2; exit 2; }
+      NETEM_LOSS="$2"; shift 2 ;;
+    --netem=*) NETEM_LOSS="${1#*=}"; shift ;;
+    --netem-delay)
+      [ "$#" -ge 2 ] || { echo "v2-node-chaos: --netem-delay 需要 <dur> 参数（如 200ms）" >&2; exit 2; }
+      NETEM_DELAY="$2"; shift 2 ;;
+    --netem-jitter)
+      [ "$#" -ge 2 ] || { echo "v2-node-chaos: --netem-jitter 需要 <dur> 参数（如 50ms）" >&2; exit 2; }
+      NETEM_JITTER="$2"; shift 2 ;;
+    --netem-retransmit)
+      [ "$#" -ge 2 ] || { echo "v2-node-chaos: --netem-retransmit 需要 <dur> 参数（如 200ms）" >&2; exit 2; }
+      NETEM_RETRANSMIT="$2"; shift 2 ;;
     -h|--help)
-      sed -n '2,45p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      sed -n '2,52p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *)
-      echo "v2-node-chaos: 未知参数 $arg（支持 --smoke / --full）" >&2
+      echo "v2-node-chaos: 未知参数 $1（支持 --smoke / --full / --netem <percent> [--netem-delay <dur>] [--netem-jitter <dur>] [--netem-retransmit <dur>]）" >&2
       exit 2
       ;;
   esac
 done
+if [ -n "$NETEM_LOSS" ]; then
+  NETEM_LOSS_CLEAN="${NETEM_LOSS%\%}"
+  if ! python3 -c 'import sys; v=float(sys.argv[1]); sys.exit(0 if 0.0 <= v <= 100.0 else 1)' "$NETEM_LOSS_CLEAN" 2>/dev/null; then
+    echo "v2-node-chaos: --netem 取值非法（需要 0-100 的百分比，实际=$NETEM_LOSS）" >&2
+    exit 2
+  fi
+  for pair in "delay:$NETEM_DELAY" "jitter:$NETEM_JITTER" "retransmit:$NETEM_RETRANSMIT"; do
+    name="${pair%%:*}"; val="${pair#*:}"
+    if ! printf '%s' "$val" | grep -qE '^[0-9]+(\.[0-9]+)?(ms|s)?$'; then
+      echo "v2-node-chaos: --netem-$name 取值非法（如 200ms / 1s，实际=$val）" >&2
+      exit 2
+    fi
+  done
+fi
 
 RUN_ID="$(date +%Y%m%d-%H%M%S)-$$"
 WORK="${CHAOS_WORKDIR:-$(mktemp -d /tmp/v2-node-chaos.XXXXXX)}"
@@ -62,6 +102,12 @@ PG_PORT="${CHAOS_PG_PORT:-15440}"
 GW_PORT="${CHAOS_GW_PORT:-18085}"
 MOCK_PORT="${CHAOS_MOCK_PORT:-18086}"
 ALT_PORT="${CHAOS_ALT_PORT:-18087}"
+NETEM_PORT="${CHAOS_NETEM_PORT:-$ALT_PORT}"
+if [ -n "$NETEM_LOSS" ]; then
+  NODE_WS_URL="ws://127.0.0.1:${NETEM_PORT}/ws/v2/node"
+else
+  NODE_WS_URL="ws://127.0.0.1:${GW_PORT}/ws/v2/node"
+fi
 PG_DB="agent_v2_chaos"
 DB_URL="postgres://autoai@127.0.0.1:${PG_PORT}/${PG_DB}?sslmode=disable"
 
@@ -125,6 +171,7 @@ GW_PID=""
 NODE_A_PID=""
 NODE_B_PID=""
 MOCK_PID=""
+NETEM_PID=""
 PG_STARTED=0
 NODE_A_UUID=""
 NODE_B_UUID=""
@@ -188,6 +235,7 @@ cleanup() {
   trap - EXIT INT TERM
   kill_pid "$NODE_A_PID"
   kill_pid "$NODE_B_PID"
+  kill_pid "$NETEM_PID"
   kill_pid "$GW_PID"
   kill_pid "$MOCK_PID"
   for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -241,6 +289,9 @@ START_EPOCH="$(date +%s)"
 log "run=$RUN_ID mode=$MODE repo=$REPO_ROOT work=$WORK evidence=$EVIDENCE_DIR"
 log "budget: duration=${DURATION}s run_phase=${RUN_PHASE_SEC}s outage=${OUTAGE_SEC}s tail=${TAIL_RESERVE}s lease=${LEASE_SEC}s"
 log "ports: pg=$PG_PORT gateway=$GW_PORT mock-llm=$MOCK_PORT (reserved alt=$ALT_PORT)"
+if [ -n "$NETEM_LOSS" ]; then
+  log "netem: loss=${NETEM_LOSS}% delay=$NETEM_DELAY jitter=$NETEM_JITTER retransmit=$NETEM_RETRANSMIT proxy=127.0.0.1:${NETEM_PORT}->127.0.0.1:${GW_PORT} (runtime url=$NODE_WS_URL)"
+fi
 
 # ---------- 0. 端口占用检查 ----------
 for p in "$PG_PORT" "$GW_PORT" "$MOCK_PORT" "$ALT_PORT"; do
@@ -688,6 +739,22 @@ if wait_for 30 gateway_healthz; then ok "隔离网关 /healthz 200（独立 PG �
 DB_USED="$(pg_sql "SELECT current_database() || '@' || inet_server_port()")"
 check "隔离库生效（current_database=$PG_DB, port=$PG_PORT）" test "$DB_USED" = "${PG_DB}@${PG_PORT}"
 check "隔离网关本地登录 302 + /api/auth/me localLogin=true" login_gateway
+if [ -n "$NETEM_LOSS" ]; then
+  NETEM_STATS="$WORK/netem-stats.json"
+  : > "$EVIDENCE_DIR/netem-proxy.log"
+  env -i PATH="$PATH" HOME="$WORK/gw-home" LANG=C.UTF-8 \
+    python3 "$REPO_ROOT/scripts/netem-proxy.py" \
+      --listen "127.0.0.1:${NETEM_PORT}" --target "127.0.0.1:${GW_PORT}" \
+      --loss "${NETEM_LOSS}%" --delay "$NETEM_DELAY" --jitter "$NETEM_JITTER" \
+      --retransmit "$NETEM_RETRANSMIT" --seed 57 --stats-file "$NETEM_STATS" \
+      >> "$EVIDENCE_DIR/netem-proxy.log" 2>&1 &
+  NETEM_PID=$!
+  if wait_for 10 port_open "$NETEM_PORT"; then
+    ok "netem 代理已监听 127.0.0.1:$NETEM_PORT（loss=${NETEM_LOSS}% delay=$NETEM_DELAY jitter=$NETEM_JITTER retransmit=$NETEM_RETRANSMIT）"
+  else
+    bad "netem 代理未监听 127.0.0.1:$NETEM_PORT（见 netem-proxy.log）"
+  fi
+fi
 
 # ---------- 7. 签发 node token（A / B / replay，只写 0600 文件，不打印） ----------
 register_node() { # register_node <nodeId> <name> <token_file> -> sets REG_UUID REG_NID
@@ -747,7 +814,7 @@ check "分配 bot-chaos 给节点 A（ownerNodeId 匹配）" jq -e --arg nid "$N
 ASSIGNED_VER_A="$(jq -r '.data.assigned[0].configVersion // empty' "$WORK/resp-assign-a.json")"
 
 # ---------- 9. 启动 runtime A 并确认在线/已应用 bot 与 provider ----------
-"$UTIL" write-node-config "$WORK/runtime-a-config.json" "ws://127.0.0.1:${GW_PORT}/ws/v2/node" "$MOCK_URL" \
+"$UTIL" write-node-config "$WORK/runtime-a-config.json" "$NODE_WS_URL" "$MOCK_URL" \
   "$WORK/secrets/node-a.token" "$WORK/runtime-a/v2bot.sqlite" "$WORK/runtime-a/workspace" "$WORK/secrets/fallback.key"
 RT_A_DB="$WORK/runtime-a/v2bot.sqlite"
 start_runtime_a() {
@@ -1071,7 +1138,7 @@ PG_OWNER_B="$(pg_sql "SELECT COALESCE(owner_node_id,'') FROM agent.bots WHERE id
 check "PG bots.owner_node_id 已切到节点 B" test "$PG_OWNER_B" = "$NODE_B_ID"
 
 # 启动节点 B（全新 DB/home，nodeId 不变为新机器）→ 握手 / bot.assign / sync.pull 历史 / 离线队列补发
-"$UTIL" write-node-config "$WORK/runtime-b-config.json" "ws://127.0.0.1:${GW_PORT}/ws/v2/node" "$MOCK_URL" \
+"$UTIL" write-node-config "$WORK/runtime-b-config.json" "$NODE_WS_URL" "$MOCK_URL" \
   "$WORK/secrets/node-b.token" "$WORK/runtime-b/v2bot.sqlite" "$WORK/runtime-b/workspace" "$WORK/secrets/fallback.key"
 RT_B_DB="$WORK/runtime-b/v2bot.sqlite"
 start_runtime_b() {
@@ -1706,6 +1773,32 @@ sys.exit(1 if hits else 0)
 PY
 check "证据目录扫描 0 命中凭据明文与 vendor-prefix 字面量" grep -q "secret_hits=0" "$EVIDENCE_DIR/checks/evidence-secret-scan.txt"
 
+# ---------- 18b. netem 代理统计（S10 / M5.7；仅 --netem 时） ----------
+if [ -n "$NETEM_LOSS" ] && [ -n "$NETEM_PID" ]; then
+  kill -TERM "$NETEM_PID" 2>/dev/null || true
+  if wait_for 10 test -s "$NETEM_STATS"; then
+    cp "$NETEM_STATS" "$EVIDENCE_DIR/checks/netem-stats.json"
+    NETEM_STATS_LINE="$(python3 - "$NETEM_STATS" <<'PYSTATS'
+import json, sys
+d = json.load(open(sys.argv[1], encoding="utf-8"))
+print("%d %d %d %d %d %g" % (
+    d.get("connections_accepted", 0), d.get("forwarded_chunks", 0), d.get("forwarded_bytes", 0),
+    d.get("dropped_chunks", 0), d.get("retransmitted_chunks", 0), float(d.get("loss_percent", 0))))
+PYSTATS
+)"
+    read -r NETEM_CONNS NETEM_CHUNKS NETEM_BYTES NETEM_DROPS NETEM_RETX NETEM_LOSSP <<< "$NETEM_STATS_LINE"
+    note "netem stats: conns=$NETEM_CONNS chunks=$NETEM_CHUNKS bytes=$NETEM_BYTES dropped=$NETEM_DROPS retransmitted=$NETEM_RETX loss=${NETEM_LOSSP}%"
+    check "netem 代理已转发 runtime↔网关流量（connections=$NETEM_CONNS chunks=$NETEM_CHUNKS bytes=$NETEM_BYTES > 0）" bash -c '[ "$1" -gt 0 ] && [ "$2" -gt 0 ] && [ "$3" -gt 0 ]' bash "$NETEM_CONNS" "$NETEM_CHUNKS" "$NETEM_BYTES"
+    check "netem 代理统计丢包=重传补发（dropped=$NETEM_DROPS retransmitted=$NETEM_RETX）" test "$NETEM_DROPS" = "$NETEM_RETX"
+    if python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) > 0 else 1)' "$NETEM_LOSSP"; then
+      check "netem 丢包注入实际发生（dropped=$NETEM_DROPS >= 1）" bash -c '[ "$1" -ge 1 ]' bash "$NETEM_DROPS"
+    fi
+  else
+    bad "netem 代理未写出统计文件 netem-stats.json"
+  fi
+  NETEM_PID=""
+fi
+
 # ---------- 19. 收尾汇总 ----------
 END_EPOCH="$(date +%s)"
 TOTAL_WALL=$(( END_EPOCH - START_EPOCH ))
@@ -1720,6 +1813,7 @@ TOTAL_WALL=$(( END_EPOCH - START_EPOCH ))
   echo "provider_id=$PROVIDER_ID"
   echo "prompts_total=$(wc -l < "$KEYS_FILE") prompts_longrun=$PROMPTS_LONG"
   echo "runtime_kills=$RT_KILLS gateway_kills=$GW_KILLS"
+  echo "netem_loss=${NETEM_LOSS:-off} netem_delay=${NETEM_DELAY} netem_jitter=${NETEM_JITTER} netem_retransmit=${NETEM_RETRANSMIT} netem_port=$NETEM_PORT netem_dropped=${NETEM_DROPS:-} netem_forwarded_chunks=${NETEM_CHUNKS:-}"
   echo "gw_events=$ROWS_AFTER_REPLAY gw_max_bot_seq=$MAX_SEQ_AFTER_REPLAY"
   echo "sync_push_replay_events=$REPLAY_EVENTS accepted=$REPLAY_ACCEPTED duplicate=$REPLAY_DUPLICATE rejected=$REPLAY_REJECTED"
   echo "pass=$PASS fail=$FAIL total=$((PASS + FAIL))"

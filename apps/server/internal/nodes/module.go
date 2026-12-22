@@ -42,6 +42,9 @@ type Options struct {
 	HeartbeatTimeout   time.Duration
 	ServerCapabilities []string
 	RateLimitPerSec    int
+	// MaxConnsPerNode / MaxConnsTotal 是 S10 / M5.7 连接上限（默认 4 / 1000；非正数用默认）。
+	MaxConnsPerNode int
+	MaxConnsTotal   int
 	// OutboxPruneInterval 是 node_outbox 清理间隔（WS_NODE_OUTBOX_PRUNE_INTERVAL，默认 6h）。
 	OutboxPruneInterval time.Duration
 	// OutboxRetention 是终态 outbox 行保留期（WS_NODE_OUTBOX_RETENTION_DAYS，默认 7 天）。
@@ -111,6 +114,13 @@ func NewModule(opts Options) *Module {
 	}
 	if opts.RateLimitPerSec <= 0 {
 		opts.RateLimitPerSec = defaultRateLimitPerSec
+	}
+	// S10 / M5.7：连接上限（<=0 用默认）。
+	if opts.MaxConnsPerNode <= 0 {
+		opts.MaxConnsPerNode = DefaultMaxConnsPerNode
+	}
+	if opts.MaxConnsTotal <= 0 {
+		opts.MaxConnsTotal = DefaultMaxConnsTotal
 	}
 	if opts.OutboxPruneInterval <= 0 {
 		opts.OutboxPruneInterval = defaultOutboxPruneInterval
@@ -388,7 +398,7 @@ func (m *Module) Init(ctx *app.AppContext) error {
 	}
 	m.ctx = ctx
 	m.store = NewStore(ctx.Store.DB())
-	m.hub = NewHub()
+	m.hub = NewHubWithLimits(m.opts.MaxConnsPerNode, m.opts.MaxConnsTotal)
 	return nil
 }
 

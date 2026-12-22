@@ -49,6 +49,10 @@ type Config struct {
 	V2NodeLeaseSec int
 	// V2NodeRateLimitPerSec 每连接逐帧限流速率（WS_NODE_RATE_LIMIT_PER_SEC，默认 50）。
 	V2NodeRateLimitPerSec int
+	// V2NodeMaxConnsPerNode 每节点连接上限（WS_V2_NODE_MAX_CONNS_PER_NODE，默认 4；<=0/非法用默认）。
+	V2NodeMaxConnsPerNode int
+	// V2NodeMaxConnsTotal 实例总连接上限（WS_V2_NODE_MAX_CONNS_TOTAL，默认 1000；<=0/非法用默认）。
+	V2NodeMaxConnsTotal int
 	// V2NodeOutboxPruneInterval node_outbox 清理间隔（WS_NODE_OUTBOX_PRUNE_INTERVAL，默认 6h）。
 	V2NodeOutboxPruneInterval time.Duration
 	// V2NodeOutboxRetentionDays 终态 outbox 行保留天数（WS_NODE_OUTBOX_RETENTION_DAYS，默认 7）。
@@ -124,6 +128,8 @@ func Load() Config {
 		V2NodeHeartbeatSec:        parseNonNegativeInt(os.Getenv("WS_NODE_HEARTBEAT_SEC"), 20),
 		V2NodeLeaseSec:            parseNonNegativeInt(os.Getenv("WS_NODE_LEASE_SEC"), 90),
 		V2NodeRateLimitPerSec:     parseNonNegativeInt(os.Getenv("WS_NODE_RATE_LIMIT_PER_SEC"), 50),
+		V2NodeMaxConnsPerNode:     parseNonNegativeInt(os.Getenv("WS_V2_NODE_MAX_CONNS_PER_NODE"), 4),
+		V2NodeMaxConnsTotal:       parseNonNegativeInt(os.Getenv("WS_V2_NODE_MAX_CONNS_TOTAL"), 1000),
 		V2NodeOutboxPruneInterval: parseDurationEnv(os.Getenv("WS_NODE_OUTBOX_PRUNE_INTERVAL"), 6*time.Hour),
 		V2NodeOutboxRetentionDays: parseNonNegativeInt(os.Getenv("WS_NODE_OUTBOX_RETENTION_DAYS"), 7),
 		V2NodePermissionSweepSec:  parseNonNegativeInt(os.Getenv("WS_NODE_PERMISSION_SWEEP_SEC"), 5),

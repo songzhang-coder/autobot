@@ -293,9 +293,17 @@ func (m *Module) handleNodeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 4) 单节点单连接：先登记新连接，再踢旧连接（旧连接清理时不会误删新连接）。
+	// 4) 单节点单连接 + 连接上限（S10 / M5.7）：先校验名额，超限回 node.reject{too_many_connections}
+	//    并以 1008 关闭；在名额内先登记新连接，再踢旧连接（旧连接清理时不会误删新连接，退出时释放名额）。
 	wc.nodeID = hello.NodeID
-	old := m.hub.Register(hello.NodeID, nodeAuth.TokenID, rawNodeToken, wc)
+	old, ok := m.hub.TryRegister(hello.NodeID, nodeAuth.TokenID, rawNodeToken, wc)
+	if !ok {
+		m.sendReject(wc, hello.NodeID, RejectTooManyConnections,
+			fmt.Sprintf("节点连接数已达上限（每节点 %d / 全实例 %d），请稍后重试",
+				m.hub.MaxConnsPerNode(), m.hub.MaxConnsTotal()), nil)
+		wc.Close(closePolicyViolation, RejectTooManyConnections)
+		return
+	}
 	if old != nil {
 		old.Close(closeReplaced, closeReasonReplaced)
 	}

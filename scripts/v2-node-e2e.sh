@@ -73,6 +73,8 @@ M47_LISTEN_PID=""
 M53_GW_PID=""
 M53_NODE_PID=""
 M53_MISMATCH_PID=""
+M57_GW_PID=""
+M57_NETEM_PID=""
 NODE_PID=""
 LEGACY_PID=""
 LEGACY2_PID=""
@@ -118,6 +120,8 @@ cleanup() {
   kill_pid "$M53_GW_PID"
   kill_pid "$M53_NODE_PID"
   kill_pid "$M53_MISMATCH_PID"
+  kill_pid "$M57_NETEM_PID"
+  kill_pid "$M57_GW_PID"
   kill_pid "$MOCK_PID"
   # 兜底：任何 cmdline 仍引用本次临时工作目录的进程（含被杀子 shell 的孤儿）一并清理。
   for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -2466,9 +2470,95 @@ def run_hold(url, token, node_id, wait):
     return 1
 
 
+def recv_until(ws, timeout=10.0):
+    """读一帧：打印并返回 (kind, value)。kind=welcome/reject/close/timeout。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            opcode, payload = ws.recv_frame(max(0.1, deadline - time.time()))
+        except socket.timeout:
+            break
+        except EOFError:
+            print("EOF")
+            return "close", (0, "eof")
+        if opcode == OP_TEXT:
+            env = json.loads(payload.decode("utf-8"))
+            kind = env.get("type")
+            if kind == "node.reject":
+                data = env.get("data") or {}
+                code = str(data.get("code"))
+                print("REJECT " + code)
+                return "reject", code
+            if kind == "node.welcome":
+                print("WELCOME")
+                return "welcome", None
+        elif opcode == OP_CLOSE:
+            code = struct.unpack("!H", payload[:2])[0] if len(payload) >= 2 else 0
+            reason = payload[2:].decode("utf-8", "replace") if len(payload) > 2 else ""
+            print("CLOSE %d %s" % (code, reason.strip()))
+            return "close", (code, reason.strip())
+    return "timeout", None
+
+
+def run_limit(url, token, node_id):
+    """M5.7 / S10：连接上限——第 2 条同节点连接被拒（too_many_connections + 1008），断开后名额释放重连成功。"""
+    status, ws1 = connect(url, token)
+    print("HANDSHAKE1 " + status)
+    if "101" not in status:
+        return 1
+    ws1.send_text(hello_frame(node_id))
+    kind, _ = recv_until(ws1, timeout=10)
+    if kind != "welcome":
+        print("NO_WELCOME1")
+        return 1
+    status, ws2 = connect(url, token)
+    print("HANDSHAKE2 " + status)
+    if "101" not in status:
+        return 1
+    ws2.send_text(hello_frame(node_id, 2))
+    rejected = False
+    closed = False
+    deadline = time.time() + 10
+    while time.time() < deadline and not closed:
+        kind, val = recv_until(ws2, timeout=max(0.1, deadline - time.time()))
+        if kind == "reject":
+            rejected = (val == "too_many_connections")
+        elif kind == "close":
+            code, reason = val
+            closed = (code == 1008 and reason == "too_many_connections")
+        elif kind == "welcome":
+            print("UNEXPECTED_WELCOME2")
+            return 1
+        elif kind == "timeout":
+            break
+    if not (rejected and closed):
+        print("NO_REJECT_OR_CLOSE")
+        return 1
+    ws2.sock.close()
+    ws1.sock.close()
+    for attempt in range(1, 26):
+        time.sleep(0.2)
+        try:
+            status, ws3 = connect(url, token)
+        except OSError:
+            continue
+        if "101" not in status:
+            ws3.sock.close()
+            continue
+        ws3.send_text(hello_frame(node_id, 3))
+        kind, _ = recv_until(ws3, timeout=5)
+        if kind == "welcome":
+            print("RETRY_WELCOME attempt=%d" % attempt)
+            ws3.sock.close()
+            return 0
+        ws3.sock.close()
+    print("RETRY_FAILED")
+    return 1
+
+
 def main():
     if len(sys.argv) < 5:
-        print("usage: m46_ws.py ratelimit|hold <url> <token_file> <node_id> [frames|wait]", file=sys.stderr)
+        print("usage: m46_ws.py ratelimit|hold|limit <url> <token_file> <node_id> [frames|wait]", file=sys.stderr)
         return 2
     mode, url, token_file, node_id = sys.argv[1:5]
     token = open(token_file, encoding="utf-8").read().strip()
@@ -2476,6 +2566,8 @@ def main():
         return run_ratelimit(url, token, node_id, sys.argv[5] if len(sys.argv) > 5 else 12)
     if mode == "hold":
         return run_hold(url, token, node_id, sys.argv[5] if len(sys.argv) > 5 else 25)
+    if mode == "limit":
+        return run_limit(url, token, node_id)
     print("unknown mode", file=sys.stderr)
     return 2
 
@@ -3777,6 +3869,85 @@ M56_NOFILE_RC=$?
 check "M5.6 回滚脚本缺 --env-file：退出码 2 + 中文报错" bash -c \
   '[ "$1" = "2" ] && grep -q "需要 --env-file" "$2"' bash "$M56_NOFILE_RC" "$M56_DIR/rollback-nofile.txt"
 cp "$M56_DIR/rollback-nofile.txt" "$M56_CHECKS/m56-rollback-nofile.txt"
+
+# ---------- 11.6c M5.7 / S10 连接上限 + netem 代理基本路径 ----------
+M57_DIR="$WORK/m57"
+M57_CHECKS="$EVIDENCE_DIR/checks"
+mkdir -p "$M57_DIR"
+M57_PORT="${E2E_M57_PORT_BASE:-18093}"
+M57_NETEM_PORT="${E2E_M57_NETEM_PORT:-$((M57_PORT + 1))}"
+
+# A. netem-proxy.py 自测（内置 echo + 50% 丢包重传，断言字节流完整）
+if python3 "$REPO_ROOT/scripts/netem-proxy.py" --self-test > "$M57_CHECKS/m57-netem-selftest.txt" 2>&1; then
+  ok "M5.7 netem-proxy.py --self-test 退出码 0（丢包重传后字节流完整）"
+else
+  bad "M5.7 netem-proxy.py --self-test 失败"
+fi
+check "M5.7 netem-proxy 自测输出 SELF-TEST PASS 且 dropped_chunks>=1" bash -c \
+  'grep -q "^SELF-TEST PASS" "$0" && grep -qE "dropped_chunks=[1-9]" "$0"' "$M57_CHECKS/m57-netem-selftest.txt"
+if python3 "$REPO_ROOT/scripts/netem-proxy.py" --help > "$M57_DIR/netem-help.txt" 2>&1; then
+  ok "M5.7 netem-proxy.py --help 退出码 0"
+else
+  bad "M5.7 netem-proxy.py --help 失败"
+fi
+check "M5.7 netem-proxy --help 含 --delay/--loss/--jitter/--retransmit" bash -c \
+  'for f in --delay --loss --jitter --retransmit; do grep -q -- "$f" "$0" || exit 1; done' "$M57_DIR/netem-help.txt"
+
+# B. netem-proxy 基本路径：监听独立端口 → 转发到隔离网关 → /healthz 200；优雅退出写统计
+if port_closed "$M57_NETEM_PORT"; then ok "M5.7 netem 代理端口 $M57_NETEM_PORT 空闲"; else bad "M5.7 netem 代理端口 $M57_NETEM_PORT 被占用"; fi
+M57_NETEM_STATS="$M57_DIR/netem-stats.json"
+env -i PATH="$PATH" HOME="$WORK/gw-home" LANG=C.UTF-8 \
+  python3 "$REPO_ROOT/scripts/netem-proxy.py" \
+    --listen "127.0.0.1:${M57_NETEM_PORT}" --target "127.0.0.1:${GW_PORT}" \
+    --loss 10% --delay 5ms --jitter 2ms --retransmit 20ms --seed 57 \
+    --stats-file "$M57_NETEM_STATS" > "$M57_DIR/netem-proxy.log" 2>&1 &
+M57_NETEM_PID=$!
+if wait_for 10 port_open "$M57_NETEM_PORT"; then ok "M5.7 netem 代理已监听 127.0.0.1:$M57_NETEM_PORT（loss=10% delay=5ms jitter=2ms）"; else bad "M5.7 netem 代理未监听"; fi
+curl -sS --max-time 10 "http://127.0.0.1:${M57_NETEM_PORT}/healthz" > "$M57_DIR/healthz-via-proxy.json" || true
+check "M5.7 经 netem 代理访问网关 /healthz 返回 ok=true（丢包重传不破坏请求）" jq -e '.ok == true' "$M57_DIR/healthz-via-proxy.json"
+kill -TERM "$M57_NETEM_PID" 2>/dev/null || true
+if wait_for 10 test -s "$M57_NETEM_STATS"; then
+  ok "M5.7 netem 代理优雅退出写出 netem-stats.json"
+else
+  bad "M5.7 netem 代理未写出统计文件"
+fi
+M57_NETEM_PID=""
+check "M5.7 netem 统计 forwarded_chunks>0 且 dropped_chunks==retransmitted_chunks>=1" python3 -c \
+  'import json,sys; d=json.load(open(sys.argv[1],encoding="utf-8")); assert d["connections_accepted"]>=1 and d["forwarded_chunks"]>0 and d["dropped_chunks"]>=1 and d["dropped_chunks"]==d["retransmitted_chunks"], d' \
+  "$M57_NETEM_STATS"
+cp "$M57_NETEM_STATS" "$M57_CHECKS/m57-netem-stats.json"
+if wait_for 10 port_closed "$M57_NETEM_PORT"; then ok "M5.7 netem 代理已停止并释放端口"; else bad "M5.7 netem 代理未释放端口"; fi
+
+# C. chaos --netem 参数校验与帮助（不实际启动 chaos；实际弱网跑见证据 chaos-smoke-netem）
+bash "$REPO_ROOT/scripts/v2-node-chaos.sh" --netem 200 > "$M57_DIR/chaos-bad-netem.txt" 2>&1
+M57_CHAOS_BAD_RC=$?
+check "M5.7 chaos --netem 200 拒绝（退出码 2 + 中文非法提示）" bash -c \
+  '[ "$1" = "2" ] && grep -q "取值非法" "$2"' bash "$M57_CHAOS_BAD_RC" "$M57_DIR/chaos-bad-netem.txt"
+bash "$REPO_ROOT/scripts/v2-node-chaos.sh" --help > "$M57_DIR/chaos-help.txt" 2>&1
+check "M5.7 chaos --help 列出 --netem / --netem-delay / --netem-jitter" bash -c \
+  'grep -q -- "--netem <percent>" "$0" && grep -q -- "--netem-delay" "$0" && grep -q -- "--netem-jitter" "$0"' "$M57_DIR/chaos-help.txt"
+
+# D. 连接上限拒绝码/释放（隔离网关：每节点 1 / 实例 4；同节点第 2 条被拒，断开后重连成功）
+M57_LOG="$EVIDENCE_DIR/gateway-m57-connlimit.log"
+: > "$M57_LOG"
+if port_closed "$M57_PORT"; then ok "M5.7 连接上限网关端口 $M57_PORT 空闲"; else bad "M5.7 连接上限网关端口 $M57_PORT 被占用"; fi
+E2E_GRAY_ENV=off start_gateway "$M57_PORT" 1 "$M57_LOG" \
+  WS_V2_NODE_MAX_CONNS_PER_NODE=1 WS_V2_NODE_MAX_CONNS_TOTAL=4
+M57_GW_PID="$STARTED_PID"
+if wait_for 30 gateway_healthz "$M57_PORT"; then ok "M5.7 连接上限网关 $M57_PORT 已启动（每节点 1 / 实例 4）"; else bad "M5.7 连接上限网关未就绪"; fi
+check "M5.7 连接上限网关本地登录可用" login_gateway "$M57_PORT"
+M57_WS_URL="ws://127.0.0.1:${M57_PORT}/ws/v2/node"
+if python3 "$WORK/m46_ws.py" limit "$M57_WS_URL" "$WORK/secrets/node.token" "$NODE_ID" > "$M57_CHECKS/m57-connlimit-ws.txt" 2>&1; then
+  ok "M5.7 同节点第 2 条连接被拒：runtime+node.reject{too_many_connections}+CLOSE 1008，断开后重连成功"
+else
+  bad "M5.7 连接上限 WS 流程失败（见 checks/m57-connlimit-ws.txt）"
+fi
+check "M5.7 连接上限输出含 REJECT too_many_connections 与 CLOSE 1008 too_many_connections" bash -c \
+  'grep -q "REJECT too_many_connections" "$0" && grep -qE "^CLOSE 1008 too_many_connections" "$0"' "$M57_CHECKS/m57-connlimit-ws.txt"
+check "M5.7 断开第 1 条后名额释放（RETRY_WELCOME）" grep -q "RETRY_WELCOME" "$M57_CHECKS/m57-connlimit-ws.txt"
+kill_pid "$M57_GW_PID"
+M57_GW_PID=""
+if wait_for 15 port_closed "$M57_PORT"; then ok "M5.7 连接上限网关已停止并释放端口"; else bad "M5.7 连接上限网关未释放端口"; fi
 
 # ---------- 13. 证据目录凭据扫描（0 命中真凭据与 vendor-prefix 字面量） ----------
 python3 - "$EVIDENCE_DIR" "$WORK/secrets" > "$EVIDENCE_DIR/checks/evidence-secret-scan.txt" <<'PY'
