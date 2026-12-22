@@ -11,8 +11,12 @@
 #   6. apps/server/cmd/desk-worker/main.go 的 workerVersion 一致；
 #   7. Dockerfile 的 ARG RUNTIME_VERSION 默认值与 docker-compose.yml 的
 #      AUTOBOT_RUNTIME_VERSION 默认值一致（本地 compose 构建内置 runtime 版本）；
-#   8. 旧版本号（上一个 v* tag，排除 CHANGELOG.md）不得残留在非测试文件中；
+#   8. 旧版本号（同一发布线的上一个 tag）不得残留在非测试文件中；
 #      仅允许测试夹具（*_test.go / *.test.ts / *.test.tsx）。
+#
+# 版本号格式：`X.Y.Z`（v0.2.x 稳定线）或 `X.Y.Z-alpha.N`（v2 预发布线，semver 预发布后缀）。
+# 发布线隔离：v2 版本只与 `v2.*` tag 比较旧版本号，v0.2.x 只与 `v0.*` 比较；
+# 预发布线的 CHANGELOG（`CHANGELOG-v2.md`）与 `docs/` 允许出现历史版本号（发布说明/迁移文档需要引用）。
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -28,12 +32,15 @@ json_version() {
 }
 
 VER="$(json_version package.json)"
-if [ -z "${VER}" ] || ! printf '%s' "${VER}" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-  fail "根 package.json 缺少合法 version（got: ${VER:-<empty>}）"
+if [ -z "${VER}" ] || ! printf '%s' "${VER}" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$'; then
+  fail "根 package.json 缺少合法 version（got: ${VER:-<empty>}；允许 X.Y.Z 或 X.Y.Z-alpha.N）"
   echo "== check-version-pins: FAIL ==" >&2
   exit 1
 fi
-pass "当前版本 ${VER}（来自根 package.json）"
+case "${VER}" in
+  2.*) pass "当前版本 ${VER}（来自根 package.json；v2 预发布线）" ;;
+  *)   pass "当前版本 ${VER}（来自根 package.json；v0.2.x 稳定线）" ;;
+esac
 
 # 1) 6 个 package.json
 for f in package.json apps/web/package.json packages/agent/package.json \
@@ -113,10 +120,15 @@ else
   fail "docker-compose AUTOBOT_RUNTIME_VERSION 默认值=${dc_ver:-<empty>} != ${VER}"
 fi
 
-# 8) 旧版本号（上一个 v* tag）不得残留在非测试文件中
-PREV="$(git tag --list 'v*' --sort=-v:refname | sed 's/^v//' | grep -vx "${VER}" | head -1)"
+# 8) 旧版本号（同一发布线的上一个 tag）不得残留在非测试文件中
+#    v2 预发布线只与 v2.* tag 比较，v0.2.x 只与 v0.* 比较（跨线版本号不构成"残留"）。
+case "${VER}" in
+  2.*) TAG_GLOB='v2.*'; EXCLUDES=(':!CHANGELOG.md' ':!CHANGELOG-v2.md' ':!docs/*') ;;
+  *)   TAG_GLOB='v0.*'; EXCLUDES=(':!CHANGELOG.md') ;;
+esac
+PREV="$(git tag --list "${TAG_GLOB}" --sort=-v:refname | sed 's/^v//' | grep -vx "${VER}" | head -1)"
 if [ -z "${PREV}" ]; then
-  pass "无历史 v* tag，跳过旧版本号扫描"
+  pass "无历史 ${TAG_GLOB} tag，跳过旧版本号扫描"
 else
   allowed=0
   disallowed=0
@@ -131,7 +143,7 @@ else
         ;;
     esac
   done <<EOF
-$(git grep -nF "${PREV}" -- ':!CHANGELOG.md' 2>/dev/null || true)
+$(git grep -nF "${PREV}" -- "${EXCLUDES[@]}" 2>/dev/null || true)
 EOF
   if [ "${disallowed}" -eq 0 ]; then
     pass "旧版本号 ${PREV} 仅命中测试夹具 ${allowed} 处（非测试文件 0 处）"
