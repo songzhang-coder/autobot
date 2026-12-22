@@ -59,6 +59,10 @@ type Config struct {
 	V2NodeTokenSweepSec int
 	// V2ChannelTimeoutSec 渠道 relay 入站待终态超时秒（WS_V2_CHANNEL_TIMEOUT_SEC，默认 600）。
 	V2ChannelTimeoutSec int
+	// MetricsToken 非空时在主网关注册 /metrics 并要求 Authorization: Bearer <token>（WS_METRICS_TOKEN；默认空=不注册）。
+	MetricsToken string
+	// MetricsAddr 非空时在独立 listener 暴露 /metrics（WS_METRICS_ADDR，建议 127.0.0.1:port；非回环地址必须同时设 WS_METRICS_TOKEN）。
+	MetricsAddr string
 }
 
 // Model 一个模型端点：协议（openai / anthropic / cursor）、地址、模型与凭据。
@@ -101,6 +105,8 @@ func Load() Config {
 		V2NodePermissionSweepSec:  parseNonNegativeInt(os.Getenv("WS_NODE_PERMISSION_SWEEP_SEC"), 5),
 		V2NodeTokenSweepSec:       parseNonNegativeInt(os.Getenv("WS_NODE_TOKEN_SWEEP_SEC"), 300),
 		V2ChannelTimeoutSec:       parseNonNegativeInt(os.Getenv("WS_V2_CHANNEL_TIMEOUT_SEC"), 600),
+		MetricsToken:              strings.TrimSpace(os.Getenv("WS_METRICS_TOKEN")),
+		MetricsAddr:               strings.TrimSpace(os.Getenv("WS_METRICS_ADDR")),
 		GitLabURL:                 strings.TrimRight(strings.TrimSpace(os.Getenv("GITLAB_URL")), "/"),
 		GitLabAdminToken:          strings.TrimSpace(os.Getenv("GITLAB_ADMIN_TOKEN")),
 		GitLabPluginGroup:         strings.Trim(firstNonEmpty(os.Getenv("GITLAB_PLUGIN_GROUP"), "autoai-plugins"), "/ "),

@@ -3,6 +3,7 @@ package gateway
 import (
 	"compress/gzip"
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
@@ -44,6 +45,8 @@ type Server struct {
 	deviceMu     sync.Mutex
 	deviceByConn map[string]string
 	connByDevice map[string]string
+	// metricsToken 非空时主网关 /metrics 要求 Bearer token（WS_METRICS_TOKEN）；空=不注册 /metrics。
+	metricsToken string
 }
 
 // NewServer 创建 Go 版 Agent 网关。
@@ -70,6 +73,7 @@ func (s *Server) Init() error {
 	s.static = staticFS
 	s.staticLabel = strings.TrimSpace(s.ctx.Config.StaticDir)
 	access.HandlePublic(s.mux, "/healthz", s.handleHealthz)
+	s.registerMetrics()
 	access.Handle(s.ctx, s.mux, "/ws", access.Kinds(access.Web, access.Runner), s.handleChannelWS)
 	access.Handle(s.ctx, s.mux, "/ws/voice", access.Kinds(access.Web, access.Runner), s.handleVoiceWS)
 	access.HandlePublic(s.mux, "/ws/device", s.handleDeviceWS)
@@ -131,6 +135,7 @@ func (s *Server) Start(ctx context.Context) error {
 	}
 	addr := s.ctx.Config.Addr()
 	tlsCfg := s.ctx.Config.TLS
+	s.startMetricsListener(strings.TrimSpace(s.ctx.Config.MetricsAddr))
 	if !tlsCfg.Enabled {
 		s.listenPluginPort(func(a string) error { return http.ListenAndServe(a, s) })
 		s.ctx.Logger.Info("agent go gateway started", "addr", addr, "scheme", "http", "static", s.staticLabel)
@@ -253,6 +258,107 @@ func gzipEnabledForAPI(r *http.Request) bool {
 		return false
 	}
 	return strings.Contains(r.Header.Get("Accept-Encoding"), "gzip")
+}
+
+// metricsProvider 是模块提供 Prometheus 文本指标的扩展接口（nodes 模块实现）。
+type metricsProvider interface {
+	MetricsText(ctx context.Context) string
+}
+
+// registerMetrics 仅在 WS_METRICS_TOKEN 非空时把 /metrics 注册到主网关（默认关，不显式开启返回 404）。
+func (s *Server) registerMetrics() {
+	token := ""
+	if s.ctx != nil {
+		token = strings.TrimSpace(s.ctx.Config.MetricsToken)
+	}
+	if token == "" {
+		return
+	}
+	s.metricsToken = token
+	access.HandlePublic(s.mux, "/metrics", s.handleMetrics)
+}
+
+// startMetricsListener 在 WS_METRICS_ADDR 上起独立 /metrics listener（无鉴权，仅建议绑回环；
+// 非回环地址必须同时配置 WS_METRICS_TOKEN，否则拒绝启动并记 warn）。
+func (s *Server) startMetricsListener(addr string) {
+	if addr == "" || s.ctx == nil {
+		return
+	}
+	if !metricsListenerAllowed(addr, s.ctx.Config.MetricsToken) {
+		s.ctx.Logger.Warn("metrics listener refused: non-loopback WS_METRICS_ADDR requires WS_METRICS_TOKEN", "addr", addr)
+		return
+	}
+	mux := s.metricsMux()
+	go func() {
+		s.ctx.Logger.Info("metrics listener started", "addr", addr)
+		if err := http.ListenAndServe(addr, mux); err != nil {
+			s.ctx.Logger.Error("metrics listener failed", "addr", addr, "err", err)
+		}
+	}()
+}
+
+// metricsMux 构造独立 metrics listener 的路由（只挂 /metrics）。
+func (s *Server) metricsMux() *http.ServeMux {
+	mux := http.NewServeMux()
+	access.HandlePublic(mux, "/metrics", s.handleMetrics)
+	return mux
+}
+
+// metricsListenerAllowed 独立 listener 绑定非回环地址时必须配置 WS_METRICS_TOKEN。
+func metricsListenerAllowed(addr, token string) bool {
+	if strings.TrimSpace(token) != "" {
+		return true
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return false
+	}
+	host = strings.Trim(strings.ToLower(host), "[]")
+	if host == "localhost" || host == "::1" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func (s *Server) metricsAuthorized(r *http.Request) bool {
+	if s.metricsToken == "" {
+		return true
+	}
+	raw := strings.TrimSpace(r.Header.Get("Authorization"))
+	const prefix = "Bearer "
+	if len(raw) <= len(prefix) || !strings.EqualFold(raw[:len(prefix)], prefix) {
+		return false
+	}
+	got := strings.TrimSpace(raw[len(prefix):])
+	return subtle.ConstantTimeCompare([]byte(got), []byte(s.metricsToken)) == 1
+}
+
+// handleMetrics 输出 Prometheus 文本（text/plain; version=0.0.4）；配了 token 时要求 Bearer。
+func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.metricsAuthorized(r) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="metrics"`)
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var b strings.Builder
+	for _, module := range s.modules {
+		if p, ok := module.(metricsProvider); ok {
+			b.WriteString(p.MetricsText(r.Context()))
+		}
+	}
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = io.WriteString(w, b.String())
 }
 
 // handleHealthz 返回服务和模块健康状态。

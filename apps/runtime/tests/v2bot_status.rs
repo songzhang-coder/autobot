@@ -325,7 +325,16 @@ fn s3_status_readable_while_daemon_lock_held() {
 }
 
 fn assert_doctor_pass(stdout: &str) {
-    for name in ["config", "db", "workspace", "curl", "llm", "lock"] {
+    for name in [
+        "config",
+        "db",
+        "workspace",
+        "curl",
+        "llm",
+        "lock",
+        "credentialExpiry",
+        "outboxBacklog",
+    ] {
         assert!(
             stdout.contains(&format!("[PASS] {name}")),
             "doctor missing PASS {name}: {stdout}"
@@ -652,5 +661,158 @@ fn s6_log_json_flag_and_config_and_default() {
     for db in [db_a, db_b, db_c] {
         cleanup(&db);
     }
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+/// S7：`--v2-metrics` 输出 Prometheus 0.0.4 文本（含 8 个 runtime 指标），不泄露凭据。
+#[test]
+fn s7_metrics_text_contains_expected_metrics() {
+    let db_path = temp_path("s7.sqlite");
+    let ws = workspace("s7-ws");
+    let cfg_path = temp_path("s7.json");
+    write_config(
+        &cfg_path,
+        &config_json("http://127.0.0.1:9", &db_path, &ws, json!({})),
+    );
+    let now = now_secs();
+    {
+        let db = Db::open(db_path.to_string_lossy().as_ref()).expect("open db");
+        db.upsert_bot(&bot_row("b1", Some(now + 300), None, true))
+            .expect("bot b1");
+        db.upsert_bot(&bot_row("b2", Some(now + 400), None, false))
+            .expect("bot b2");
+        let session = db.create_session("b1", now).expect("session");
+        db.insert_message(&session, "user", "hi", None, None, None, now)
+            .expect("msg");
+        db.insert_outbox("ev-1", "turn.message", "b1", &session, &json!({}), now)
+            .expect("outbox");
+    }
+    let out = run_cli(
+        &[
+            "--v2-metrics",
+            "--config",
+            cfg_path.to_string_lossy().as_ref(),
+        ],
+        &[],
+    );
+    let stdout = stdout_of(&out);
+    let stderr = stderr_of(&out);
+    assert!(
+        out.status.success(),
+        "exit={:?} stdout={stdout} stderr={stderr}",
+        out.status
+    );
+    assert_no_secrets(&stdout);
+    for name in [
+        "autobot_v2_runtime_schema_version",
+        "autobot_v2_runtime_bots",
+        "autobot_v2_runtime_sessions",
+        "autobot_v2_runtime_messages",
+        "autobot_v2_runtime_outbox_messages",
+        "autobot_v2_runtime_wake_runs",
+        "autobot_v2_runtime_next_wake_timestamp_seconds",
+        "autobot_v2_runtime_lock_present",
+    ] {
+        assert!(
+            stdout.contains(&format!("# TYPE {name} gauge")),
+            "missing metric {name}: {stdout}"
+        );
+    }
+    assert!(
+        stdout.contains("autobot_v2_runtime_schema_version 8"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("autobot_v2_runtime_bots{enabled=\"true\"} 1"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("autobot_v2_runtime_bots{enabled=\"false\"} 1"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("autobot_v2_runtime_sessions 1"), "{stdout}");
+    assert!(stdout.contains("autobot_v2_runtime_messages 1"), "{stdout}");
+    assert!(
+        stdout.contains("autobot_v2_runtime_outbox_messages{status=\"pending\"} 1"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("autobot_v2_runtime_next_wake_timestamp_seconds "),
+        "{stdout}"
+    );
+
+    // 库不存在时输出全 0 样本且退出 0（不建库）。
+    let missing_db = temp_path("s7-missing.sqlite");
+    let cfg2 = temp_path("s7-missing.json");
+    write_config(
+        &cfg2,
+        &config_json("http://127.0.0.1:9", &missing_db, &ws, json!({})),
+    );
+    let out2 = run_cli(
+        &["--v2-metrics", "--config", cfg2.to_string_lossy().as_ref()],
+        &[],
+    );
+    let stdout2 = stdout_of(&out2);
+    assert!(
+        out2.status.success(),
+        "stdout={stdout2} stderr={}",
+        stderr_of(&out2)
+    );
+    assert!(
+        stdout2.contains("autobot_v2_runtime_schema_version 0"),
+        "{stdout2}"
+    );
+    assert!(!missing_db.exists(), "metrics must not create db");
+
+    cleanup(&db_path);
+    let _ = std::fs::remove_file(&cfg_path);
+    let _ = std::fs::remove_file(&cfg2);
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
+/// S8：`--v2-doctor` outboxBacklog 超过阈值（>100 pending）FAIL 且退出 1。
+#[test]
+fn s8_doctor_outbox_backlog_fails_above_threshold() {
+    let db_path = temp_path("s8.sqlite");
+    let ws = workspace("s8-ws");
+    let cfg_path = temp_path("s8.json");
+    write_config(
+        &cfg_path,
+        &config_json("http://127.0.0.1:9", &db_path, &ws, json!({})),
+    );
+    let now = now_secs();
+    {
+        let db = Db::open(db_path.to_string_lossy().as_ref()).expect("open db");
+        db.upsert_bot(&bot_row("b1", Some(now + 300), None, true))
+            .expect("bot b1");
+        let session = db.create_session("b1", now).expect("session");
+        for i in 0..101 {
+            db.insert_outbox(
+                &format!("ev-{i}"),
+                "turn.message",
+                "b1",
+                &session,
+                &json!({"i": i}),
+                now,
+            )
+            .expect("insert outbox");
+        }
+    }
+    let out = run_cli(
+        &[
+            "--v2-doctor",
+            "--config",
+            cfg_path.to_string_lossy().as_ref(),
+        ],
+        &[],
+    );
+    let stdout = stdout_of(&out);
+    assert_eq!(out.status.code(), Some(1), "stdout={stdout}");
+    assert!(stdout.contains("[FAIL] outboxBacklog"), "{stdout}");
+    assert!(stdout.contains("pending=101"), "{stdout}");
+    assert!(stdout.contains("[PASS] credentialExpiry"), "{stdout}");
+
+    cleanup(&db_path);
+    let _ = std::fs::remove_file(&cfg_path);
     let _ = std::fs::remove_dir_all(&ws);
 }

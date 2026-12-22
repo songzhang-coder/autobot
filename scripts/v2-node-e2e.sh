@@ -4,6 +4,7 @@
 # 在完全隔离的环境里真实跑通 v2-node 全链路，不触碰任何线上/宿主网关或数据库：
 #   - 独立 PostgreSQL 实例：127.0.0.1:${E2E_PG_PORT:-15439}，临时 data dir + 临时库 agent_v2_e2e
 #   - 独立网关（开启）：127.0.0.1:${E2E_GATEWAY_PORT:-18082}，WS_V2_NODE=1 + WS_LOCAL_LOGIN=1
+#   - M5.2 /metrics 验收：主网关显式开 WS_METRICS_TOKEN + 独立 loopback 监听器 127.0.0.1:${E2E_METRICS_PORT:-18086}
 #   - 独立网关（反向开关）：127.0.0.1:${E2E_GATEWAY_OFF_PORT:-18084}，未设置 WS_V2_NODE
 #   - M4.6 运维补强验收：复用反向开关端口起短间隔 env 网关（限流 / outbox 清理 / 过期 token 吊销），
 #     测完停掉并释放端口，再由反向开关小节在该端口重新起网关。
@@ -17,7 +18,7 @@
 # 可调环境变量：
 #   E2E_EVIDENCE_DIR     证据/日志目录（默认 /tmp/v2-node-e2e-evidence-<run>）
 #   E2E_WORKDIR          临时工作目录（默认 mktemp -d /tmp/v2-node-e2e.XXXXXX）
-#   E2E_PG_PORT / E2E_GATEWAY_PORT / E2E_GATEWAY_OFF_PORT / E2E_MOCK_LLM_PORT
+#   E2E_PG_PORT / E2E_GATEWAY_PORT / E2E_GATEWAY_OFF_PORT / E2E_MOCK_LLM_PORT / E2E_METRICS_PORT
 #   E2E_SERVER_BIN / E2E_RUNTIME_BIN  复用已构建二进制（跳过编译）
 #   E2E_CARGO_TARGET_DIR cargo 构建目录（默认 $WORK/cargo-target）
 #   E2E_KEEP_WORK=1      退出后保留临时工作目录（默认清理）
@@ -34,6 +35,7 @@ PG_PORT="${E2E_PG_PORT:-15439}"
 GW_PORT="${E2E_GATEWAY_PORT:-18082}"
 GW_OFF_PORT="${E2E_GATEWAY_OFF_PORT:-18084}"
 MOCK_PORT="${E2E_MOCK_LLM_PORT:-18083}"
+METRICS_ADDR_PORT="${E2E_METRICS_PORT:-18086}"
 PG_DB="agent_v2_e2e"
 DB_URL="postgres://autoai@127.0.0.1:${PG_PORT}/${PG_DB}?sslmode=disable"
 KEEP_LD="${LD_LIBRARY_PATH:-}"
@@ -151,10 +153,10 @@ wait_for() { # wait_for <秒> <命令...>
 }
 
 log "run=$RUN_ID repo=$REPO_ROOT work=$WORK evidence=$EVIDENCE_DIR"
-log "ports: pg=$PG_PORT gateway=$GW_PORT gateway-off=$GW_OFF_PORT mock-llm=$MOCK_PORT"
+log "ports: pg=$PG_PORT gateway=$GW_PORT gateway-off=$GW_OFF_PORT mock-llm=$MOCK_PORT metrics=$METRICS_ADDR_PORT"
 
 # ---------- 0. 端口占用检查（可重复执行：上次异常退出留下的进程会在此明确报错） ----------
-for p in "$PG_PORT" "$GW_PORT" "$GW_OFF_PORT" "$MOCK_PORT"; do
+for p in "$PG_PORT" "$GW_PORT" "$GW_OFF_PORT" "$MOCK_PORT" "$METRICS_ADDR_PORT"; do
   if ! port_closed "$p"; then
     echo "v2-node-e2e: 端口 $p 已被占用，拒绝使用（请先清理残留进程）" >&2
     exit 2
@@ -227,8 +229,10 @@ put("fallback.key", "e2e-fake-local-fallback-key-0002")
 put("node-machine-id", "e2e-v2-node-machine-id-m36")
 put("legacy-machine-id", "e2e-legacy-runtime-machine-id-m36")
 put("legacy2-machine-id", "e2e-legacy2-runtime-machine-id-m36")
+put("metrics.token", "e2e-metrics-token-value-0001")
 PY
 SECRET_KEY="$(cat "$WORK/secrets/secretbox.key")"
+METRICS_TOKEN="$(cat "$WORK/secrets/metrics.token")"
 printf '%s\n' "$(cat "$WORK/secrets/node-machine-id")" > "$WORK/runtime-home/.config/autoai/machine-id"
 printf '%s\n' "$(cat "$WORK/secrets/legacy-machine-id")" > "$WORK/legacy-home/.config/autoai/machine-id"
 printf '%s\n' "$(cat "$WORK/secrets/legacy2-machine-id")" > "$WORK/legacy2-home/.config/autoai/machine-id"
@@ -612,7 +616,9 @@ gw_api() { # gw_api <port> <method> <path> [body-file] -> stdout
 }
 
 # ---------- 6. 启动隔离网关（WS_V2_NODE=1）并做基础检查 ----------
-start_gateway "$GW_PORT" 1 "$GW_LOG"
+start_gateway "$GW_PORT" 1 "$GW_LOG" \
+  WS_METRICS_TOKEN="$METRICS_TOKEN" \
+  WS_METRICS_ADDR="127.0.0.1:${METRICS_ADDR_PORT}"
 GW_PID="$STARTED_PID"
 if wait_for 30 gateway_healthz "$GW_PORT"; then ok "隔离网关 /healthz 200（独立 PG 迁移完成）"; else bad "隔离网关 /healthz 未就绪"; fi
 DB_USED="$(pg_sql "SELECT current_database() || '@' || inet_server_port()")"
@@ -915,7 +921,9 @@ psql_ins="$(pg_sql "INSERT INTO agent.node_outbox (node_id, bot_id, kind, idempo
 check "断线期间写入离线排队 turn.prompt（e2e-turn-3, status=pending）" test -n "$psql_ins"
 
 # 重启网关（同一隔离库），等待 runtime 重连
-start_gateway "$GW_PORT" 1 "$GW_LOG"
+start_gateway "$GW_PORT" 1 "$GW_LOG" \
+  WS_METRICS_TOKEN="$METRICS_TOKEN" \
+  WS_METRICS_ADDR="127.0.0.1:${METRICS_ADDR_PORT}"
 GW_PID="$STARTED_PID"
 if wait_for 30 gateway_healthz "$GW_PORT"; then ok "网关重启完成（/healthz 200）"; else bad "网关重启失败"; fi
 if wait_for 60 node_online; then ok "runtime 断线约 30s 后自动重连（node 再次 online）"; else bad "runtime 未重连"; fi
@@ -3012,6 +3020,116 @@ PY
 check "M4.7 WS 监听者共收到 3 条 channel.reply（text=2, error=1，无重复）" test "$M47_WS_SUMMARY" = "text=2 error=1 total=3"
 check "M4.7 WS 监听者无异常退出（stderr 无 Traceback）" bash -c '! grep -q "Traceback" "$0"' "$M47_WS_STDERR"
 
+# ---------- 11.8 M5.2 S5 可观测性：/metrics（默认关→显式开）与指标断言 ----------
+M52_CHECKS="$EVIDENCE_DIR/checks"
+M52_METRICS_FILE="$M52_CHECKS/m52-metrics.txt"
+M52_METRICS_URL="http://127.0.0.1:${GW_PORT}/metrics"
+M52_ADDR_URL="http://127.0.0.1:${METRICS_ADDR_PORT}/metrics"
+m52_metric_sum() { # m52_metric_sum <file> <metric-name>
+  python3 - "$1" "$2" <<'PYM52'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+name = sys.argv[2]
+total = 0.0
+found = 0
+for line in text.splitlines():
+    if line.startswith("#") or not line.startswith(name):
+        continue
+    rest = line[len(name):]
+    if rest and rest[0] not in " {":
+        continue
+    total += float(rest.rsplit(" ", 1)[1])
+    found += 1
+if found == 0:
+    sys.exit(1)
+print(f"{total:g}")
+PYM52
+}
+m52_metric_exact() { # m52_metric_exact <file> <sample-prefix> -> value
+  python3 - "$1" "$2" <<'PYM52'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+sample = sys.argv[2]
+for line in text.splitlines():
+    if line.startswith(sample + " "):
+        print(line.rsplit(" ", 1)[1])
+        sys.exit(0)
+sys.exit(1)
+PYM52
+}
+
+M52_NOAUTH_CODE="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "$M52_METRICS_URL" || true)"
+check "M5.2 /metrics 无 Authorization 返回 401（HTTP $M52_NOAUTH_CODE）" test "$M52_NOAUTH_CODE" = "401"
+M52_BAD_CODE="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' -H 'Authorization: Bearer wrong-metrics-token' "$M52_METRICS_URL" || true)"
+check "M5.2 /metrics 错误 Bearer 返回 401（HTTP $M52_BAD_CODE）" test "$M52_BAD_CODE" = "401"
+M52_CT="$(curl -sS --max-time 5 -D - -o "$M52_METRICS_FILE" -H "Authorization: Bearer $METRICS_TOKEN" "$M52_METRICS_URL" | tr -d '\r' | awk -F': ' 'tolower($1)=="content-type"{print $2}')"
+check "M5.2 /metrics 正确 Bearer 返回 Prometheus text/plain 0.0.4（$M52_CT）" bash -c '[[ "$1" == text/plain* && "$1" == *version=0.0.4* ]]' bash "$M52_CT"
+for m52_name in \
+  autobot_v2_node_connections \
+  autobot_v2_node_turns_total \
+  autobot_v2_node_events_total \
+  autobot_v2_node_event_lag_seconds \
+  autobot_v2_node_outbox_pending \
+  autobot_v2_node_rate_limited_total \
+  autobot_v2_node_permission_pending \
+  autobot_v2_node_relay_pending; do
+  check "M5.2 /metrics 含指标 $m52_name（HELP+TYPE）" bash -c 'grep -q "^# TYPE $2 " "$1" && grep -q "^# HELP $2 " "$1"' bash "$M52_METRICS_FILE" "$m52_name"
+done
+M52_SAMPLE_LINES="$(grep -c '^autobot_v2_node_' "$M52_METRICS_FILE" || true)"
+check "M5.2 /metrics 样本行 >= 8（实际 $M52_SAMPLE_LINES）" test "$M52_SAMPLE_LINES" -ge 8
+
+M52_ADDR_CODE="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $METRICS_TOKEN" "$M52_ADDR_URL" || true)"
+check "M5.2 独立 WS_METRICS_ADDR 监听器（127.0.0.1:$METRICS_ADDR_PORT）/metrics 200" test "$M52_ADDR_CODE" = "200"
+M52_ADDR_404="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $METRICS_TOKEN" "http://127.0.0.1:${METRICS_ADDR_PORT}/api/auth/me" || true)"
+check "M5.2 独立监听器只挂 /metrics（/api/auth/me 404）" test "$M52_ADDR_404" = "404"
+
+# 连接数：节点在线时应 >= 1（且带 platform 标签）
+M52_CONN_ON="$(m52_metric_sum "$M52_METRICS_FILE" autobot_v2_node_connections)"
+check "M5.2 节点在线时 connections >= 1（实际 $M52_CONN_ON）" python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) >= 1 else 1)" "$M52_CONN_ON"
+check "M5.2 connections 带 platform 标签样本" grep -qE '^autobot_v2_node_connections\{platform="[^"]*"\} ' "$M52_METRICS_FILE"
+
+# events_total 随 turn 增长：先记基线，投递一个新 turn，完成后再抓一次
+M52_EV_BEFORE="$(m52_metric_sum "$M52_METRICS_FILE" autobot_v2_node_events_total)"
+printf '{"botId":"bot-e2e","text":"metrics marker e2e turn","idempotencyKey":"e2e-metrics-turn-1"}' > "$WORK/req-m52-prompt.json"
+gw_api "$GW_PORT" POST "/api/runtime/nodes/$NODE_UUID/prompt" "$WORK/req-m52-prompt.json" > "$WORK/resp-m52-prompt.json"
+check "M5.2 metrics 测试 turn.prompt 投递成功（queued=false）" jq -e '.ok == true and .data.queued == false' "$WORK/resp-m52-prompt.json"
+if wait_for 30 turn_done e2e-metrics-turn-1; then ok "M5.2 metrics 测试 turn 完成（terminal status=ok）"; else bad "M5.2 metrics 测试 turn 未完成"; fi
+if wait_for 20 prompt_acked e2e-metrics-turn-1; then ok "M5.2 metrics 测试 turn 已被网关 ack（事件已入库）"; else bad "M5.2 metrics 测试 turn 未 ack"; fi
+curl -sS --max-time 5 -H "Authorization: Bearer $METRICS_TOKEN" "$M52_METRICS_URL" > "$M52_METRICS_FILE"
+M52_EV_AFTER="$(m52_metric_sum "$M52_METRICS_FILE" autobot_v2_node_events_total)"
+check "M5.2 events_total 随 turn 增长（$M52_EV_BEFORE -> $M52_EV_AFTER）" python3 -c "import sys; sys.exit(0 if float(sys.argv[2]) > float(sys.argv[1]) else 1)" "$M52_EV_BEFORE" "$M52_EV_AFTER"
+M52_TURNS_OK="$(m52_metric_exact "$M52_METRICS_FILE" 'autobot_v2_node_turns_total{status="ok"}')"
+check "M5.2 turns_total{status=\"ok\"} >= 1（实际 $M52_TURNS_OK）" python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) >= 1 else 1)" "$M52_TURNS_OK"
+check "M5.2 rate_limited_total 样本存在" grep -q '^autobot_v2_node_rate_limited_total ' "$M52_METRICS_FILE"
+
+# runtime --v2-metrics：stdout Prometheus 文本（只读，不含凭据）
+M52_RT_METRICS="$M52_CHECKS/m52-runtime-metrics.txt"
+runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-metrics --config "$WORK/runtime-config.json" > "$M52_RT_METRICS" 2> "$M52_CHECKS/m52-runtime-metrics.err"
+M52_RT_RC=$?
+check "M5.2 runtime --v2-metrics 退出 0" test "$M52_RT_RC" = "0"
+for m52_rt_name in \
+  autobot_v2_runtime_schema_version \
+  autobot_v2_runtime_bots \
+  autobot_v2_runtime_sessions \
+  autobot_v2_runtime_messages \
+  autobot_v2_runtime_outbox_messages \
+  autobot_v2_runtime_wake_runs \
+  autobot_v2_runtime_next_wake_timestamp_seconds \
+  autobot_v2_runtime_lock_present; do
+  check "M5.2 runtime --v2-metrics 含指标 $m52_rt_name" bash -c 'grep -q "^# TYPE $2 " "$1"' bash "$M52_RT_METRICS" "$m52_rt_name"
+done
+check "M5.2 runtime --v2-metrics 输出无凭据明文" bash -c '! grep -Eq "e2e-fake-provider-key|e2e-fake-local-fallback-key|Bearer|enc:v1:" "$1"' bash "$M52_RT_METRICS"
+
+# 下线节点 → connections 归零；随后重启节点恢复在线（供 §12 后续用例）
+kill_pid "$NODE_PID"; NODE_PID=""
+if wait_for 15 node_offline; then ok "M5.2 connections 验收：节点已下线"; else bad "M5.2 connections 验收：节点下线等待超时"; fi
+curl -sS --max-time 5 -H "Authorization: Bearer $METRICS_TOKEN" "$M52_METRICS_URL" > "$M52_METRICS_FILE"
+M52_CONN_OFF="$(m52_metric_sum "$M52_METRICS_FILE" autobot_v2_node_connections)"
+check "M5.2 节点下线后 connections 归零（实际 $M52_CONN_OFF）" python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) == 0 else 1)" "$M52_CONN_OFF"
+runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-node --config "$WORK/runtime-config.json" >> "$NODE_LOG" 2>&1 &
+NODE_PID=$!
+if wait_for 30 node_online; then ok "M5.2 节点重启并恢复 online（connections 验证收尾）"; else bad "M5.2 节点重启后未 online"; fi
+
 # ---------- 12. 旧 runtime /ws/device 回归 + 反向开关 WS_V2_NODE 未开启 ----------
 # 旧 runtime 已在 §11.1.5 启动并在线（供浏览器入口解析工作环境），这里只保留健康检查与收尾。
 legacy_alive() { kill -0 "$LEGACY_PID" 2>/dev/null; }
@@ -3033,6 +3151,8 @@ start_gateway "$GW_OFF_PORT" 0 "$GW_OFF_LOG"
 GW_OFF_PID="$STARTED_PID"
 if wait_for 30 gateway_healthz "$GW_OFF_PORT"; then ok "反向开关网关（未设 WS_V2_NODE）已启动"; else bad "反向开关网关未就绪"; fi
 check "反向开关网关本地登录可用" login_gateway "$GW_OFF_PORT"
+OFF_METRICS_CODE="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:${GW_OFF_PORT}/metrics" || true)"
+check "未设 WS_METRICS_TOKEN 时 /metrics 默认不注册（HTTP $OFF_METRICS_CODE，期望 404）" test "$OFF_METRICS_CODE" = "404"
 OFF_CODE="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' \
   -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
   -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
@@ -3061,7 +3181,7 @@ import os, sys
 evidence, secrets_dir = sys.argv[1], sys.argv[2]
 secret_names = [
     "node.token", "provider.key", "fallback.key", "secretbox.key",
-    "legacy1.token", "legacy2.token",
+    "legacy1.token", "legacy2.token", "metrics.token",
 ]
 needles = {}
 for name in secret_names:
