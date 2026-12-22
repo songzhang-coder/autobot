@@ -65,6 +65,8 @@ pub enum MessageType {
     SyncPush,
     #[serde(rename = "sync.pull")]
     SyncPull,
+    #[serde(rename = "sync.pull.result")]
+    SyncPullResult,
     #[serde(rename = "sync.ack")]
     SyncAck,
     #[serde(rename = "ping")]
@@ -74,7 +76,7 @@ pub enum MessageType {
 }
 
 /// 全部已知消息类型（规范顺序）。
-pub const ALL_MESSAGE_TYPES: [MessageType; 21] = [
+pub const ALL_MESSAGE_TYPES: [MessageType; 22] = [
     MessageType::NodeHello,
     MessageType::NodeHeartbeat,
     MessageType::NodeWelcome,
@@ -93,6 +95,7 @@ pub const ALL_MESSAGE_TYPES: [MessageType; 21] = [
     MessageType::ScheduleReport,
     MessageType::SyncPush,
     MessageType::SyncPull,
+    MessageType::SyncPullResult,
     MessageType::SyncAck,
     MessageType::Ping,
     MessageType::Pong,
@@ -120,6 +123,7 @@ impl MessageType {
             MessageType::ScheduleReport => "schedule.report",
             MessageType::SyncPush => "sync.push",
             MessageType::SyncPull => "sync.pull",
+            MessageType::SyncPullResult => "sync.pull.result",
             MessageType::SyncAck => "sync.ack",
             MessageType::Ping => "ping",
             MessageType::Pong => "pong",

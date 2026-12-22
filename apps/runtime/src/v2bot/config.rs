@@ -28,6 +28,9 @@ pub const DEFAULT_TIMEOUT_SEC: u64 = 60;
 /// M4.4：`ask` 权限等待默认超时秒数与允许范围。
 pub const DEFAULT_PERMISSION_TIMEOUT_SEC: u64 = 60;
 pub const MIN_PERMISSION_TIMEOUT_SEC: u64 = 5;
+/// M4.5：`sync.pull` 单轮最多拉取页数（缺省 20，clamp 1–100）。
+pub const DEFAULT_SYNC_PULL_MAX_PAGES: u64 = 20;
+pub const MAX_SYNC_PULL_MAX_PAGES: u64 = 100;
 pub const MAX_PERMISSION_TIMEOUT_SEC: u64 = 600;
 pub const DEFAULT_API_KEY_ENV: &str = "OPENAI_API_KEY";
 /// v2-node 默认 token 环境变量名（M3-D1：不提供配置内联 token 字段）。
@@ -107,6 +110,8 @@ pub struct NodeConfig {
     pub permission_policy: PermissionPolicy,
     /// M4.4：`ask` 策略等待浏览器确认的超时秒数（默认 60，clamp 5–600）。
     pub permission_timeout_sec: u64,
+    /// M4.5：单轮 `sync.pull` 分页最多请求页数（默认 20，clamp 1–100）。
+    pub sync_pull_max_pages: u64,
 }
 
 impl Default for NodeConfig {
@@ -129,6 +134,7 @@ impl Default for NodeConfig {
             lease_grace_sec: 15,
             permission_policy: PermissionPolicy::Deny,
             permission_timeout_sec: DEFAULT_PERMISSION_TIMEOUT_SEC,
+            sync_pull_max_pages: DEFAULT_SYNC_PULL_MAX_PAGES,
         }
     }
 }
@@ -497,6 +503,12 @@ fn parse_node(section: Option<&Value>) -> V2Result<NodeConfig> {
         })?;
         node.permission_timeout_sec =
             sec.clamp(MIN_PERMISSION_TIMEOUT_SEC, MAX_PERMISSION_TIMEOUT_SEC);
+    }
+    if let Some(v) = obj.get("syncPullMaxPages") {
+        let pages = v.as_u64().ok_or_else(|| {
+            V2Error::Config("v2bot.node.syncPullMaxPages must be an integer".into())
+        })?;
+        node.sync_pull_max_pages = pages.clamp(1, MAX_SYNC_PULL_MAX_PAGES);
     }
     if node.enabled {
         if node.url.is_empty() {

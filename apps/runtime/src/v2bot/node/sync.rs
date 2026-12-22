@@ -17,7 +17,7 @@ use crate::v2bot::db::{Db, OutboxRow};
 use crate::v2bot::protocol::{Envelope, MessageType, PROTOCOL_VERSION};
 use crate::v2bot::{format_ts, V2Result};
 
-use super::turn_handler::OUTBOX_TYPE_TURN_EVENT;
+use super::turn_handler::{emit_terminal_only, OUTBOX_TYPE_TURN_EVENT};
 
 /// 单次 `sync.push` 最多上送的事件条数（协议与切片约定 50）。
 pub const SYNC_PUSH_MAX_EVENTS: usize = 50;
@@ -202,4 +202,191 @@ pub fn handle_sync_ack(
         gateway_cursor,
         local_cursor,
     })
+}
+
+/// M4.5：单次 `sync.pull` 默认请求条数（网关缺省 50，上限 100）。
+pub const SYNC_PULL_LIMIT_DEFAULT: i64 = 50;
+pub const SYNC_PULL_LIMIT_MAX: i64 = 100;
+/// M4.5：单轮分页同步最多请求页数（缺省 20，可由 `v2bot.node.syncPullMaxPages` 调整）。
+pub const SYNC_PULL_MAX_PAGES_DEFAULT: usize = 20;
+/// M4.5：相邻两页 `sync.pull` 的最小间隔。
+pub const SYNC_PULL_PAGE_DELAY: Duration = Duration::from_millis(50);
+
+fn next_pull_id() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = COUNTER.fetch_add(1, Ordering::SeqCst);
+    format!("sync.pull-{nanos:x}-{seq:x}")
+}
+
+/// M4.5：构造一帧 `sync.pull`（runtime→gw，向网关拉取 `botSeq > afterSeq` 的历史事件）。
+///
+/// `limit` 取值 1..=100（<=0 用缺省 50，超过 100 截断为 100）。
+pub fn build_sync_pull(node_id: &str, bot_id: &str, after_seq: i64, limit: i64) -> Envelope {
+    let limit = if limit <= 0 {
+        SYNC_PULL_LIMIT_DEFAULT
+    } else {
+        limit.min(SYNC_PULL_LIMIT_MAX)
+    };
+    Envelope {
+        v: PROTOCOL_VERSION,
+        msg_type: MessageType::SyncPull,
+        id: next_pull_id(),
+        ts: format_ts(crate::v2bot::now_secs()),
+        node_id: node_id.to_string(),
+        bot_id: Some(bot_id.to_string()),
+        session_id: None,
+        seq: None,
+        ack: false,
+        idempotency_key: None,
+        data: json!({
+            "botId": bot_id,
+            "afterSeq": after_seq.max(0),
+            "limit": limit,
+        }),
+    }
+}
+
+/// M4.5：`sync.pull.result` / 单页应用结果。
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct PullApplyOutcome {
+    /// 网关是否支持该 bot 的拉取（否则为 false，本页不落库）。
+    pub supported: bool,
+    /// 网关是否还有下一页（`botSeq` 继续递增）。
+    pub has_more: bool,
+    /// 本页首次应用（写入 `synced_events`）的事件数（含被跳过的自身 outbox 事件）。
+    pub imported: usize,
+    /// 其中命中本地 outbox（自身产生、已/待上送）而跳过重建的事件数。
+    pub skipped_own: usize,
+    /// 本页由历史事件重建出的 `messages` 行数。
+    pub messages_created: usize,
+    /// 应用后该 bot 的网关历史游标（`synced_cursor`，单调不回退）。
+    pub cursor: i64,
+}
+
+/// M4.5：应用一页 `sync.pull.result`。
+///
+/// 规则：
+/// - 逐条按 `(bot_id, eventId)` 写入 `synced_events`（`INSERT OR IGNORE`），重复事件不重复应用；
+/// - 命中本地 `outbox` 已有 `eventId` 的事件（自身产生）只计数 `skipped_own`，不重建消息；
+/// - 仅 `payload.type == "item.completed"` 且 `payload.data.message.role` 为 `user`/`assistant`
+///   且 `content` 为字符串时重建消息（`ON CONFLICT(session_id, event_id) DO NOTHING` 幂等）；
+/// - tool / delta / terminal 等其他事件不重建为消息（网关仍是权威事件日志），但会记录在
+///   `synced_events` 并推进游标；
+/// - `cursor` 取网关返回值与事件 `botSeq` 的较大者，并单调写入 `synced_cursor`。
+pub fn apply_sync_pull_result(
+    db: &Db,
+    bot_id: &str,
+    env: &Envelope,
+    now: i64,
+) -> V2Result<PullApplyOutcome> {
+    let data = &env.data;
+    let supported = data
+        .get("supported")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let has_more = data
+        .get("hasMore")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let mut out = PullApplyOutcome {
+        supported,
+        has_more,
+        ..PullApplyOutcome::default()
+    };
+    if !supported {
+        out.cursor = db.synced_cursor(bot_id)?;
+        return Ok(out);
+    }
+    let gateway_cursor = data
+        .get("cursor")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .max(0);
+    let mut max_seq = gateway_cursor;
+    let empty = Vec::new();
+    let events = data
+        .get("events")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty);
+    for item in events {
+        let payload = item
+            .get("payload")
+            .cloned()
+            .unwrap_or_else(|| Value::Object(Default::default()));
+        let event_id = item
+            .get("eventId")
+            .and_then(Value::as_str)
+            .or_else(|| payload.get("eventId").and_then(Value::as_str))
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if event_id.is_empty() {
+            continue;
+        }
+        let bot_seq = item
+            .get("botSeq")
+            .and_then(Value::as_i64)
+            .or_else(|| item.get("seq").and_then(Value::as_i64))
+            .unwrap_or(0)
+            .max(0);
+        if bot_seq > max_seq {
+            max_seq = bot_seq;
+        }
+        if !db.insert_synced_event(bot_id, &event_id, bot_seq, now)? {
+            continue;
+        }
+        out.imported += 1;
+        if db.outbox_id_by_event_id(&event_id)?.is_some() {
+            out.skipped_own += 1;
+            continue;
+        }
+        if payload.get("type").and_then(Value::as_str) != Some("item.completed") {
+            continue;
+        }
+        let Some(message) = payload.get("data").and_then(|d| d.get("message")) else {
+            continue;
+        };
+        let role = message.get("role").and_then(Value::as_str).unwrap_or("");
+        if role != "user" && role != "assistant" {
+            continue;
+        }
+        let Some(content) = message.get("content").and_then(Value::as_str) else {
+            continue;
+        };
+        let session_id = payload
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if session_id.is_empty() {
+            continue;
+        }
+        db.ensure_session(bot_id, session_id, "", now)?;
+        if db.insert_message_with_event(session_id, role, content, &event_id, now)? {
+            out.messages_created += 1;
+        }
+    }
+    db.set_synced_cursor(bot_id, max_seq, now)?;
+    out.cursor = db.synced_cursor(bot_id)?;
+    Ok(out)
+}
+
+/// M4.5：`--v2-node` 启动时恢复被中断的 prompt（kill -9 / 崩溃遗留 `status='running'`）。
+///
+/// 把每个 `running` 的 prompt 置为 `failed`，并经 outbox 补发 terminal 事件
+/// `{status:"failed", reason:"interrupted", promptIdempotencyKey}`；幂等（再次调用返回 0）。
+pub fn recover_interrupted_prompts(db: &Db, now: i64) -> V2Result<usize> {
+    let rows = db.running_prompts()?;
+    let mut restored = 0usize;
+    for (key, bot_id, _run_id) in rows {
+        if db.set_prompt_status(&key, "failed")? > 0 {
+            emit_terminal_only(db, &bot_id, "", &key, "failed", "interrupted", now)?;
+            restored += 1;
+        }
+    }
+    Ok(restored)
 }

@@ -224,6 +224,9 @@ pub fn handle_turn_prompt(
     } else {
         provided_run_id
     };
+    // M4.5：标记该 prompt 正在执行（status='running' + runId），崩溃/重启后由
+    // recover_interrupted_prompts 置 failed 并补发 terminal。
+    db.set_prompt_run_id(&key, &run_id, now)?;
     let cancel = Arc::new(AtomicBool::new(false));
     active
         .lock()
@@ -265,7 +268,13 @@ pub fn handle_turn_prompt(
                         &cancel2,
                         gate2.as_deref(),
                     );
-                    persist_events(&tdb, &bot_id2, &session_id2, &execution, now_secs())
+                    let persisted =
+                        persist_events(&tdb, &bot_id2, &session_id2, &execution, now_secs());
+                    let _ = tdb.set_prompt_status(
+                        &key2,
+                        if persisted.is_ok() { "done" } else { "failed" },
+                    );
+                    persisted
                 });
                 if let Err(err) = outcome {
                     eprintln!(
@@ -297,7 +306,9 @@ pub fn handle_turn_prompt(
             &cancel,
             gate.as_deref(),
         );
-        persist_events(db, &bot_id, &session_id, &execution, now_secs())?;
+        let persisted = persist_events(db, &bot_id, &session_id, &execution, now_secs());
+        let _ = db.set_prompt_status(&key, if persisted.is_ok() { "done" } else { "failed" });
+        persisted?;
         if let Ok(mut map) = active.lock() {
             map.remove(&run_id);
         }

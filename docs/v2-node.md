@@ -16,7 +16,7 @@ bot 分配/配置、模型服务商（provider）与加密凭据、在线 `turn.
 | 网关管理 API | `/api/runtime/nodes`、`/api/runtime/nodes/<nodeRef>/...` | Web 登录 Cookie（`ws_auth`）鉴权；节点、令牌、分配、provider 重推、调试 prompt |
 | 网关存储（PG） | `066_runtime_nodes.sql`、`067_runtime_node_tokens.sql`、`068_bot_node_assign.sql`、`069_node_outbox_audit.sql`、`070_v2_node_events.sql`、`071_node_permission_requests.sql` | `runtime_nodes` / `runtime_node_tokens` / `node_outbox` / `node_audit`；M4.1 `v2_node_sessions`/`v2_node_bot_cursor`/`v2_node_events`；M4.4 `v2_node_permission_requests`；`bots` 增加 `owner_node_id`/`lease_expires_at`/`config_version` |
 | runtime 客户端 | `apps/runtime/src/v2bot/node/`（feature `v2-node`） | `--v2-node --config PATH` 前台常驻；只出站，不监听本地端口（D4） |
-| runtime 本地库 | 同一 SQLite（schema v7） | `providers`（本地 `nv1:` 密文）、`processed_prompts`、`node_cursor`、`outbox`（`type='turn.event'`） |
+| runtime 本地库 | 同一 SQLite（schema v8） | `providers`（本地 `nv1:` 密文）、`processed_prompts`、`node_cursor`、`outbox`（`type='turn.event'`）、M4.5 `synced_events`/`synced_cursor` 与 `messages.event_id` |
 
 ## 2. 节点身份与 node token
 
@@ -111,6 +111,7 @@ curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
 | `leaseGraceSec` | `15` | gateway bot 租约到期后的本地宽限秒数（≤600） |
 | `permissionPolicy` | `deny` | `deny` 全部拒绝 / `readonly` 仅 `read_file`/`list_dir`/`stat` 放行 / `allow` 全部放行（仅受控调试）/ `ask` 只读工具直放、`write_file`/`exec` 经网关转发浏览器确认（M4.4，见 §8.4）；非法值配置解析失败 |
 | `permissionTimeoutSec` | `60` | 仅 `ask` 策略使用：浏览器权限确认等待秒数，clamp 5–600；超时一律 deny（`by="timeout"`） |
+| `syncPullMaxPages` | `20` | 单轮 `sync.pull` 分页上限（M4.5），clamp 1–100；页间固定 50ms，`hasMore=false` 或达上限即停 |
 
 `--v2-node` 启动命令（需以 `--features headless,v2-bot,v2-node` 构建）：
 
@@ -246,6 +247,14 @@ curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
   → `{items:[{eventId,botSeq,runId,seq,kind,type,sessionId,data,createdAt}],nextSeq,hasMore}`；
   `botId` 与 `sessionId` 至少一个必填，非本人节点/会话返回 404；既有 `/api/sessions/replay` 通过
   `session_events` 投影可读到同一批 `v2:` 事件。
+- 历史恢复（M4.5，`sync.pull`）：`bot.assign` 应用后与每次重连 `node.hello` 成功后，runtime 对每个 gateway bot
+  从本地 `synced_cursor` 发 `sync.pull{botId,afterSeq,limit}`（direction runtime→gw，修 L10）；网关校验 owner 与
+  `bots.owner_node_id` 后按 `bot_seq ASC` 分页回 `sync.pull.result{events,cursor,hasMore,supported}`（limit 缺省 50、
+  clamp 1..100；非本节点 bot 回 `supported:false, reason:"forbidden"|"not_found"` 并写审计，不含正文）；runtime 单轮
+  最多 `syncPullMaxPages` 页、页间 50ms，按 `(bot_id,event_id)` 记 `synced_events`；本地 outbox 已有同 `eventId` 的
+  事件跳过重建；仅 `item.completed` 且 `message.role ∈ {user,assistant}` 且 `content` 为字符串时幂等写回
+  `messages(session_id,event_id)`，tool/terminal 事件不重建消息。`--v2-node` 启动时把残留 `processed_prompts.status='running'`
+  置 `failed` 并经 outbox 补发 terminal `{status:"failed",reason:"interrupted",promptIdempotencyKey}`。
 - 观测（只读 SQL）：
   - 网关：`SELECT node_id,status,protocol_version FROM agent.runtime_nodes;`
     `SELECT event_type,detail FROM agent.node_audit ORDER BY id DESC LIMIT 50;`
@@ -361,7 +370,10 @@ owner 可见；超时/无浏览器/离线一律 deny。
 6. 旧 runtime `/ws/device` 回归 + 反向开关（未设 `WS_V2_NODE` 时 `/ws/v2/node` 404、旧路径正常）；
 7. M4.4 权限确认（`ask`）：runtime 发 `permission.request` → 浏览器收到 v4 `permission.request` → allow/deny 回传 →
    runtime 执行/拒绝工具；无浏览器连接时立即 deny；超时 deny（`by=timeout`）；
-8. 证据目录扫描：0 命中 token/key 明文与厂商密钥前缀字面量。
+8. M4.5 重建节点：清空 runtime dbPath（保留 node token 与 nodeId）重启 → `sync.pull` 拉回历史 →
+   `synced_events` 行数 == 网关 `v2_node_events` 行数、`messages` 重建 user/assistant 文本、新 prompt 的 mock LLM
+   请求体包含历史 assistant 文本、不产生重复 outbox 上送、`synced_cursor` 单调；
+9. 证据目录扫描：0 命中 token/key 明文与厂商密钥前缀字面量。
 
 ```bash
 # 先让工具链在 PATH（本机：source ~/.local/env.sh）

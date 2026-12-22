@@ -2,9 +2,16 @@ package nodes
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"strings"
 
 	"autoai/agent/internal/common/v2proto"
+)
+
+const (
+	defaultSyncPullLimit = 50
+	maxSyncPullLimit     = 100
 )
 
 // syncPushOutcome 汇总一次 sync.push 的处理结果（供响应构造与测试断言）。
@@ -150,24 +157,99 @@ func (m *Module) ProcessSyncPush(ctx context.Context, nodeID string, env *v2prot
 	return ack, out
 }
 
-// ProcessSyncPull 是 sync.pull 的最小占位实现（M4 扩展为按游标补发缺失区间）。
+// ProcessSyncPull 处理 runtime 的 sync.pull：按网关 botSeq 游标分页返回历史 turn.event。
+// 仅节点 owner 且 bots.owner_node_id == 当前节点 的 bot 可拉取；否则回 supported=false
+// （forbidden/not_found）并写审计。审计只含 botId/afterSeq/returned/reason，不含事件正文。
 func (m *Module) ProcessSyncPull(ctx context.Context, nodeID string, env *v2proto.Envelope) *v2proto.Envelope {
 	botID, _ := env.Data["botId"].(string)
 	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		botID = strings.TrimSpace(env.BotID)
+	}
 	afterSeq, _ := numberToInt(env.Data["afterSeq"])
 	if afterSeq < 0 {
 		afterSeq = 0
 	}
-	m.recordAudit(ctx, nodeID, m.nodeOwner(ctx, nodeID), "sync.pull", map[string]any{
-		"botId": botID, "afterSeq": afterSeq,
-	})
-	ack := newEnvelope(v2proto.MsgSyncAck, nodeID, botID, map[string]any{
+	limit := defaultSyncPullLimit
+	if n, ok := numberToInt(env.Data["limit"]); ok && n > 0 {
+		limit = n
+	}
+	if limit > maxSyncPullLimit {
+		limit = maxSyncPullLimit
+	}
+	if limit < 1 {
+		limit = 1
+	}
+	owner := m.nodeOwner(ctx, nodeID)
+	out := map[string]any{
 		"botId":     botID,
-		"cursor":    0,
-		"ackedIds":  []int64{},
+		"afterSeq":  afterSeq,
+		"events":    []any{},
+		"cursor":    afterSeq,
+		"hasMore":   false,
 		"supported": false,
-		"reason":    "sync.pull not implemented in M3",
-	})
-	ack.BotID = botID
-	return ack
+	}
+	audit := map[string]any{"botId": botID, "afterSeq": afterSeq, "returned": 0}
+	deny := func(reason string) *v2proto.Envelope {
+		out["reason"] = reason
+		out["cursor"] = 0
+		audit["reason"] = reason
+		m.recordAudit(ctx, nodeID, owner, "sync.pull", audit)
+		result := newEnvelope(v2proto.MsgSyncPullResult, nodeID, botID, out)
+		result.BotID = botID
+		return result
+	}
+	if botID == "" {
+		return deny("not_found")
+	}
+	var botOwner, ownerNode string
+	err := m.store.db.QueryRowContext(ctx, `
+		SELECT owner_user_id, COALESCE(owner_node_id, '') FROM bots WHERE id = $1`, botID).
+		Scan(&botOwner, &ownerNode)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return deny("not_found")
+		}
+		audit["error"] = "query_failed"
+		return deny("not_found")
+	}
+	if strings.TrimSpace(botOwner) != strings.TrimSpace(owner) || strings.TrimSpace(ownerNode) != strings.TrimSpace(nodeID) {
+		return deny("forbidden")
+	}
+	items, nextSeq, hasMore, err := m.listNodeEvents(ctx, "", botID, "", int64(afterSeq), limit)
+	if err != nil {
+		audit["error"] = "query_failed"
+		return deny("not_found")
+	}
+	events := make([]any, 0, len(items))
+	for _, item := range items {
+		payload := map[string]any{
+			"eventId":   item.EventID,
+			"runId":     item.RunID,
+			"seq":       item.Seq,
+			"kind":      item.Kind,
+			"type":      item.Type,
+			"sessionId": item.SessionID,
+			"data":      item.Data,
+		}
+		if payload["data"] == nil {
+			payload["data"] = map[string]any{}
+		}
+		events = append(events, map[string]any{
+			"eventId": item.EventID,
+			"type":    "turn.event",
+			"seq":     item.Seq,
+			"botSeq":  item.BotSeq,
+			"payload": payload,
+		})
+	}
+	out["events"] = events
+	out["cursor"] = nextSeq
+	out["hasMore"] = hasMore
+	out["supported"] = true
+	audit["returned"] = len(events)
+	m.recordAudit(ctx, nodeID, owner, "sync.pull", audit)
+	result := newEnvelope(v2proto.MsgSyncPullResult, nodeID, botID, out)
+	result.BotID = botID
+	return result
 }

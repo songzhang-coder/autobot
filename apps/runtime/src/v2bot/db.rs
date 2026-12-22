@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::{V2Error, V2Result};
 
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -158,7 +158,36 @@ CREATE TABLE IF NOT EXISTS node_cursor (
 );
 "#;
 
-/// 按版本顺序执行的迁移表；新库执行 1+2+3+4+5+6+7，旧库只执行缺的版本。
+/// M4.5：schema v7 → v8，新增网关历史同步表与消息事件去重，prompt 状态跟踪。
+///
+/// - `messages.event_id`：由 `sync.pull` 恢复的消息记录网关事件 id；本地产生消息保持 `''`；
+///   部分唯一索引 `(session_id, event_id) WHERE event_id <> ''` 保证重复拉取幂等；
+/// - `synced_events`：按 `(bot_id, event_id)` 记录已应用的网关 `turn.event`（跳过自身 outbox 判定）；
+/// - `synced_cursor`：按 bot 记录已应用的网关 `botSeq` 游标（单调递增）；
+/// - `processed_prompts.status`/`run_id`：`running` 的 prompt 在 runtime 重启时置 failed 并经 outbox
+///   补发 terminal `{status:"failed",reason:"interrupted"}`；迁移时旧行为 `'done'`。
+pub const MIGRATION_V8_SQL: &str = r#"
+ALTER TABLE messages ADD COLUMN event_id TEXT NOT NULL DEFAULT '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_messages_session_event
+  ON messages(session_id, event_id) WHERE event_id <> '';
+CREATE TABLE IF NOT EXISTS synced_events (
+  bot_id     TEXT NOT NULL,
+  event_id   TEXT NOT NULL,
+  bot_seq    INTEGER NOT NULL DEFAULT 0,
+  applied_at INTEGER NOT NULL,
+  PRIMARY KEY (bot_id, event_id)
+);
+CREATE INDEX IF NOT EXISTS idx_synced_events_bot ON synced_events(bot_id, bot_seq);
+CREATE TABLE IF NOT EXISTS synced_cursor (
+  bot_id     TEXT PRIMARY KEY,
+  cursor     INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+);
+ALTER TABLE processed_prompts ADD COLUMN status TEXT NOT NULL DEFAULT 'done';
+ALTER TABLE processed_prompts ADD COLUMN run_id TEXT NOT NULL DEFAULT '';
+"#;
+
+/// 按版本顺序执行的迁移表；新库执行 1+2+3+4+5+6+7+8，旧库只执行缺的版本。
 pub const MIGRATIONS: &[(i64, &str)] = &[
     (1, SCHEMA_SQL),
     (2, MIGRATION_V2_SQL),
@@ -167,6 +196,7 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
     (5, MIGRATION_V5_SQL),
     (6, MIGRATION_V6_SQL),
     (7, MIGRATION_V7_SQL),
+    (8, MIGRATION_V8_SQL),
 ];
 
 const BOT_COLUMNS: &str = "bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source, sleep_until, sleep_text, next_retry_at, retry_count, last_wake_at, owner_node_id, lease_expires_at, lease_sec";
@@ -374,6 +404,54 @@ impl Db {
         Ok(changed > 0)
     }
 
+    /// M4.5：标记 prompt 正在执行（`status='running'`，记录 runId），供重启后恢复为 interrupted。
+    pub fn set_prompt_run_id(&self, key: &str, run_id: &str, _now: i64) -> V2Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE processed_prompts SET status = 'running', run_id = ?2
+             WHERE idempotency_key = ?1",
+            params![key, run_id],
+        )?)
+    }
+
+    /// M4.5：更新 prompt 状态（`done`/`failed`），返回影响行数。
+    pub fn set_prompt_status(&self, key: &str, status: &str) -> V2Result<usize> {
+        Ok(self.conn.execute(
+            "UPDATE processed_prompts SET status = ?2 WHERE idempotency_key = ?1",
+            params![key, status],
+        )?)
+    }
+
+    /// M4.5：读取 prompt 状态（不存在返回空串）。
+    pub fn prompt_status(&self, key: &str) -> V2Result<String> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT status FROM processed_prompts WHERE idempotency_key = ?1",
+                params![key],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()?
+            .unwrap_or_default())
+    }
+
+    /// M4.5：列出仍为 `running` 的 prompt（key, bot_id, run_id）。
+    pub fn running_prompts(&self) -> V2Result<Vec<(String, String, String)>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT idempotency_key, bot_id, run_id FROM processed_prompts
+             WHERE status = 'running' ORDER BY created_at ASC, idempotency_key ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     /// 幂等键是否已处理。
     pub fn is_prompt_processed(&self, key: &str) -> V2Result<bool> {
         let n: i64 = self.conn.query_row(
@@ -429,6 +507,75 @@ impl Db {
             )
             .optional()?;
         Ok(row)
+    }
+
+    /// M4.5：读取某 bot 的网关历史游标（已应用的网关 `botSeq`；无记录为 0）。
+    pub fn synced_cursor(&self, bot_id: &str) -> V2Result<i64> {
+        let value: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT cursor FROM synced_cursor WHERE bot_id = ?1",
+                params![bot_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(value.unwrap_or(0))
+    }
+
+    /// M4.5：单调推进网关历史游标（只增不减）。
+    pub fn set_synced_cursor(&self, bot_id: &str, cursor: i64, now: i64) -> V2Result<()> {
+        self.conn.execute(
+            "INSERT INTO synced_cursor (bot_id, cursor, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(bot_id) DO UPDATE SET
+               cursor = MAX(synced_cursor.cursor, excluded.cursor),
+               updated_at = excluded.updated_at",
+            params![bot_id, cursor.max(0), now],
+        )?;
+        Ok(())
+    }
+
+    /// M4.5：某 bot 已应用的网关事件数（供 e2e/诊断断言）。
+    pub fn synced_event_count(&self, bot_id: &str) -> V2Result<i64> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM synced_events WHERE bot_id = ?1",
+            params![bot_id],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// M4.5：记录已应用的网关事件（`INSERT OR IGNORE`）；首次应用返回 true。
+    pub fn insert_synced_event(
+        &self,
+        bot_id: &str,
+        event_id: &str,
+        bot_seq: i64,
+        now: i64,
+    ) -> V2Result<bool> {
+        let changed = self.conn.execute(
+            "INSERT OR IGNORE INTO synced_events (bot_id, event_id, bot_seq, applied_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![bot_id, event_id, bot_seq, now],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// M4.5：按网关事件 id 幂等插入恢复消息（重复 `(session_id, event_id)` 忽略）。
+    pub fn insert_message_with_event(
+        &self,
+        session_id: &str,
+        role: &str,
+        content: &str,
+        event_id: &str,
+        now: i64,
+    ) -> V2Result<bool> {
+        let char_count = content.chars().count() as i64;
+        let changed = self.conn.execute(
+            "INSERT INTO messages (session_id, role, content, char_count, event_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(session_id, event_id) WHERE event_id <> '' DO NOTHING",
+            params![session_id, role, content, char_count, event_id, now],
+        )?;
+        Ok(changed > 0)
     }
 
     /// M3.5：按事件类型取到期的 pending outbox 行（供 sync.push 上送 turn.event）。
@@ -1359,7 +1506,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 7);
+        assert_eq!(SCHEMA_VERSION, 8);
         let bot = db.get_bot("gw-bot").unwrap().unwrap();
         assert_eq!(bot.source, "gateway");
         assert_eq!(bot.name, "gw");
@@ -1732,8 +1879,8 @@ mod tests {
             .unwrap();
         }
         let db = Db::open(&path).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 7);
-        assert_eq!(SCHEMA_VERSION, 7);
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(SCHEMA_VERSION, 8);
         let bot = db.get_bot("legacy").unwrap().unwrap();
         assert_eq!(bot.name, "old");
         assert_eq!(bot.config_version, 2);
@@ -1759,9 +1906,9 @@ mod tests {
             .unwrap();
         assert_eq!(count, 0);
         drop(db);
-        // 幂等：再次打开保持 v7。
+        // 幂等：再次打开保持最新 schema。
         let again = Db::open(&path).unwrap();
-        assert_eq!(again.schema_version().unwrap(), 7);
+        assert_eq!(again.schema_version().unwrap(), SCHEMA_VERSION);
         drop(again);
         let _ = std::fs::remove_file(&path);
     }
@@ -1792,8 +1939,8 @@ mod tests {
             .unwrap();
         }
         let db = Db::open(&path).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 7);
-        assert_eq!(SCHEMA_VERSION, 7);
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(SCHEMA_VERSION, 8);
         // 旧数据保留。
         let bot = db.get_bot("legacy").unwrap().unwrap();
         assert_eq!(bot.owner_node_id, "rt-legacy");
@@ -1825,7 +1972,7 @@ mod tests {
         assert_eq!(cols, vec!["bot_id", "last_sent_id", "updated_at"]);
         drop(db);
         let again = Db::open(&path).unwrap();
-        assert_eq!(again.schema_version().unwrap(), 7);
+        assert_eq!(again.schema_version().unwrap(), SCHEMA_VERSION);
         drop(again);
         let _ = std::fs::remove_file(&path);
     }

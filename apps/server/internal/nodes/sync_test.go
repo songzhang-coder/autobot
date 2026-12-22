@@ -156,7 +156,7 @@ func TestSyncPushDedupSeqAckAndPromptAck(t *testing.T) {
 	}
 }
 
-func TestSyncPushOverWebSocketAndSyncPullPlaceholder(t *testing.T) {
+func TestSyncPushOverWebSocketAndSyncPullResult(t *testing.T) {
 	e := newWSTestEnv(t, Options{Enabled: true, HeartbeatSec: 20, HeartbeatTimeout: 5 * time.Second})
 	db := e.m.Store().db
 	_, _ = db.Exec(`DELETE FROM v2_node_events; DELETE FROM v2_node_bot_cursor; DELETE FROM v2_node_permission_requests; DELETE FROM node_outbox; DELETE FROM node_audit`)
@@ -196,12 +196,23 @@ func TestSyncPushOverWebSocketAndSyncPullPlaceholder(t *testing.T) {
 		t.Fatalf("cross-path dedup ack = accepted=%d dup=%d acked=%v", acceptedDup, dupDup, ackedDup)
 	}
 
-	// sync.pull 占位：回 sync.ack supported=false。
+	// M4.5 sync.pull：bot 已分配给该节点 → sync.pull.result 返回历史事件。
+	insertTestBot(t, db, "bot-ws", "ws-alice", "WS Bot", "running", "", "")
+	t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM bots WHERE id = 'bot-ws'`) })
+	if _, err := db.Exec(`UPDATE bots SET owner_node_id = $2 WHERE id = $1`, "bot-ws", e.nodeID); err != nil {
+		t.Fatalf("assign bot-ws: %v", err)
+	}
 	pull := newEnvelope(v2proto.MsgSyncPull, e.nodeID, "bot-ws", map[string]any{"botId": "bot-ws", "afterSeq": 0, "limit": 50})
 	writeFrame(t, conn, pull)
-	pullAck := readFrame(t, conn, 3*time.Second)
-	if pullAck.Type != v2proto.MsgSyncAck || pullAck.Data["supported"] != false {
-		t.Fatalf("sync.pull reply = %+v", pullAck)
+	pullResult := readFrame(t, conn, 3*time.Second)
+	if pullResult.Type != v2proto.MsgSyncPullResult {
+		t.Fatalf("sync.pull reply = %+v", pullResult)
+	}
+	if supported, _ := pullResult.Data["supported"].(bool); !supported {
+		t.Fatalf("sync.pull supported=false: %+v", pullResult.Data)
+	}
+	if items, _ := pullResult.Data["events"].([]any); len(items) != 3 {
+		t.Fatalf("sync.pull events len=%d data=%+v", len(items), pullResult.Data)
 	}
 
 	// M4.4（L9 方向）：permission.request 是 runtime→gw，落库后无浏览器连接 → 立即 deny(by=no_browser)

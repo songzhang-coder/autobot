@@ -4,7 +4,7 @@
 
 - 协议主版本：`v = 2`（信封字段 `v`）
 - 单帧上限：`1048576` 字节（1 MiB，按 UTF-8 编码后 JSON 字节数）
-- 共享 fixtures：`docs/v2-node-fixtures/*.json`（13 个；Go 与 Rust 两侧测试读取同一目录解码对比）
+- 共享 fixtures：`docs/v2-node-fixtures/*.json`（14 个；Go 与 Rust 两侧测试读取同一目录解码对比）
 - 双端实现：Go `apps/server/internal/common/v2proto/envelope.go`；Rust `apps/runtime/src/v2bot/protocol.rs`
 
 ## 1. 信封
@@ -60,7 +60,8 @@
 | runtime→gw | `bot.state` | bot 运行态 | `botId`, `state`, `nextWakeAt?`, `lastWakeAt?`, `retryCount`, `configVersion` |
 | runtime→gw | `schedule.report` | 本地计划展示（不覆盖本地调度） | `botId`, `nextWakeAt?`, `retryCount`, `sleepUntil?` |
 | runtime→gw | `sync.push` | 离线 outbox 批量上送 | `botId`, `cursor`, `events[{eventId,type,seq,payload}]` |
-| gw→runtime | `sync.pull` | 拉取缺失区间（M3 占位，M4 扩展） | `botId`, `afterSeq`, `limit` |
+| runtime→gw | `sync.pull` | 拉取网关侧缺失事件区间（M4.5：runtime 发起，按 `botSeq` 升序分页） | `botId`, `afterSeq`, `limit`（缺省 50，clamp 1..100） |
+| gw→runtime | `sync.pull.result` | `sync.pull` 的应答：本页事件、游标与是否还有下一页（M4.5） | `botId`, `afterSeq`, `events[{eventId,type,seq,botSeq,payload}]`, `cursor`, `hasMore`, `supported` |
 | 双向 | `sync.ack` | 游标确认（单调） | `botId`, `cursor`, `ackedIds[]` |
 | 双向 | `ping` / `pong` | 保活 | `nonce?` |
 
@@ -168,6 +169,10 @@
 - `node.hello.data.resumeCursor`：`{botId, lastAckedOutboxId}`；网关不重复下发已 ack 区间。
 - 去重保留窗口：runtime `processed_prompts` 默认保留 7 天（可配）；网关 `node_outbox` ack 后可清理。
 - M3 runtime 游标口径：每批 `sync.push` 最多 50 条（按 outbox `id` 升序、按 `botId` 分组，事件携带 `outboxId`）；`sync.ack.ackedIds` 命中的行标 `sent` 并以其中最大 `outboxId` 单调推进 `node_cursor`（`MAX(...)`，不回退）；已发出未 ack 的事件 5s 后可重发（网关按 `eventId` 去重），连接断开时清空 in-flight 跟踪，重连后 `node.hello.data.resumeCursor` 带最新 `{botId,lastAckedOutboxId}` 并立即补发未 ack 区间。
+- M4.5 `sync.pull` 方向修正（修 L10）：`sync.pull` 由 **runtime→gw** 发起，请求 `{botId, afterSeq, limit}`；网关 `ProcessSyncPull` 校验节点 owner 且 `bots.owner_node_id == 该节点`（否则回 `supported:false, reason:"forbidden"|"not_found", events:[], cursor:0, hasMore:false` 并写审计），命中后按 `v2_node_events.bot_seq ASC` 分页（`bot_seq > afterSeq`，limit 缺省 50、clamp 1..100），回 `sync.pull.result{botId, afterSeq, events, cursor, hasMore, supported}`，`cursor`=本页最大 `botSeq`（空页回 0、`hasMore:false`）；审计只记 `botId/afterSeq/returned`，不落事件正文。
+- M4.5 runtime 拉取循环：`bot.assign` 应用后与每次重连 `node.hello` 成功后，对每个 gateway source bot 从本地 `synced_cursor` 发起 pull；单轮最多 `syncPullMaxPages` 页（默认 20，clamp 1..100），页间 50ms，`hasMore=false` 或达上限即停；`sync.ack.cursor` 口径为网关 `bot_seq`（runtime 仅记录在 `synced_cursor`，不用于 outbox 游标）。
+- M4.5 应用规则：`synced_events` 按 `(bot_id, event_id)` 主键去重；若本地 `outbox` 已有同一 `eventId`（本节点产生的事件回灌）则跳过重建（`skipped_own`）；仅 `payload.type == "item.completed"` 且 `data.message.role ∈ {user, assistant}` 且 `content` 为字符串时，确保 `sessions` 行并 `INSERT messages(session_id, role, content, event_id)` 以部分唯一索引 `(session_id, event_id) WHERE event_id <> ''` 幂等写入；`item.started`/`item.delta`/`turn.terminal` 与 tool 事件只记 `synced_events`，**不重建 messages**（工具调用画面由事件回放读取）；`synced_cursor` 以 `MAX(...)` 单调推进，不回退。
+- M4.5 中断恢复：`--v2-node` 启动时扫描 `processed_prompts.status='running'`（运行中写入 `run_id`，正常结束置 `done`/`failed`），置 `failed` 并经 outbox 补发 terminal `{status:"failed", reason:"interrupted", promptIdempotencyKey}`，重复调用幂等（返回 0）。
 
 ## 10. 共享 fixtures（`docs/v2-node-fixtures/`）
 
@@ -186,6 +191,7 @@
 | `permission_response.json` | `permission.response` | `requestId` 对应 request、`decision="allow"`、`by` |
 | `sync_push.json` | `sync.push` | `events` 长度 2 |
 | `sync_ack.json` | `sync.ack` | `cursor=2` |
+| `sync_pull_result.json` | `sync.pull.result` | `botId="bot-1"`、`supported=true`、`events` 长度 2、`events[0].payload.type="item.completed"`、`hasMore=false` |
 
 Go 测试：`cd apps/server && go test ./internal/common/v2proto -count=1`；Rust 测试：`cd apps/runtime && cargo test --features headless,v2-bot --test v2bot_protocol`。
 
@@ -219,7 +225,7 @@ Go 测试：`cd apps/server && go test ./internal/common/v2proto -count=1`；Rus
 `missing_id`、`missing_node_id`、`invalid_field`、`invalid_data`、`invalid_ts`、`invalid_seq`、`missing_capability`
 由 Go/Rust 双端 fixtures 单测与 `v2proto` 包测试覆盖；close code `4001 replaced`、`4002 auth_revoked`、
 `4003 unsupported_version`、`4004 heartbeat_timeout` 由 `internal/nodes` 单测覆盖，e2e 只实测了正常重连与开关/
-坏 token，未强行制造踢连接/版本不匹配/心跳超时场景。`sync.pull` 仍为占位（M4 扩展）。
+坏 token，未强行制造踢连接/版本不匹配/心跳超时场景。`sync.pull` 在 M3 为占位，M4.5 已实现（见 §15 实测冻结）。
 
 ## 13. M4.1 实测冻结（2026-12-22，隔离环境 e2e）
 
@@ -251,3 +257,27 @@ mock LLM 18083）的实跑（`/home/autoai/v2-m41-evidence/e2e-run3`，**85 项 
 | abort | 慢 turn 的 `turn.cancel` 审计带正确 runId 且 `sent=true`；浏览器收到 `turn.progress{phase:"cancelling"}`；abort run 3 帧（`seq` 26..28 = +3），terminal `status=cancelled`/`reason=cancelled` 落 `v2_node_events` 并投影 |
 | 模型调用 | 两次真实开口共 2 次模型调用；重复 prompt 0 次；abort 路径无 `v2_node_offline` 误报 |
 | 脱敏 | 网关日志、审计、回放/历史响应与证据目录扫描 `nt_`/`nv1:`/`sk-` 明文 **0 命中**（假密钥为运行时生成，不落证据字面量） |
+
+## 15. M4.5 实测冻结（2026-12-22，隔离环境 e2e）
+
+取自 `scripts/v2-node-e2e.sh` §11.5「重建节点」段在隔离环境（临时 PG 15439/`agent_v2_e2e`、网关 18082、
+反向开关网关 18084、mock LLM 18083；不触碰线上 18080/PG 14509/宿主 120）的实跑
+（`/home/autoai/v2-m45-evidence/e2e-run2`，**174 项 PASS / 0 FAIL**，含既有 M3 74 项、M4.1 11 项、M4.2 17 项、
+M4.3 与 M4.4 回归及本节 M4.5 断言）：
+
+| 项 | 实测冻结值 |
+|---|---|
+| 协议与 fixtures | 消息类型 **22**（新增 `sync.pull.result`，direction gw→runtime；`sync.pull` 方向 runtime→gw）；`v=2` 不变；共享 fixtures **14**（新增 `docs/v2-node-fixtures/sync_pull_result.json`） |
+| 网关分页 | `ProcessSyncPull` 按 `v2_node_events.bot_seq ASC` 分页（`limit` 缺省 50、clamp 1..100），`cursor` = 本页最大 `botSeq`、`hasMore` 准确；仅 owner 节点且 `bots.owner_node_id == 当前节点` 可拉，否则 `supported:false`、`reason:"forbidden"|"not_found"`、`events:[]`、`cursor:0`、`hasMore:false`，并写 `node_audit.event_type='sync.pull'`（仅 `botId/afterSeq/returned/reason`，不含正文） |
+| runtime 本地库 | SQLite `SCHEMA_VERSION=8`：`synced_events`、`synced_cursor`、`messages.event_id`（+ `(session_id,event_id) WHERE event_id <> ''` 部分唯一索引）、`processed_prompts.status`/`run_id`；v7→v8 迁移有单测 |
+| 重建节点 | 清空 runtime `dbPath`（保留 node token 与 machine-id）重启 → `node.hello`→`node.welcome` 恢复 online 且 nodeId 不变 → `provider-sync` 重推 → `provider.config` 写本地 `nv1:` 密文 → `bot.assign` 写本地 gateway bot → `sync.pull` 拉回历史：本地 `synced_events` **68 行** == 网关 `v2_node_events` **68 行**（eventId 集合 `diff=0`）、`synced_cursor=68` == 网关 `max(bot_seq)=68`、`turn.event` outbox **0 行** |
+| 消息重建 | `messages` 重建 user **9** / assistant **12**（其中 `e2e-mock-reply-*` 8、`hello e2e marker` 1；总 23 行）；仅 `item.completed` 且 `message.role ∈ {user,assistant}` 且 `content` 为字符串写回，tool/terminal 事件不重建正文 |
+| 上下文恢复 | 重建后新 prompt 的 mock LLM 请求体包含恢复出的历史 assistant 文本（`hist_assistant_count >= 1`）与用户 hello 文本（`hist_user_hello=true`，marker `after-rebuild-marker`） |
+| 幂等与单调 | 新 turn 未把历史 eventId 重复写入 outbox 上送（旧事件命中 0）；网关 `turn.event.duplicate` 审计 19→19 不变；保留库重连触发增量 `sync.pull`，`synced_cursor` 68→74、`messages` 仍 23（自身 outbox 事件回灌不重建 messages）、游标单调不回退 |
+| runtime 分页参数 | `syncPullMaxPages` 缺省 20（clamp 1–100），页间 50ms；`recover_interrupted_prompts` 在 `--v2-node` 启动时把 `running` prompt 置 `failed` 并经 outbox 补发 terminal（`reason:"interrupted"`） |
+| 脱敏 | 证据目录扫描 token/provider key/本地兜底 key 明文与厂商密钥前缀 **0 命中**；`nv1:` 密文只出现在协议帧/本地加密列 |
+
+**本次未在 e2e 逐条实测、由单测覆盖的项**：`TestSyncPullPaginationAndCursor`/`TestSyncPullRejectsForeignBot`/
+`TestSyncPullAfterEventsAndAudit`（Go `internal/nodes/sync_pull_test.go`）、WS `sync.pull`→`sync.pull.result`
+往返（`sync_test.go`）、Rust `tests/v2bot_node_pull.rs`（v7→v8 迁移、分页导入与上下文、跳过自身 outbox、
+fixture、`recover_interrupted_prompts`）。e2e 未制造跨 20 页上限与 multipage `hasMore` 场景。
