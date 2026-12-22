@@ -46,7 +46,7 @@ curl -fsSLO "${BASE}/autoai-runtime-linux-x64"
 curl -fsSLO "${BASE}/autoai-runtime-linux-x64.json"
 
 # 校验（macOS 用 shasum -a 256）
-exp=$(sed -n 's/.*"sha256" *: *"\([0-9a-f]*\)".*//p' autoai-runtime-linux-x64.json)
+exp=$(sed -n 's/.*"sha256" *: *"\([0-9a-f]*\)".*/\1/p' autoai-runtime-linux-x64.json)
 got=$(sha256sum autoai-runtime-linux-x64 | awk '{print $1}')
 [ "$exp" = "$got" ] && echo 'SHA256 OK'
 chmod +x autoai-runtime-linux-x64

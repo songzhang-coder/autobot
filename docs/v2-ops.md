@@ -10,6 +10,7 @@
 | `autoai-runtime --v2-status [--json] [--config PATH]` | 只读运行态摘要（DB/ bots / outbox / 最近唤醒 / 锁 / 配置摘要） | 0 可读；1 配置或 DB 错误 |
 | `autoai-runtime --v2-metrics [--config PATH]` | 输出 Prometheus 0.0.4 文本指标（只读 DB，不建库） | 0 可读；1 配置或 DB 错误 |
 | `autoai-runtime --v2-doctor [--config PATH]` | 离线自检（配置、DB、workspace、curl、LLM、锁、凭据到期（含 mTLS 证书 14 天告警）、outbox 积压） | 0 全 PASS；1 有 FAIL |
+| `autoai-runtime --v2-security-audit [--json] [--config PATH]` | 分级安全检查（只读；7 项 PASS/WARN/FAIL + 中文问题与修法；不改默认行为） | 0 无 FAIL；1 有 FAIL；2 配置错误 |
 | `autoai-runtime --v2-selftest --config PATH` | 本地端到端自检（真实调模型一次；需要可用的 OpenAI 兼容端点） | 0 ok；1 失败 |
 | `autoai-runtime --v2-daemon --config PATH` | 前台常驻：同步 bots → 单进程锁 → 孤儿恢复 → 定时调度 | 0 正常；2 锁被占用 |
 | `autoai-runtime --v2-outbox status\|dump\|ack\|prune --config PATH` | 离线发件箱运维 | 0/1/2 |
@@ -277,12 +278,71 @@ runtime 侧（`v2bot.node.tls`，env 覆盖前缀 `AUTOBOT_V2_NODE_TLS_*`）见 
 | `node_mismatch` | 证书里的 nodeId 与 `hello.nodeId` 不一致 | 确认签发时用的 `--node-id` 与该节点实际 `nodeId` 一致 |
 | `insecure_transport` | `required` 下使用非回环 `ws://` 明文地址 | 改成 `wss://` |
 
-## 8. 备份与恢复演练（R2 / O8a）
+
+## 8. `--v2-security-audit`（O5a / R3）
+
+只读分级安全检查：读取配置 + stat 令牌/证书/工作区 + 少量环境变量（`WS_LOCAL_LOGIN` / `WS_V2_NODE`），
+**不打开/创建 DB、不取锁、不写文件、不连网关、不调模型**，也**不会自动修改配置或默认行为**
+（`permissionPolicy` 默认仍是 `deny`，`exec.enabled` 默认仍是 `false`；默认改 readonly 属后续单独 PR）。
+
+用法：
+
+```bash
+autoai-runtime --v2-security-audit --config ~/.autoai/v2.json
+autoai-runtime --v2-security-audit --json --config ~/.autoai/v2.json
+```
+
+输出格式：每项一行 `[PASS|WARN|FAIL] <检查项>（中文名）: 详情`；非 PASS 项紧跟两行
+`问题：...` 与 `修法：...`（中文、可操作）。末行 `security-audit: N passed, M warn, K failed`。
+
+退出码：`0` 没有 FAIL（允许 WARN）；`1` 至少一项 FAIL；`2` 配置缺失/无法解析（stderr 中文提示）。
+
+### 8.1 检查项与修法
+
+| 检查项 | 级别判定 | 常见问题与中文修法 |
+|---|---|---|
+| `tokenFilePermissions` | `node.tokenFile` 权限 0600 → PASS；仅属主但非 0600 → WARN；组/其他可访问、文件缺失或 `node.enabled=true` 却无令牌 → FAIL | 修法：`chmod 600 <tokenFile>`（属主为运行用户）；或改用环境变量 `AUTOBOT_NODE_TOKEN`；怀疑泄露时轮换节点令牌 |
+| `execEnabled` | `tools.exec.enabled=false` → PASS；`true` → WARN | 修法：非必需设 `tools.exec.enabled=false`；必须开启时把 `tools.exec.allow` 收敛到最小命令集并配 `tools.exec.path`（exec 不是安全沙箱） |
+| `permissionPolicy` | `readonly` / `ask` → PASS；`deny`（默认）→ WARN（只读也不可用）；`allow` → FAIL | 修法：只读可用设 `node.permissionPolicy="readonly"`；写/执行需审批设 `"ask"`；受控调试才短时用 `"allow"`。默认值本批不变 |
+| `nodeChannel` | 离线（`node.enabled=false`）且 `WS_V2_NODE` 未开 → PASS；启用后 `ws://`、`tls.mode=off`、`optional` 缺证书、或 `WS_V2_NODE=0` 不一致 → WARN；`required` 缺 `caFile/certFile/keyFile` 或文件不存在 → FAIL | 修法：`url` 用 `wss://`，`node.tls.mode="required"` 并配置 `caFile/certFile/keyFile`（见 §7）；网关侧确认 `WS_V2_NODE=1` |
+| `wsLocalLogin` | `WS_LOCAL_LOGIN` 未设置/0 → PASS；`1/true/yes/on` → FAIL | 修法：`unset WS_LOCAL_LOGIN` 并重启网关；生产改用 Google 登录 + `AUTH_PUBLIC_URL` + HTTPS（见 `docs/production.md` §2） |
+| `workspaceWriteScope` | `allowWrite=false` 且工作区非根/家目录 → PASS；`allowWrite=true`，或目录对组/其他可写，或根/家目录 → WARN；`allowWrite=true` 且 `workspaceRoot` 为 `/` 或 `$HOME` → FAIL | 修法：不需要写文件设 `tools.allowWrite=false`；需要写时把 `workspaceRoot` 指向专用目录并 `chmod 700 <workspaceRoot>`，不要把家目录/源码根设为工作区 |
+| `execPathAllowlist` | 设置了仅含绝对目录的 `tools.exec.path` → PASS；未设置（exec 关闭）→ WARN；路径含 `.`/空项/相对路径 → WARN（exec 关闭）或 FAIL（exec 开启）；exec 开启但未设置 → FAIL | 修法：设 `tools.exec.path="/usr/bin:/bin"`（仅可信绝对目录，勿含 `.`、空项或用户可写目录） |
+
+**全默认配置**（默认 `permissionPolicy=deny`、`allowWrite=true`、`exec.enabled=false` 且未设 `exec.path`）
+预期输出 **3 条 WARN**（`permissionPolicy`、`workspaceWriteScope`、`execPathAllowlist`），退出码 0；
+按修法收紧后全部降级为 PASS（退出码 0）；存在 FAIL 时退出码 1。
+
+### 8.2 `--json` 结构
+
+```json
+{
+  "ok": false,
+  "summary": {"pass": 3, "warn": 3, "fail": 1, "total": 7},
+  "checks": [
+    {
+      "id": "wsLocalLogin",
+      "title": "本机免登录 (WS_LOCAL_LOGIN)",
+      "level": "FAIL",
+      "detail": "WS_LOCAL_LOGIN=1 已启用",
+      "problem": "...中文问题描述...",
+      "fix": "...中文修法..."
+    }
+  ]
+}
+```
+
+- `checks` 顺序固定：`tokenFilePermissions`、`execEnabled`、`permissionPolicy`、`nodeChannel`、`wsLocalLogin`、`workspaceWriteScope`、`execPathAllowlist`。
+- `level` 取值仅 `PASS`/`WARN`/`FAIL`；`summary` 四键恒存在；PASS 项的 `problem`/`fix` 为空串（键仍存在）。
+- 输出不含任何令牌、apiKey、`sk-`、`enc:v1:` 等凭据明文。
+
+
+## 9. 备份与恢复演练（R2 / O8a）
 
 一句话：`scripts/v2-backup-restore-drill.sh` 把「备份 → 恢复到新实例 → 逐项校验 → 记录 RTO」跑成一条命令；
 备份能不能用，以脚本退出码与 `restore-checks.txt` 为准，不看「备份文件存在」这种假象。
 
-### 8.1 一条命令
+### 9.1 一条命令
 
 ```bash
 source /home/autoai/.local/env.sh        # 把 PG 二进制与 cargo 加进 PATH（按你的环境替换）
@@ -296,7 +356,7 @@ bash scripts/v2-backup-restore-drill.sh  # 末行 [drill] RESULT pass=15 fail=0 
   `rto.json`（各阶段耗时与 RTO）、`drill.log`。
 - `--keep` 保留工作目录与两个临时 PG 数据目录，便于排查；默认退出即清理。
 
-### 8.2 备份什么、怎么恢复、断言什么
+### 9.2 备份什么、怎么恢复、断言什么
 
 | 对象 | 备份方式 | 恢复方式 | 校验 |
 |---|---|---|---|
@@ -307,7 +367,7 @@ bash scripts/v2-backup-restore-drill.sh  # 末行 [drill] RESULT pass=15 fail=0 
 备份文件（`pg.dump` / `agents.tar.gz` / `runtime.sqlite`）一律 `chmod 600`：工作区与会话文本属敏感数据，
 **`AUTOBOT_SECRET_KEY` 必须与备份分开保管**，否则恢复后服务商 Key 解不开。
 
-### 8.3 隔离要求（硬性）
+### 9.3 隔离要求（硬性）
 
 - 源端、恢复端各起一个**临时** PG：`127.0.0.1:15461` / `15462`，数据目录 `/tmp/r2-src-pgdata`、`/tmp/r2-dst-pgdata`；
 - 端口只允许 `15xxx`：脚本对 `14509`（宿主 PG）、`15432`、`5432`、`18080`（线上网关）**直接拒绝**；
@@ -315,7 +375,7 @@ bash scripts/v2-backup-restore-drill.sh  # 末行 [drill] RESULT pass=15 fail=0 
 - 对**真实**备份源演练（全程只读）：`bash scripts/v2-backup-restore-drill.sh --dsn <DSN> --sqlite <runtime.db> --agents-root <WS_AGENTS_ROOT>`；
   `pg_dump` 走只读事务、SQLite 用只读连接，脚本只写 `$BACKUP` 与恢复目录。
 
-### 8.4 实测 RTO（2026-12-23，Ubuntu 云桌面，合成数据）
+### 9.4 实测 RTO（2026-12-23，Ubuntu 云桌面，合成数据）
 
 同机、同一脚本、两种数据规模（`--bots/--sessions/--events`），数字取自各次 `rto.json` 的 `stagesMs`：
 
@@ -330,12 +390,12 @@ RTO 的实际瓶颈在「拿到备份文件」而不是「恢复」——要控�
 `exportFromPg` / `importToSqlite` 只在**换机重建** runtime 本库时才发生，不计入 RTO。
 
 破坏场景（同日实测）：`broken-sqlite` → `pass=13 fail=2`、`broken-agents` → `pass=14 fail=1`，
-退出码均为 **1**，失败项都带「原因」行（见 §8.6）——证明校验不是空转。
+退出码均为 **1**，失败项都带「原因」行（见 §9.6）——证明校验不是空转。
 
 RTO 口径：**从备份文件就绪到恢复实例通过全部校验**（restore + verify），不含备份动作本身耗时。
 备份耗时单独记在 `rto.json` 的 `backupMs`，便于推算「每日备份窗口 + 故障恢复」的总时长。
 
-### 8.5 恢复后检查清单
+### 9.5 恢复后检查清单
 
 1. 脚本末行 `[drill] RESULT ... fail=0`；`restore-checks.txt` 逐项 PASS（失败项会带「原因」一行）。
 2. 换机恢复时先确认 `AUTOBOT_SECRET_KEY` 与备份同时可用，再启动网关（否则加密的服务商 Key 解不开）。
@@ -343,7 +403,7 @@ RTO 口径：**从备份文件就绪到恢复实例通过全部校验**（restor
 4. 抽样打开一个会话，比对历史消息内容与备份前一致（脚本已比对计数与文件 sha256，内容抽样是人工兜底）。
 5. 网关切到恢复实例前保留旧实例只读运行，确认新实例 `/healthz` 与登录周期正常后再切流量。
 
-### 8.6 破坏场景（脚本自检，用来证明校验真的在起作用）
+### 9.6 破坏场景（脚本自检，用来证明校验真的在起作用）
 
 | 场景 | 命令 | 期望 |
 |---|---|---|
