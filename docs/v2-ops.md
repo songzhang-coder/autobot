@@ -73,7 +73,7 @@ daemon 持锁运行中也可读（WAL 模式）。
 | `workspace` | `workspaceRoot` 是目录且可写（创建并删除临时文件 `.autobot-doctor-*.tmp`） |
 | `curl` | 执行 `curl --version` 退出码为 0（缺失/失败 → FAIL；Windows 用 `curl.exe` 由 PATH 解析） |
 | `llm` | `llm.baseUrl` 为 `http(s)://` 且主机非空、`llm.model` 非空（不实际调用模型） |
-| `lock` | 只读检查 `<dbPath>.lock` 是否存在（信息项；**不取锁**） |
+| `lock` | 只读检查 `<dbPath>.lock` 是否存在（信息项；**不取锁**；R24：Windows 用 `LockFileEx`，残留 `.lock` 不阻塞启动，detail 附带平台释放说明） |
 | `credentialExpiry` | 凭据到期检查：节点 token 是不透明随机串、provider key 只存密文（均无到期元数据，只计数）；**mTLS 客户端证书（M5.3 / S1 起）实测**：`node.tls.mode=off` 输出 `mtls=off` 并 PASS；`optional` 未配 `certFile` 输出 `mtls=optional (certFile not configured; token-only)` 并 PASS；`required` 未配 `certFile` FAIL（`certificate_required`）；配了 `certFile` 则解析 PEM 输出 `mtls=<mode> certNodeId=<id> daysLeft=<n> ... status=OK\|WARN\|EXPIRED`，`daysLeft < 14`（或已过期）FAIL、证书不可读 FAIL |
 | `outboxBacklog` | 只读统计本地 outbox：`pending <= 100` PASS；`pending > 100` FAIL（与 §6 告警规则同阈值 `OUTBOX_BACKLOG_THRESHOLD=100`）；DB 未初始化视为 0 |
 | `sandbox` | O5d / R20：`tools.exec.enabled=false` → PASS（无需沙箱）；启用后按 `tools.exec.sandbox` 与只读探测裁决：沙箱就绪 → PASS；显式沙箱/`auto` 不可用且未 `allowUnsafe` → FAIL（`exec 已启用但沙箱不可用`）；`mode=off` 或 `allowUnsafe=true` 降级 → FAIL（无沙箱运行，详情含中文告警） |
@@ -107,6 +107,15 @@ daemon 持锁运行中也可读（WAL 模式）。
 4. 需要给自动化平台采集日志时加 `--v2-log-json`，按 `phase`/`errorCode`/`wake` 过滤。
 
 以上命令都不需要网关、PG 或网络（`--v2-selftest` 需要可达的模型端点）。
+
+### 5.1 Windows 平台差异（R24）
+
+- 可执行文件名是 `autoai-runtime.exe`；命令、输出与退出码与 Unix 一致。
+- 单进程锁在 Windows 用 `LockFileEx`，进程退出由内核自动释放；崩溃/断电残留的 `.lock` 文件**不阻塞**下次启动（R24 修复，Unix `flock` 语义相同）。`--v2-status` 的 `lockPresent` 与 doctor 的 `lock` 项只判断 `<dbPath>.lock` 文件是否存在，不表示「锁被持有」。
+- `tokenFile` 在 Windows 不校验 `0600` 位（由 ACL 控制）；`--v2-doctor` 的 `workspace` 与 `credentialExpiry` detail 会带 `windows: 文件权限由 ACL 控制，0600 校验 skipped` / `windows LockFileEx：进程退出自动释放，残留 .lock 文件不阻塞下次启动`，这是平台说明，不是 FAIL。
+- `curl` 用 `curl.exe` 由 PATH 解析（Windows 10+ 自带）；`--v2-doctor` 的 `curl` 项判定与 Unix 相同。
+- 写 0600 的辅助动作（例如 curl 配置临时文件 chmod）在 Windows 跳过；`nv1:` 密文仍只落本地 DB，日志/审计不出现明文。
+- CI 覆盖见 [`v2-node.md`](v2-node.md) §4.1：Windows job 跑编译 + 全量测试 + CLI 冒烟；依赖临时 PostgreSQL 的 e2e / chaos 脚本不在 Windows 执行。
 
 
 ## 6. 指标与告警（M5.2 / S5）

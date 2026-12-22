@@ -557,6 +557,9 @@ fn run_one_exec(
     text
 }
 
+// R24：s9 三个分支都会真正执行 `/bin/echo`（argv allowlist + PATH/env_clear 属 Unix 语义），
+// 因此只在 Unix 上跑；Windows 上的 exec 配置/拒绝路径由 v2bot_tools.rs 与 CLI 用例覆盖。
+#[cfg(unix)]
 #[test]
 fn s9_exec_tool_refuses_when_sandbox_unavailable_and_honors_allow_unsafe() {
     let ws = workspace("s9-ws");

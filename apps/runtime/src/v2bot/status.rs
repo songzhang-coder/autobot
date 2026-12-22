@@ -402,6 +402,20 @@ fn lock_path(db_path: &str) -> std::path::PathBuf {
     Path::new(db_path).with_extension("lock")
 }
 
+/// R24：平台权限口径说明（doctor/status 文本附带，避免 Windows 用户按 Unix 0600 口径误判）。
+pub const PLATFORM_PERM_NOTE: &str = if cfg!(windows) {
+    "windows: 文件权限由 ACL 控制，0600 校验 skipped"
+} else {
+    "unix: 0600 权限校验生效"
+};
+
+/// R24：锁释放语义说明（Unix flock / Windows LockFileEx，均由内核在进程退出时释放）。
+pub const LOCK_RELEASE_NOTE: &str = if cfg!(windows) {
+    "windows LockFileEx：进程退出自动释放，残留 .lock 文件不阻塞下次启动"
+} else {
+    "unix flock：进程退出自动释放"
+};
+
 /// 全部启用 bot 中最早的待唤醒时刻（取 `sleepUntil`/`nextRetryAt`/`nextWakeAt` 的最小值）。
 pub fn earliest_next_wake(bots: &[BotRow]) -> Option<i64> {
     bots.iter()
@@ -707,7 +721,7 @@ fn check_workspace(ws: &str) -> DoctorCheck {
         Ok(()) => DoctorCheck {
             name: "workspace",
             ok: true,
-            detail: format!("writable: {ws}"),
+            detail: format!("writable: {ws} ({PLATFORM_PERM_NOTE})"),
         },
         Err(err) => DoctorCheck {
             name: "workspace",
@@ -785,11 +799,11 @@ fn check_lock(db_path: &str) -> DoctorCheck {
     let path = lock_path(db_path);
     let detail = if path.exists() {
         format!(
-            "{} present (unix flock released on process exit; doctor does not acquire lock)",
+            "{} present（{LOCK_RELEASE_NOTE}；doctor 不取锁）",
             path.display()
         )
     } else {
-        format!("{} absent", path.display())
+        format!("{} absent（{LOCK_RELEASE_NOTE}）", path.display())
     };
     DoctorCheck {
         name: "lock",
@@ -901,7 +915,7 @@ fn check_credential_expiry(cfg: &V2BotConfig, db_path: &str) -> DoctorCheck {
         name: "credentialExpiry",
         ok,
         detail: format!(
-            "nodeToken={} providers={} providerKeys={} {mtls_detail}",
+            "nodeToken={} providers={} providerKeys={} {mtls_detail}（tokenFile 权限：{PLATFORM_PERM_NOTE}）",
             if node_token { "configured" } else { "missing" },
             providers,
             provider_keys_detail

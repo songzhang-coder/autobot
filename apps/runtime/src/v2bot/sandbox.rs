@@ -752,8 +752,16 @@ mod landlock_impl {
     }
 }
 
+/// Landlock 规则集句柄：只有 Linux x86_64/aarch64 真正使用（Unix 用 `OwnedFd`）；
+/// 其它平台（含 Windows / macOS）恒返回错误，句柄类型用 `()` 占位，保证跨平台可编译。
+#[cfg(unix)]
+pub type LandlockFd = std::os::fd::OwnedFd;
+/// 非 Unix：Landlock 不可用（返回错误），句柄占位为 `()`。
+#[cfg(not(unix))]
+pub type LandlockFd = ();
+
 /// 准备 Landlock 规则集；非 Linux x86_64/aarch64 直接返回错误。
-pub fn prepare_landlock(workspace: &Path) -> Result<std::os::fd::OwnedFd, String> {
+pub fn prepare_landlock(workspace: &Path) -> Result<LandlockFd, String> {
     #[cfg(all(
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64")

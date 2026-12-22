@@ -575,11 +575,13 @@ pub fn run_forever(db: &Db, cfg: &V2BotConfig) -> V2Result<()> {
     }
 }
 
-/// 单进程互斥锁：Unix 用 std 文件锁，非 Unix 用独占创建文件；Drop 时释放/删除。
+/// 单进程互斥锁：跨平台统一用 std 文件锁（Unix `flock` / Windows `LockFileEx`）。
+///
+/// R24：Windows 不再用「独占创建文件」（崩溃/断电后残留 `.lock` 会让第二次启动永久 lock busy）。
+/// `File::try_lock` 在进程退出时由内核释放；残留 `.lock` 文件本身不再阻塞启动。
 pub struct LockGuard {
     _file: File,
     path: PathBuf,
-    exclusive_create: bool,
 }
 
 impl LockGuard {
@@ -590,52 +592,35 @@ impl LockGuard {
                 std::fs::create_dir_all(parent)?;
             }
         }
-        #[cfg(unix)]
-        {
-            // std::fs::File::try_lock（Rust 1.89 起稳定，本 crate rust-version = 1.96），
-            // 免去对 libc 的直接依赖；进程退出时内核自动释放。
-            let file = OpenOptions::new()
-                .create(true)
-                .truncate(false)
-                .read(true)
-                .write(true)
-                .open(&path)?;
-            if file.try_lock().is_err() {
-                return Err(V2Error::Lock(format!(
-                    "another v2 daemon already holds {}",
-                    path.display()
-                )));
-            }
-            Ok(Self {
-                _file: file,
-                path,
-                exclusive_create: false,
-            })
+        // std::fs::File::try_lock（Rust 1.89 起稳定，本 crate rust-version = 1.96）：
+        // Unix 走 flock、Windows 走 LockFileEx，免去对 libc/Win32 的直接依赖。
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)?;
+        if file.try_lock().is_err() {
+            // 诊断用：锁文件存在但拿不到时，把文件年龄一起给出，便于判断「真有 daemon 在跑」还是「残留文件」。
+            let age = std::fs::metadata(&path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.elapsed().ok())
+                .map(|d| d.as_secs());
+            let age_text = match age {
+                Some(secs) => format!("；文件 {secs}s 前创建"),
+                None => String::new(),
+            };
+            return Err(V2Error::Lock(format!(
+                "另一个 v2 daemon 正持有 {}（进程退出会自动释放；若确认没有 daemon 在运行，删除该 .lock 文件后重试）{age_text}",
+                path.display()
+            )));
         }
-        #[cfg(not(unix))]
-        {
-            let file = OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&path)?;
-            Ok(Self {
-                _file: file,
-                path,
-                exclusive_create: true,
-            })
-        }
+        Ok(Self { _file: file, path })
     }
 
     pub fn path(&self) -> &Path {
         &self.path
-    }
-}
-
-impl Drop for LockGuard {
-    fn drop(&mut self) {
-        if self.exclusive_create {
-            let _ = std::fs::remove_file(&self.path);
-        }
     }
 }
 
@@ -778,20 +763,44 @@ mod tests {
         assert_eq!(backoff_delay_sec(99999, 1), 3600);
     }
 
-    #[test]
-    fn lock_is_exclusive_within_process() {
+    fn temp_db_path(tag: &str) -> String {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
-        let db_path = std::env::temp_dir()
-            .join(format!("autobot-v2-lock-{nanos}.sqlite"))
+        std::env::temp_dir()
+            .join(format!("autobot-v2-lock-{tag}-{nanos}.sqlite"))
             .to_string_lossy()
-            .to_string();
-        let first = LockGuard::acquire(&db_path).unwrap();
-        // 同进程内再取同一把 flock 会成功（flock 按 fd 而非进程），因此这里只断言路径稳定。
+            .to_string()
+    }
+
+    #[test]
+    fn lock_is_exclusive_within_process() {
+        let db_path = temp_db_path("excl");
+        let first = LockGuard::acquire(&db_path).expect("first lock");
         assert!(first.path().to_string_lossy().ends_with(".lock"));
+        // 同一进程第二次取锁必须失败（Unix flock 按 open file description、Windows LockFileEx
+        // 按句柄，都不是「同进程可重入」），错误文案给中文下一步。
+        let second = LockGuard::acquire(&db_path);
+        assert!(second.is_err(), "second acquire must fail");
+        let msg = second.err().unwrap().to_string();
+        assert!(msg.contains("另一个 v2 daemon"), "msg={msg}");
         drop(first);
+        // 释放后可再次获取（Drop 不删文件；Windows 上残留 .lock 不应阻塞）。
+        let third = LockGuard::acquire(&db_path).expect("re-acquire after drop");
+        drop(third);
         let _ = std::fs::remove_file(Path::new(&db_path).with_extension("lock"));
+    }
+
+    #[test]
+    fn stale_lock_file_does_not_block_acquire() {
+        let db_path = temp_db_path("stale");
+        let lock_path = Path::new(&db_path).with_extension("lock");
+        // 模拟崩溃残留：文件存在但没有进程持有锁。
+        std::fs::write(&lock_path, b"stale").expect("write stale lock");
+        let guard = LockGuard::acquire(&db_path).expect("acquire over stale file");
+        assert!(guard.path().exists());
+        drop(guard);
+        let _ = std::fs::remove_file(&lock_path);
     }
 }
