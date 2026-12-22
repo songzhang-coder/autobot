@@ -40,7 +40,7 @@ If `cargo` is not on `PATH`, `quickstart.sh` **does not fail**: it skips the `au
 
 # Add the runtime later: download both files for the same version as the gateway
 # (version = "version" in the repo's package.json)
-VER=2.0.0-alpha.2
+VER=2.0.0-alpha.3
 BASE="https://github.com/songzhang-coder/autobot/releases/download/v${VER}"
 mkdir -p .ws-agents/runtime-artifacts && cd .ws-agents/runtime-artifacts
 curl -fsSLO "${BASE}/autoai-runtime-linux-x64"
@@ -56,7 +56,7 @@ chmod +x autoai-runtime-linux-x64
 
 > `v2.0.0-alpha.N` releases ship runtime assets for 5 platforms (`linux-x64` / `linux-arm64` / `darwin-x64` / `darwin-arm64` / `windows-x64.exe`, each with a `.json` manifest; the [Release asset list](https://github.com/songzhang-coder/autobot/releases) is authoritative). If the `curl` above returns 404 for a given release, that release did not attach the platform asset: install Rust 1.96+ and rerun `./scripts/quickstart.sh` to build locally, or start with `--no-runtime` and use a runtime from another machine / an SSH environment. Without a runtime, "Add this machine" returns 404 by design; the gateway itself is still usable.
 >
-> **v2 pre-release trial**: start with [docs/v2-quickstart.md](v2-quickstart.md) (local `--v2-daemon` and gateway node `--v2-node` paths, troubleshooting and alpha boundaries; Chinese). Note that the alpha.2 runtime assets do not yet include v2 features (`--v2-daemon` / `--v2-node` report `unknown argument`); v2-enabled runtime builds are planned from a later alpha (`alpha.3`) — check each Release's asset list and verify on the binary itself.
+> **v2 pre-release trial**: start with [docs/v2-quickstart.md](v2-quickstart.md) (local `--v2-daemon` and gateway node `--v2-node` paths, troubleshooting and alpha boundaries; Chinese). Starting with `v2.0.0-alpha.3`, the runtime assets include v2 features (`--v2-daemon` / `--v2-node` work; alpha.2 and earlier do not) — check each Release's asset list and verify on the binary itself.
 
 ### Option B: Docker Compose
 
@@ -88,7 +88,7 @@ set -a && source .env && set +a
 If you do not want to build locally, download the artifacts for release `vX.Y.Z` from [GitHub Releases](https://github.com/songzhang-coder/autobot/releases):
 
 ```bash
-VER=2.0.0-alpha.2
+VER=2.0.0-alpha.3
 BASE="https://github.com/songzhang-coder/autobot/releases/download/v${VER}"
 curl -fL -O "${BASE}/SHA256SUMS.txt"
 curl -fL -O "${BASE}/autobot-server-linux-x64"

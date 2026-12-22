@@ -3,10 +3,10 @@
 面向第一次跑 v2（runtime 内置常驻 bot）的人：先在 10 分钟内跑起一个本地 bot，再按需接入网关托管。
 背景与协议见 [v2.md](v2.md)、节点部署见 [v2-node.md](v2-node.md)、运维见 [v2-ops.md](v2-ops.md)。
 
-> **alpha 期提示**：v2 分支版本为 `2.0.0-alpha.N`（当前 `2.0.0-alpha.2`），与 main 的稳定线 `v0.2.x` 并行。
-> alpha.2 的 Release 资产含 5 平台 runtime（`linux-x64`/`linux-arm64`/`darwin-x64`/`darwin-arm64`/`windows-x64.exe`，各带 `.json`），
-> 但**该批资产尚未内置 v2 特性**（`--v2-daemon`/`--v2-node` 会报 `unknown argument`）；v2 特性 runtime 自后续 alpha（计划 `alpha.3`）起提供，
-> 请以各次 [Release 资产清单](https://github.com/songzhang-coder/autobot/releases) 与 `--v2-status` 实测为准。急用可先按下面「自编译 runtime」。
+> **alpha 期提示**：v2 分支版本为 `2.0.0-alpha.N`（当前 `2.0.0-alpha.3`），与 main 的稳定线 `v0.2.x` 并行。
+> 自 `v2.0.0-alpha.3` 起，Release 的 5 平台 runtime（`linux-x64`/`linux-arm64`/`darwin-x64`/`darwin-arm64`/`windows-x64.exe`，各带 `.json`）
+> **内置 `v2-bot`/`v2-node` 特性**（alpha.2 及更早资产不含，`--v2-daemon`/`--v2-node` 会报 `unknown argument`）；
+> 请以各次 [Release 资产清单](https://github.com/songzhang-coder/autobot/releases) 与 `--v2-status` 实测为准。急用旧资产可先按下面「自编译 runtime」。
 
 ## 两条路径怎么选
 
@@ -86,7 +86,7 @@ autoai-runtime --v2-doctor --config ~/.config/autobot/v2.json        # 离线自
 ## 排障 5 条
 
 1. **`--v2-daemon`/`--v2-node` 报 `unknown argument` 或没有 runtime**：所用二进制不是带 v2 特性的构建。
-   alpha.2 资产不含 v2 特性——按第一步自编译 `--features headless,v2-bot,v2-node`，或等下个 alpha；`--features headless` 构建只有旧设备能力。
+   alpha.2 及更早资产不含 v2 特性——按第一步自编译 `--features headless,v2-bot,v2-node`，或改用 alpha.3+ 资产；`--features headless` 构建只有旧设备能力。
 2. **token 报错 / `--v2-node` 退出码 2**：检查 `stat -c %a ~/.config/autobot/node.token` 必须为 `600`（其它权限一律拒绝），
    或改用 0600 文件；`--v2-check-config` 摘要 `token=configured|missing`，不要用命令行参数传 token（会进 shell history）。
 3. **`v2-daemon lock busy`（退出码 2）**：同一个 `dbPath` 已有 `--v2-daemon` 在跑（锁文件 `<dbPath>.lock`）；先停掉旧进程，不要手删运行中的锁文件。
