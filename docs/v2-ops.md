@@ -8,7 +8,8 @@
 | 命令 | 用途 | 退出码 |
 |---|---|---|
 | `autoai-runtime --v2-status [--json] [--config PATH]` | 只读运行态摘要（DB/ bots / outbox / 最近唤醒 / 锁 / 配置摘要） | 0 可读；1 配置或 DB 错误 |
-| `autoai-runtime --v2-doctor [--config PATH]` | 离线自检（配置、DB、workspace、curl、LLM、锁） | 0 全 PASS；1 有 FAIL |
+| `autoai-runtime --v2-metrics [--config PATH]` | 输出 Prometheus 0.0.4 文本指标（只读 DB，不建库） | 0 可读；1 配置或 DB 错误 |
+| `autoai-runtime --v2-doctor [--config PATH]` | 离线自检（配置、DB、workspace、curl、LLM、锁、凭据到期（不可测如实标注）、outbox 积压） | 0 全 PASS；1 有 FAIL |
 | `autoai-runtime --v2-selftest --config PATH` | 本地端到端自检（真实调模型一次；需要可用的 OpenAI 兼容端点） | 0 ok；1 失败 |
 | `autoai-runtime --v2-daemon --config PATH` | 前台常驻：同步 bots → 单进程锁 → 孤儿恢复 → 定时调度 | 0 正常；2 锁被占用 |
 | `autoai-runtime --v2-outbox status\|dump\|ack\|prune --config PATH` | 离线发件箱运维 | 0/1/2 |
@@ -64,6 +65,8 @@ daemon 持锁运行中也可读（WAL 模式）。
 | `curl` | 执行 `curl --version` 退出码为 0（缺失/失败 → FAIL；Windows 用 `curl.exe` 由 PATH 解析） |
 | `llm` | `llm.baseUrl` 为 `http(s)://` 且主机非空、`llm.model` 非空（不实际调用模型） |
 | `lock` | 只读检查 `<dbPath>.lock` 是否存在（信息项；**不取锁**） |
+| `credentialExpiry` | 凭据到期检查：当前节点 token 是不透明随机串、provider key 只存密文、mTLS 证书属 S1 未引入，均无到期元数据 → 输出 `not measurable yet (no expiry metadata)` 并 PASS（不伪造剩余天数；S1/S6 引入到期元数据后再改为实测） |
+| `outboxBacklog` | 只读统计本地 outbox：`pending <= 100` PASS；`pending > 100` FAIL（与 §6 告警规则同阈值 `OUTBOX_BACKLOG_THRESHOLD=100`）；DB 未初始化视为 0 |
 
 全 PASS 退出 0；任一 FAIL 退出 1。配置解析失败时只输出 `[FAIL] config: <错误>` 并退出 1。
 注意：以 root 运行时只读目录仍可能可写，`workspace` FAIL 用例在非 root 环境下更可靠。
@@ -94,3 +97,119 @@ daemon 持锁运行中也可读（WAL 模式）。
 4. 需要给自动化平台采集日志时加 `--v2-log-json`，按 `phase`/`errorCode`/`wake` 过滤。
 
 以上命令都不需要网关、PG 或网络（`--v2-selftest` 需要可达的模型端点）。
+
+
+## 6. 指标与告警（M5.2 / S5）
+
+### 6.1 网关 `/metrics`（默认关闭）
+
+- **默认不注册**：只有在显式设置 `WS_METRICS_TOKEN`（非空）时，才在网关主 mux 注册 `GET/HEAD /metrics`。
+  未设置时该路径走静态/默认 404（**不会**意外暴露指标）。
+- **鉴权**：`Authorization: Bearer <WS_METRICS_TOKEN>`（前缀大小写不敏感，token 用常量时间比较）；
+  缺失或错误 → `401` + `WWW-Authenticate: Bearer realm="metrics"`；非 `GET/HEAD` → `405` + `Allow: GET, HEAD`。
+- **仅本机/内网**：可选 `WS_METRICS_ADDR` 另起一个只挂 `/metrics` 的独立 listener（不影响主端口），
+  例如 `127.0.0.1:19090`。安全口径：
+  - 地址是 loopback（`127.0.0.1` / `localhost` / `::1`）时可不设 token（仅本机可访问）；
+  - 非 loopback 地址必须同时设置 `WS_METRICS_TOKEN`，否则拒绝启动该 listener 并打印 warning；
+  - 不要把 `/metrics` 反代到公网；主 mux 挂载方式始终要求 Bearer token。
+- 响应头：`Content-Type: text/plain; version=0.0.4; charset=utf-8`、`Cache-Control: no-store`。
+- 不引入 `prometheus/client_golang`，文本由 `apps/server/internal/nodes/metrics.go` 手写（零新依赖）。
+
+### 6.2 网关指标清单（8 条，前缀 `autobot_v2_node_`）
+
+| 指标 | 类型 | 标签 | 说明 / 基数控制 |
+|---|---|---|---|
+| `autobot_v2_node_connections` | gauge | `platform` | 当前在线节点数，按 `runtime_nodes.platform` 分组（空平台归 `unknown`，每平台一条，枚举基数可控） |
+| `autobot_v2_node_turns_total` | counter | `status` | `terminal/turn.terminal` 事件按 status 计数；白名单 `ok/failed/cancelled/duplicate/timeout`，其余折为 `other`；0 也输出样本 |
+| `autobot_v2_node_events_total` | counter | `kind`,`type` | `v2_node_events` 行数；`kind ∈ snapshot/delta/terminal`、`type ∈ item.started/item.delta/item.completed/turn.terminal`，未知折 `other`；4 个规范组合即使 0 也输出（序列连续） |
+| `autobot_v2_node_event_lag_seconds` | gauge | `bot_id` | `now() - max(created_at)`；**只取最近 24h 有事件的 bot，按最新事件时间倒序 top‑20**（默认基数上限 20；无样本表示近 24h 无事件，不告警） |
+| `autobot_v2_node_outbox_pending` | gauge | `status` | `node_outbox` 按状态计数，固定输出 `pending`/`delivered`（0 也输出） |
+| `autobot_v2_node_rate_limited_total` | counter | — | 节点 WS 帧限流拒绝次数累计（进程内原子计数，重启归零） |
+| `autobot_v2_node_permission_pending` | gauge | — | `v2_node_permission_requests` 中 `status='pending'` 条数 |
+| `autobot_v2_node_relay_pending` | gauge | `status` | 渠道 ingress relay 待完成条数（`v2_channel_messages.direction='in' AND status='accepted'`，当前固定 `status="accepted"`） |
+
+### 6.3 runtime `--v2-metrics` 指标（前缀 `autobot_v2_runtime_`，均为 gauge）
+
+`--v2-metrics --config PATH` 把只读摘要渲染成 Prometheus 0.0.4 文本打印到 stdout（不监听端口，符合 D4；
+可用 cron / systemd timer 落到 node_exporter textfile 目录）：
+
+| 指标 | 标签 | 说明 |
+|---|---|---|
+| `autobot_v2_runtime_schema_version` | — | 本地 SQLite schemaVersion（库未初始化输出 0） |
+| `autobot_v2_runtime_bots` | `enabled="true\|false"` | 配置中的本地 bot 数 |
+| `autobot_v2_runtime_sessions` | — | 本地 sessions 数 |
+| `autobot_v2_runtime_messages` | — | 本地 messages 数 |
+| `autobot_v2_runtime_outbox_messages` | `status="pending\|sent\|failed"` | 本地 outbox 行数 |
+| `autobot_v2_runtime_wake_runs` | — | wake_runs 行数 |
+| `autobot_v2_runtime_next_wake_timestamp_seconds` | — | 最早下次唤醒 Unix 时间戳（无则 0） |
+| `autobot_v2_runtime_lock_present` | — | `<dbPath>.lock` 是否存在（1/0） |
+
+### 6.4 告警规则（4 条，PromQL 示例）
+
+```yaml
+groups:
+  - name: autobot-v2-node
+    rules:
+      # 1) 节点连接掉线 > 5min：在线连接总数为 0 持续 5 分钟
+      - alert: AutobotV2NodeOffline
+        expr: sum(autobot_v2_node_connections) == 0
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "v2 节点全部离线超过 5 分钟"
+
+      # 2) 事件延迟 > 60s：任一 bot 最新事件距今超过 60 秒（连续 1 分钟）
+      - alert: AutobotV2EventLagHigh
+        expr: autobot_v2_node_event_lag_seconds > 60
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "bot {{ $labels.bot_id }} 事件延迟 {{ $value }}s (>60s)"
+
+      # 3) outbox pending > 100：网关未投递积压（持续 5 分钟）
+      - alert: AutobotV2OutboxBacklog
+        expr: sum(autobot_v2_node_outbox_pending{status="pending"}) > 100
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "节点 outbox pending 积压 {{ $value }} (>100)"
+
+      # 4) 限流 > 10/min：1 分钟内限流拒绝增量超过 10（持续 1 分钟）
+      - alert: AutobotV2RateLimitedHigh
+        expr: sum(increase(autobot_v2_node_rate_limited_total[1m])) > 10
+        for: 1m
+        labels: { severity: warning }
+        annotations:
+          summary: "节点 WS 限流 {{ $value }}/min (>10/min)"
+```
+
+runtime 侧可用同样思路补本地积压告警：
+`autobot_v2_runtime_outbox_messages{status="pending"} > 100`（与 `--v2-doctor outboxBacklog` 阈值一致）。
+
+### 6.5 采集示例
+
+```bash
+# 主端口方式（需 WS_METRICS_TOKEN；值从服务端环境读取，不要写进 shell 历史）
+curl -fsS -H "Authorization: Bearer $WS_METRICS_TOKEN" \
+  http://127.0.0.1:18080/metrics | grep -c '^autobot_v2_node_'   # 期望 >= 8
+
+# 独立 loopback listener 方式（未设 token 时仅本机可读）
+curl -fsS http://127.0.0.1:19090/metrics | head
+
+# Prometheus scrape 配置
+# scrape_configs:
+#   - job_name: autobot-v2-gateway
+#     metrics_path: /metrics
+#     scheme: http
+#     bearer_token_file: /etc/prometheus/autobot-metrics-token   # 内容为 WS_METRICS_TOKEN，权限 0600
+#     static_configs:
+#       - targets: ['127.0.0.1:19090']
+
+# runtime：由 systemd timer / cron 每分钟写入 textfile 供 node_exporter 读取
+# * * * * * autoai-runtime --v2-metrics --config ~/.autoai/v2.json \
+#   > /var/lib/node_exporter/textfile_collector/autobot_v2_runtime.prom.tmp && \
+#   mv /var/lib/node_exporter/textfile_collector/autobot_v2_runtime.prom{.tmp,}
+```
+
+- 令牌/密钥不要打进日志或命令行发布物；`--v2-metrics` 与 `/metrics` 输出都不含 token、`apiKey`、`sk-`、`enc:v1:`。
+- 抓取失败（401/404）先确认 `WS_METRICS_TOKEN` 是否在网关进程环境中设置，或改用本地 `--v2-metrics` 排查。

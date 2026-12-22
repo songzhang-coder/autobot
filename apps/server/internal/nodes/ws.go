@@ -358,6 +358,7 @@ func (m *Module) readLoop(wc *wsConn, nodeID string) {
 		}
 		if !limiter.allow() {
 			// 超限帧不入业务处理：回 node.reject{rate_limited} + 审计（30s 去重）+ 1008 关闭。
+			m.rateLimitedTotal.Add(1)
 			m.sendReject(wc, nodeID, "rate_limited", "rate limit exceeded", nil)
 			m.auditRateLimited(nodeID)
 			m.finishConnection(nodeID, wc, closePolicyViolation, closeReasonRateLimited)

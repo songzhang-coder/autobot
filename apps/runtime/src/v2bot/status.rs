@@ -331,6 +331,118 @@ pub fn collect_status(config_path: &str, cfg: &V2BotConfig) -> V2Result<StatusRe
     Ok(report)
 }
 
+/// `--v2-metrics` 的 Prometheus 文本（0.0.4 格式，纯手写，零依赖）。
+///
+/// 只输出本地库读数与配置开关，不包含任何凭据/路径；DB 未初始化时输出全 0 样本。
+pub fn render_metrics(report: &StatusReport) -> String {
+    fn header(out: &mut String, name: &str, help: &str, typ: &str) {
+        out.push_str(&format!("# HELP {name} {help}\n# TYPE {name} {typ}\n"));
+    }
+    let mut out = String::new();
+    header(
+        &mut out,
+        "autobot_v2_runtime_schema_version",
+        "Local runtime sqlite schema version (0 when db not initialized).",
+        "gauge",
+    );
+    out.push_str(&format!(
+        "autobot_v2_runtime_schema_version {}\n",
+        report.schema_version
+    ));
+
+    let enabled = report.bots.iter().filter(|b| b.enabled).count();
+    let disabled = report.bots.len().saturating_sub(enabled);
+    header(
+        &mut out,
+        "autobot_v2_runtime_bots",
+        "Configured local bots by enabled state.",
+        "gauge",
+    );
+    out.push_str(&format!(
+        "autobot_v2_runtime_bots{{enabled=\"true\"}} {enabled}\n"
+    ));
+    out.push_str(&format!(
+        "autobot_v2_runtime_bots{{enabled=\"false\"}} {disabled}\n"
+    ));
+
+    header(
+        &mut out,
+        "autobot_v2_runtime_sessions",
+        "Local sessions count.",
+        "gauge",
+    );
+    out.push_str(&format!(
+        "autobot_v2_runtime_sessions {}\n",
+        report.counts.sessions
+    ));
+    header(
+        &mut out,
+        "autobot_v2_runtime_messages",
+        "Local messages count.",
+        "gauge",
+    );
+    out.push_str(&format!(
+        "autobot_v2_runtime_messages {}\n",
+        report.counts.messages
+    ));
+
+    header(
+        &mut out,
+        "autobot_v2_runtime_outbox_messages",
+        "Local outbox message rows by status.",
+        "gauge",
+    );
+    for (status, value) in [
+        ("pending", report.outbox.pending),
+        ("sent", report.outbox.sent),
+        ("failed", report.outbox.failed),
+    ] {
+        out.push_str(&format!(
+            "autobot_v2_runtime_outbox_messages{{status=\"{status}\"}} {value}\n"
+        ));
+    }
+
+    header(
+        &mut out,
+        "autobot_v2_runtime_wake_runs",
+        "Local wake run rows.",
+        "gauge",
+    );
+    out.push_str(&format!(
+        "autobot_v2_runtime_wake_runs {}\n",
+        report.counts.wake_runs
+    ));
+
+    header(
+        &mut out,
+        "autobot_v2_runtime_next_wake_timestamp_seconds",
+        "Earliest scheduled next wake unix timestamp (0 when none).",
+        "gauge",
+    );
+    out.push_str(&format!(
+        "autobot_v2_runtime_next_wake_timestamp_seconds {}\n",
+        report.next_wake_at.unwrap_or(0)
+    ));
+
+    header(
+        &mut out,
+        "autobot_v2_runtime_lock_present",
+        "Whether the daemon lock file exists (1/0).",
+        "gauge",
+    );
+    out.push_str(&format!(
+        "autobot_v2_runtime_lock_present {}\n",
+        if report.lock_present { 1 } else { 0 }
+    ));
+    out
+}
+
+/// 只读采集并渲染 Prometheus 文本（等价 `collect_status` + `render_metrics`）。
+pub fn collect_metrics(config_path: &str, cfg: &V2BotConfig) -> V2Result<String> {
+    let report = collect_status(config_path, cfg)?;
+    Ok(render_metrics(&report))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorCheck {
     pub name: &'static str,
@@ -541,8 +653,74 @@ fn check_lock(db_path: &str) -> DoctorCheck {
     }
 }
 
+fn check_credential_expiry(cfg: &V2BotConfig, db_path: &str) -> DoctorCheck {
+    let node_token = cfg.node.read_token().ok().flatten().is_some();
+    let mut providers = String::from("?");
+    if db_path != ":memory:" && Path::new(db_path).exists() {
+        if let Ok(db) = Db::open_readonly(db_path) {
+            if let Ok(ids) = db.provider_ids(false) {
+                providers = ids.len().to_string();
+            }
+        }
+    }
+    // 当前凭据格式都没有到期元数据：节点 token 是不透明随机串、provider key 只存密文、
+    // mTLS 客户端证书属 S1 尚未引入。如实输出「不可测」，不伪造剩余天数。
+    DoctorCheck {
+        name: "credentialExpiry",
+        ok: true,
+        detail: format!(
+            "not measurable yet (no expiry metadata): nodeToken={} providers={} mtls=not-implemented",
+            if node_token { "configured" } else { "missing" },
+            providers
+        ),
+    }
+}
+
+/// outbox 积压告警阈值（与 `docs/v2-ops.md` 告警规则「outbox pending > 100」一致）。
+pub const OUTBOX_BACKLOG_THRESHOLD: i64 = 100;
+
+fn check_outbox_backlog(db_path: &str) -> DoctorCheck {
+    if db_path == ":memory:" {
+        return DoctorCheck {
+            name: "outboxBacklog",
+            ok: true,
+            detail: "in-memory db (nothing to inspect)".into(),
+        };
+    }
+    if !Path::new(db_path).exists() {
+        return DoctorCheck {
+            name: "outboxBacklog",
+            ok: true,
+            detail: format!("{db_path} not initialized yet (backlog=0)"),
+        };
+    }
+    match Db::open_readonly(db_path) {
+        Ok(db) => match db.outbox_summary() {
+            Ok(counts) => DoctorCheck {
+                name: "outboxBacklog",
+                ok: counts.pending <= OUTBOX_BACKLOG_THRESHOLD,
+                detail: format!(
+                    "pending={} sent={} failed={} threshold={}",
+                    counts.pending, counts.sent, counts.failed, OUTBOX_BACKLOG_THRESHOLD
+                ),
+            },
+            Err(err) => DoctorCheck {
+                name: "outboxBacklog",
+                ok: false,
+                detail: format!("read outbox summary failed: {err}"),
+            },
+        },
+        Err(err) => DoctorCheck {
+            name: "outboxBacklog",
+            ok: false,
+            detail: format!("open_readonly failed: {err}"),
+        },
+    }
+}
+
 /// 离线自检：配置解析、DB 只读打开+迁移版本、workspace 可写、`curl --version`、
-/// LLM URL/model 非空、锁文件状态。不取锁、不写 DB、不调用模型。
+/// LLM URL/model 非空、锁文件状态、credentialExpiry（不可测时如实标注）、outbox 积压。
+/// 不取锁、不写 DB、不调用模型。
 pub fn doctor(config_path: &Path) -> DoctorReport {
     let mut checks = Vec::new();
     match V2BotConfig::load_from_file_lenient(config_path, false) {
@@ -557,6 +735,8 @@ pub fn doctor(config_path: &Path) -> DoctorReport {
             checks.push(check_curl());
             checks.push(check_llm(&cfg));
             checks.push(check_lock(&cfg.db_path));
+            checks.push(check_credential_expiry(&cfg, &cfg.db_path));
+            checks.push(check_outbox_backlog(&cfg.db_path));
         }
         Ok(None) => checks.push(DoctorCheck {
             name: "config",

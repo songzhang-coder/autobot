@@ -559,7 +559,8 @@ fn print_usage() {
     eprintln!("  --v2-outbox status|dump|ack|prune --config PATH [--limit N] [--status S] [--ids a,b]  离线发件箱状态/导出/确认/裁剪");
     eprintln!("  --v2-sessions [--bot ID] [--json] [--config PATH]  列出本地会话（只读 DB；库不存在输出空列表/退出 0）");
     eprintln!("  --v2-status [--json] [--config PATH]  只读运行态摘要（不启动调度、不取锁、不写 DB）");
-    eprintln!("  --v2-doctor [--config PATH]  离线自检（配置/DB/workspace/curl/LLM/锁），全 PASS 退出 0，否则 1");
+    eprintln!("  --v2-metrics [--config PATH]  输出 Prometheus 文本指标（只读 DB，供抓取/落盘）");
+    eprintln!("  --v2-doctor [--config PATH]  离线自检（配置/DB/workspace/curl/LLM/锁/凭据到期/outbox 积压），全 PASS 退出 0，否则 1");
     eprintln!("  --v2-log-json  把 v2bot 唤醒日志输出为单行 JSON（等价 v2bot.logJson=true；不打印密钥）");
   }
   #[cfg(feature = "v2-node")]
@@ -623,7 +624,7 @@ fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
       }
       #[cfg(feature = "v2-bot")]
       "--v2-init" | "--v2-check-config" | "--v2-daemon" | "--v2-sessions" | "--v2-status"
-      | "--v2-doctor" => {
+      | "--v2-metrics" | "--v2-doctor" => {
         out.command = Some(arg.to_string());
       }
       #[cfg(feature = "v2-node")]
@@ -831,6 +832,34 @@ fn dispatch_status(cli: &CliOptions) -> ! {
     }
     Err(err) => {
       eprintln!("autoai-runtime: --v2-status 读取本地库失败: {err}");
+      std::process::exit(1);
+    }
+  }
+}
+
+#[cfg(feature = "v2-bot")]
+fn dispatch_metrics(cli: &CliOptions) -> ! {
+  use autoai_runtime::v2bot::{config::V2BotConfig, status};
+
+  let path = config_path(cli);
+  let cfg = match V2BotConfig::load_from_file_lenient(&path, false) {
+    Ok(Some(cfg)) => cfg,
+    Ok(None) => {
+      eprintln!("autoai-runtime: --v2-metrics 配置缺少 v2bot 段: {}", path.display());
+      std::process::exit(1);
+    }
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-metrics 读取配置失败: {err}");
+      std::process::exit(1);
+    }
+  };
+  match status::collect_metrics(&path.to_string_lossy(), &cfg) {
+    Ok(text) => {
+      print!("{text}");
+      std::process::exit(0);
+    }
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-metrics 读取本地库失败: {err}");
       std::process::exit(1);
     }
   }
@@ -1110,6 +1139,10 @@ fn dispatch_cli(command: &str, cli: &CliOptions) -> ! {
     #[cfg(feature = "v2-bot")]
     "--v2-status" => {
       dispatch_status(cli);
+    }
+    #[cfg(feature = "v2-bot")]
+    "--v2-metrics" => {
+      dispatch_metrics(cli);
     }
     #[cfg(feature = "v2-bot")]
     "--v2-doctor" => {
@@ -1471,6 +1504,8 @@ mod tests {
     assert!(cli.sessions_json);
     let cli = parse_cli(&args(&["--v2-doctor", "--config", "/tmp/c.json"])).unwrap();
     assert_eq!(cli.command.as_deref(), Some("--v2-doctor"));
+    let cli = parse_cli(&args(&["--v2-metrics", "--config", "/tmp/c.json"])).unwrap();
+    assert_eq!(cli.command.as_deref(), Some("--v2-metrics"));
     let cli = parse_cli(&args(&["--v2-selftest", "--v2-log-json", "--config", "/tmp/c.json"])).unwrap();
     assert_eq!(cli.command.as_deref(), Some("--v2-selftest"));
     assert!(cli.log_json);
@@ -1497,7 +1532,13 @@ mod tests {
   #[test]
   fn v2_status_doctor_log_json_are_unknown_without_v2_feature() {
     let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    for flag in ["--v2-status", "--v2-doctor", "--v2-log-json", "--v2-sessions"] {
+    for flag in [
+      "--v2-status",
+      "--v2-metrics",
+      "--v2-doctor",
+      "--v2-log-json",
+      "--v2-sessions",
+    ] {
       let err = parse_cli(&args(&[flag])).unwrap_err();
       assert!(err.contains("unknown argument"), "{flag}: {err}");
     }

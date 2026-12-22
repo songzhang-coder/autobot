@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"autoai/agent/internal/access"
@@ -62,6 +63,8 @@ type Module struct {
 	permissionSink PermissionSink
 	// rateAudit 是 node.rate_limited 审计的 30s 去重状态（每连接限流共用）。
 	rateAudit rateLimitAuditState
+	// rateLimitedTotal 是逐帧限流拒绝次数（M5.2 /metrics autobot_v2_node_rate_limited_total）。
+	rateLimitedTotal atomic.Uint64
 	// 后台任务生命周期（M4.6）：Stop 关闭 ticker 并等待 goroutine 退出。
 	backgroundMu     sync.Mutex
 	backgroundCancel context.CancelFunc

@@ -45,7 +45,7 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 
 // skipStaticForPath 让 WebSocket 与 API 走 mux，避免 dist 里同名文件抢走握手。
 func skipStaticForPath(pathname string) bool {
-	return pathname == "/ws" || strings.HasPrefix(pathname, "/ws/") || pathname == "/api" || strings.HasPrefix(pathname, "/api/")
+	return pathname == "/ws" || strings.HasPrefix(pathname, "/ws/") || pathname == "/api" || strings.HasPrefix(pathname, "/api/") || pathname == "/metrics"
 }
 
 // tryStatic 按优先级返回前端静态资源；SPA 路由在无实体文件时回退 index.html。
