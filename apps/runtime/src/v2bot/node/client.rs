@@ -56,10 +56,27 @@ impl std::fmt::Display for NodeError {
                 reason,
                 supported_versions,
                 message,
-            } => write!(
-                f,
-                "node rejected: reason={reason} supportedVersions={supported_versions:?} message={message}"
-            ),
+            } => {
+                let base = format!(
+                    "node rejected: reason={reason} supportedVersions={supported_versions:?} message={message}"
+                );
+                if matches!(
+                    reason.as_str(),
+                    "certificate_required"
+                        | "certificate_expired"
+                        | "certificate_invalid"
+                        | "node_mismatch"
+                ) {
+                    write!(
+                        f,
+                        "{base}（{}: {}）",
+                        reason,
+                        super::tls::tls_error_text(reason)
+                    )
+                } else {
+                    write!(f, "{base}")
+                }
+            }
             NodeError::Closed { code, reason } => match code {
                 Some(code) => write!(f, "node closed: code={code} reason={reason}"),
                 None => write!(f, "node closed: reason={reason}"),

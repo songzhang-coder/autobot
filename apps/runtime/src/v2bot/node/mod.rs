@@ -9,6 +9,7 @@ pub mod permission;
 pub mod provider;
 pub mod state;
 pub mod sync;
+pub mod tls;
 pub mod transport;
 pub mod turn_handler;
 
@@ -32,6 +33,10 @@ pub use state::{
 pub use sync::{
     build_sync_pushes, handle_sync_ack, pending_turn_events, AckOutcome, SyncTracker,
     SYNC_PUSH_MAX_EVENTS, SYNC_RETRY_AFTER,
+};
+pub use tls::{
+    build_client_config, cert_expiry, classify_tls_error, guard_transport, node_error_text,
+    normalize_mode, tls_connect_error, tls_error_text, CertExpiry,
 };
 pub use transport::{Transport, WsConnector, WsTransport};
 pub use turn_handler::{

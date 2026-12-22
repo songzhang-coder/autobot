@@ -109,7 +109,7 @@
 
 | 项 | 状态 | 说明 / 后续 |
 |---|---|---|
-| mTLS（双向 TLS） | **未做** | 当前节点身份仅凭 Bearer token；生产必须 `wss://`（反代/网关 TLS），并定期轮换/吊销 token。可选后续：节点客户端证书或 token + mTLS 双因子 |
+| mTLS（双向 TLS） | **已实现（M5.3 / S1）** | 网关可选独立 TLS 监听（只挂 `/ws/v2/node`，默认 `127.0.0.1:18443`）：`WS_V2_NODE_TLS_MODE=off\|optional\|required`（默认 `off`，无 TLS 路径完全兼容）；`required` 下无客户端证书 `403 client_certificate_required`，证书 nodeId 与 `hello.nodeId` 不一致 `node_mismatch` 并写 `node.tls_rejected` 审计，通过后写含 `sha256:` 指纹的 `node.tls_identity`。CA 两条路径：内置自签（`agent-go ca init\|issue\|show`；CA 10 年、叶子默认 90 天、剩 <14 天 `--v2-doctor` 判 FAIL）或运维自备 CA（`caFile`/`certFile`/`keyFile`）。runtime 用 rustls 校验 CA，错误映射中文下一步。**残余**：未做证书自动轮换、CRL/OCSP 吊销、热加载、Windows 证书存储导入；`required` 强制切换计划在 `v2.0.0` 前 |
 | 服务端逐帧限流 | **已实现（M4.6）** | 每连接令牌桶（`apps/server/internal/nodes/ratelimit.go`）：速率 `WS_NODE_RATE_LIMIT_PER_SEC`（默认 50 帧/秒）、容量 `max(rate,10)`、可注入时钟；超限回 `node.reject{code:"rate_limited",reason:"rate_limited"}` 并以 `1008` 关闭，`node.rate_limited` 审计每节点 30s 一条（只含 `nodeId`/`count`）。未做：每节点连接数上限（当前仍为单节点单连接 `4001 replaced`） |
 | token 轮换自动化 | 手工 | 提供 API（轮换/吊销/过期），未做自动轮换或提前提醒；**M4.6 已补过期 token 后台吊销**（`WS_NODE_TOKEN_SWEEP_SEC`，默认 300s 置 `revoked_at` 并 `4002` 踢连接），建议运维仍周期轮换 |
 | Windows 文件权限/锁差异 | 已知差异 | `tokenFile` 的 0600 权限校验仅 `#[cfg(unix)]`；Windows 依赖用户目录 ACL，未做等价的权限拒绝，也未在 Windows 实机跑 `--v2-node` 端到端；本地 SQLite 锁/单实例语义与 Unix 一致但未做跨平台验收 |
@@ -154,3 +154,25 @@
   跨机房/公网丢包注入、事件保留期压缩归档、真实 IM 插件联调与富媒体、每节点连接数上限。
 - 本片未改产品代码（仅 chaos 脚本、`WS_NODE_LEASE_SEC` 可配置化与文档/CI 语法检查）；chaos 证据目录
   `/home/autoai/v2-m4-evidence/chaos-*/` 扫描 token/provider key/本地兜底 key 明文与厂商密钥前缀 **0 命中**。
+
+## 9. M5.3 增量（S1 节点 mTLS 与客户端证书）
+
+- **网关**：`apps/server/internal/nodes/mtls.go` 新建，独立 `net.Listen` + `tls.NewListener` + 只挂 `/ws/v2/node`
+  的 mux，默认 `127.0.0.1:18443`；`off` 不监听（保持 v0.2.x/既有 v2 行为），`optional` 用
+  `tls.VerifyClientCertIfGiven`，`required` 用 `tls.RequireAndVerifyClientCert`。证书 nodeId 提取顺序
+  SAN URI（`spiffe://autobot/node/<id>`、`urn:autobot:node:<id>`）→ SAN DNS（`rt-*`）→ CN（`rt-*`）。
+- **审计**：`node.tls_rejected`（`code=client_certificate_required|certificate_invalid|node_mismatch`）与
+  `node.tls_identity`（`fingerprint=sha256:<DER hex>`、`subject`）只写元数据，**不含**证书 PEM 与私钥。
+- **自签 CA**：`apps/server/internal/nodes/ca.go`，ECDSA P-256；CA 默认 10 年、叶子默认 90 天
+  （`--days` 可改）；`agent-go ca init|show|issue` 产物权限 0600（`ca-key.pem`/`*-key.pem`），
+  `ca show` 输出 `subject/nodeId/notAfter/daysLeft/status=OK|WARN|EXPIRED`（14 天阈值）。
+- **runtime**：`src/v2bot/node/tls.rs` 用 rustls 0.23（`aws_lc_rs` provider）+ `x509-parser` 0.16 解析到期；
+  `guard_transport` 在 `required` 下拒绝非回环 `ws://`（`insecure_transport`）；`optional` 允许只配 `caFile`
+  不带客户端证书（灰度）；`status.rs` 的 `--v2-doctor credentialExpiry` 从「不可测」改为实测
+  （`certNodeId`/`daysLeft`/`status`），到期或剩余 <14 天判 FAIL。
+- **验收**：Go `internal/nodes/mtls_test.go`（M1–M7，自签夹具全离线）；Rust `tests/v2bot_node_tls.rs`（T1–T6，
+  含 `--v2-doctor` 过期/有效两态）；`scripts/v2-node-e2e.sh` §11.3 在真实 PG/网关/runtime/mock 上实测
+  `required` 上线、`node_mismatch` 拒绝与审计、`sha256:` 指纹审计、`insecure_transport`、缺证书护栏、
+  `optional` 仅 CA 上线（本轮 334 PASS / 0 FAIL，其中 M5.3 断言 30 条）。
+- **未做**（如实记录）：真实公网 CA / 企业 PKI 联调、Windows 证书存储、证书热加载与自动轮换、
+  CRL/OCSP 吊销检查、网关侧证书 CRL 分发；`WS_V2_NODE_TLS_MODE=required` 作为默认值计划在 `v2.0.0` 前完成。

@@ -57,6 +57,16 @@ type Config struct {
 	V2NodePermissionSweepSec int
 	// V2NodeTokenSweepSec 过期 token 吊销扫描间隔秒（WS_NODE_TOKEN_SWEEP_SEC，默认 300）。
 	V2NodeTokenSweepSec int
+	// V2NodeTLSMode 节点 mTLS 模式（WS_V2_NODE_TLS_MODE=off|optional|required，默认 off；非法值回退 off）。
+	V2NodeTLSMode string
+	// V2NodeTLSCertFile 节点 mTLS 服务端证书（WS_V2_NODE_TLS_CERT_FILE）。
+	V2NodeTLSCertFile string
+	// V2NodeTLSKeyFile 节点 mTLS 服务端私钥（WS_V2_NODE_TLS_KEY_FILE）。
+	V2NodeTLSKeyFile string
+	// V2NodeTLSClientCAFile 校验客户端证书的 CA（WS_V2_NODE_TLS_CLIENT_CA_FILE；自签或运维自备）。
+	V2NodeTLSClientCAFile string
+	// V2NodeTLSListen 节点 mTLS 独立监听地址（WS_V2_NODE_TLS_LISTEN，默认 127.0.0.1:18443）。
+	V2NodeTLSListen string
 	// V2ChannelTimeoutSec 渠道 relay 入站待终态超时秒（WS_V2_CHANNEL_TIMEOUT_SEC，默认 600）。
 	V2ChannelTimeoutSec int
 	// MetricsToken 非空时在主网关注册 /metrics 并要求 Authorization: Bearer <token>（WS_METRICS_TOKEN；默认空=不注册）。
@@ -75,6 +85,18 @@ type Model struct {
 }
 
 // Load 从环境变量读取服务配置，并为本地开发提供确定性的默认值。
+// normalizeNodeTLSMode 归一化节点 mTLS 模式（与 nodes.NormalizeTLSMode 口径一致；非法值回退 off）。
+func normalizeNodeTLSMode(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "optional":
+		return "optional"
+	case "required":
+		return "required"
+	default:
+		return "off"
+	}
+}
+
 func Load() Config {
 	root := absPath(firstNonEmpty(os.Getenv("WS_AGENTS_ROOT"), ".ws-agents"))
 	// 前端静态目录外置：必须配置 WS_STATIC_DIR（本机开发常指向仓库 dist/web）。
@@ -104,6 +126,11 @@ func Load() Config {
 		V2NodeOutboxRetentionDays: parseNonNegativeInt(os.Getenv("WS_NODE_OUTBOX_RETENTION_DAYS"), 7),
 		V2NodePermissionSweepSec:  parseNonNegativeInt(os.Getenv("WS_NODE_PERMISSION_SWEEP_SEC"), 5),
 		V2NodeTokenSweepSec:       parseNonNegativeInt(os.Getenv("WS_NODE_TOKEN_SWEEP_SEC"), 300),
+		V2NodeTLSMode:             normalizeNodeTLSMode(os.Getenv("WS_V2_NODE_TLS_MODE")),
+		V2NodeTLSCertFile:         strings.TrimSpace(os.Getenv("WS_V2_NODE_TLS_CERT_FILE")),
+		V2NodeTLSKeyFile:          strings.TrimSpace(os.Getenv("WS_V2_NODE_TLS_KEY_FILE")),
+		V2NodeTLSClientCAFile:     strings.TrimSpace(os.Getenv("WS_V2_NODE_TLS_CLIENT_CA_FILE")),
+		V2NodeTLSListen:           strings.TrimSpace(os.Getenv("WS_V2_NODE_TLS_LISTEN")),
 		V2ChannelTimeoutSec:       parseNonNegativeInt(os.Getenv("WS_V2_CHANNEL_TIMEOUT_SEC"), 600),
 		MetricsToken:              strings.TrimSpace(os.Getenv("WS_METRICS_TOKEN")),
 		MetricsAddr:               strings.TrimSpace(os.Getenv("WS_METRICS_ADDR")),

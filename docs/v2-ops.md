@@ -9,7 +9,7 @@
 |---|---|---|
 | `autoai-runtime --v2-status [--json] [--config PATH]` | 只读运行态摘要（DB/ bots / outbox / 最近唤醒 / 锁 / 配置摘要） | 0 可读；1 配置或 DB 错误 |
 | `autoai-runtime --v2-metrics [--config PATH]` | 输出 Prometheus 0.0.4 文本指标（只读 DB，不建库） | 0 可读；1 配置或 DB 错误 |
-| `autoai-runtime --v2-doctor [--config PATH]` | 离线自检（配置、DB、workspace、curl、LLM、锁、凭据到期（不可测如实标注）、outbox 积压） | 0 全 PASS；1 有 FAIL |
+| `autoai-runtime --v2-doctor [--config PATH]` | 离线自检（配置、DB、workspace、curl、LLM、锁、凭据到期（含 mTLS 证书 14 天告警）、outbox 积压） | 0 全 PASS；1 有 FAIL |
 | `autoai-runtime --v2-selftest --config PATH` | 本地端到端自检（真实调模型一次；需要可用的 OpenAI 兼容端点） | 0 ok；1 失败 |
 | `autoai-runtime --v2-daemon --config PATH` | 前台常驻：同步 bots → 单进程锁 → 孤儿恢复 → 定时调度 | 0 正常；2 锁被占用 |
 | `autoai-runtime --v2-outbox status\|dump\|ack\|prune --config PATH` | 离线发件箱运维 | 0/1/2 |
@@ -65,7 +65,7 @@ daemon 持锁运行中也可读（WAL 模式）。
 | `curl` | 执行 `curl --version` 退出码为 0（缺失/失败 → FAIL；Windows 用 `curl.exe` 由 PATH 解析） |
 | `llm` | `llm.baseUrl` 为 `http(s)://` 且主机非空、`llm.model` 非空（不实际调用模型） |
 | `lock` | 只读检查 `<dbPath>.lock` 是否存在（信息项；**不取锁**） |
-| `credentialExpiry` | 凭据到期检查：当前节点 token 是不透明随机串、provider key 只存密文、mTLS 证书属 S1 未引入，均无到期元数据 → 输出 `not measurable yet (no expiry metadata)` 并 PASS（不伪造剩余天数；S1/S6 引入到期元数据后再改为实测） |
+| `credentialExpiry` | 凭据到期检查：节点 token 是不透明随机串、provider key 只存密文（均无到期元数据，只计数）；**mTLS 客户端证书（M5.3 / S1 起）实测**：`node.tls.mode=off` 输出 `mtls=off` 并 PASS；`optional` 未配 `certFile` 输出 `mtls=optional (certFile not configured; token-only)` 并 PASS；`required` 未配 `certFile` FAIL（`certificate_required`）；配了 `certFile` 则解析 PEM 输出 `mtls=<mode> certNodeId=<id> daysLeft=<n> ... status=OK\|WARN\|EXPIRED`，`daysLeft < 14`（或已过期）FAIL、证书不可读 FAIL |
 | `outboxBacklog` | 只读统计本地 outbox：`pending <= 100` PASS；`pending > 100` FAIL（与 §6 告警规则同阈值 `OUTBOX_BACKLOG_THRESHOLD=100`）；DB 未初始化视为 0 |
 
 全 PASS 退出 0；任一 FAIL 退出 1。配置解析失败时只输出 `[FAIL] config: <错误>` 并退出 1。
@@ -213,3 +213,66 @@ curl -fsS http://127.0.0.1:19090/metrics | head
 
 - 令牌/密钥不要打进日志或命令行发布物；`--v2-metrics` 与 `/metrics` 输出都不含 token、`apiKey`、`sk-`、`enc:v1:`。
 - 抓取失败（401/404）先确认 `WS_METRICS_TOKEN` 是否在网关进程环境中设置，或改用本地 `--v2-metrics` 排查。
+
+## 7. 节点 mTLS 运维（M5.3 / S1）
+
+> 协议与配置字段的完整说明见 `docs/v2.md` §21；本节只讲运维动作。
+
+### 7.1 两种 CA 来源
+
+| 路径 | 适用 | 命令/配置 |
+|---|---|---|
+| A 内置自签 CA | 自建/内网、快速上线 | 网关侧 `agent-go ca init/issue/show`；runtime 侧 `node.tls.caFile` = `ca.pem`、`certFile` = `node-<id>.pem`、`keyFile` = `node-<id>-key.pem` |
+| B 运维自备 CA（企业 PKI） | 已有统一签发流程 | 只把 CA 证书发给网关（`WS_V2_NODE_TLS_CLIENT_CA_FILE`）与 runtime（`node.tls.caFile`），证书由内部 PKI 签发 |
+
+路径 A 的一次性动作（产物目录 `--dir` 建议 `0600` 权限、不要进 git）：
+
+```bash
+# 1) 生成 CA + 网关服务端证书（server-names 必须覆盖 runtime 实际连接的域名/IP）
+agent-go ca init --dir /etc/autobot/tls --node-id rt-0123456789abcdef \
+  --server-names autobot.internal,127.0.0.1
+# 2) 给每个节点签发客户端证书（默认 90 天，可用 --days 调整）
+agent-go ca issue --dir /etc/autobot/tls --node-id rt-0123456789abcdef
+# 3) 查看到期情况（status=OK|WARN|EXPIRED）
+agent-go ca show --dir /etc/autobot/tls
+```
+
+网关环境变量（`v2.0.0` 前默认 `off`，保留无 TLS 兼容）：
+
+```bash
+WS_V2_NODE_TLS_MODE=optional      # off | optional | required
+WS_V2_NODE_TLS_CERT_FILE=/etc/autobot/tls/server.pem
+WS_V2_NODE_TLS_KEY_FILE=/etc/autobot/tls/server-key.pem
+WS_V2_NODE_TLS_CLIENT_CA_FILE=/etc/autobot/tls/ca.pem
+WS_V2_NODE_TLS_LISTEN=127.0.0.1:18443   # 只挂 /ws/v2/node 的独立 TLS 端口
+```
+
+runtime 侧（`v2bot.node.tls`，env 覆盖前缀 `AUTOBOT_V2_NODE_TLS_*`）见 `docs/v2.md` §21.2；
+节点地址必须改成 `wss://<网关 TLS 地址>/ws/v2/node`。
+
+### 7.2 灰度与强制顺序
+
+1. 网关 `optional` + runtime 只配 `caFile`（不配客户端证书）：先确认 wss 链路可用（此时仍是 token 鉴权）；
+2. 逐个节点配 `certFile`/`keyFile`，观察网关日志 `node.tls_identity` 与 `node_audit` 的 `sha256:` 指纹；
+3. 全部节点带证书后把网关切 `required`：无证书连接会得到 `403 client_certificate_required`，
+   证书 nodeId 与 hello 不一致会得到 `node_mismatch` 并写审计 `node.tls_rejected`；
+4. `v2.0.0` 前保留 `off`/`optional` 两种回退手段，切换失败可立即回退环境变量并重启网关。
+
+### 7.3 轮换与到期
+
+- 叶子证书默认 **90 天**，`--v2-doctor` 在剩余 **< 14 天** 时把 `credentialExpiry` 判 FAIL（`status=WARN`），
+  已过期判 `status=EXPIRED`；`agent-go ca show` 给出同样的 `daysLeft`。
+- 轮换：`agent-go ca issue --node-id <id> --days 90` 重新签发同名文件 → 覆盖 runtime 的 `certFile`/`keyFile`
+  → 重启 runtime（当前不热加载）→ 用 `--v2-doctor` 确认 `status=OK`。
+- CA 到期（默认 10 年）需要重新 `ca init` 并全量重签；**不要**把新旧 CA 混在同一 `caFile` 里长期共存。
+- 未做（遗留）：自动轮换、CRL/OCSP 吊销检查、证书热加载、跨平台（Windows 证书存储）导入。
+
+### 7.4 常见错误码
+
+| 码 | 含义 | 处理 |
+|---|---|---|
+| `certificate_required` | 网关 `required` 但客户端没带证书 | runtime 配 `certFile`/`keyFile`，或网关临时回退 `optional` |
+| `certificate_expired` | 客户端/服务端证书过期 | `agent-go ca show` 确认，重新 `ca issue` 并重启 runtime |
+| `certificate_invalid` | CA 不匹配、证书无法解析、SNI/服务端名校验失败 | 检查两侧 `caFile` 是否同一 CA；服务端证书 `server-names` 是否覆盖连接地址 |
+| `node_mismatch` | 证书里的 nodeId 与 `hello.nodeId` 不一致 | 确认签发时用的 `--node-id` 与该节点实际 `nodeId` 一致 |
+| `insecure_transport` | `required` 下使用非回环 `ws://` 明文地址 | 改成 `wss://` |
