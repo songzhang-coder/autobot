@@ -34,11 +34,29 @@ pub enum NodeError {
     },
 }
 
+/// 连接上限退避上限（S10 / M5.7）：`too_many_connections` 的指数退避固定封顶 60 秒。
+pub const CONNECTION_LIMIT_BACKOFF_MAX_MS: u64 = 60_000;
+
+/// 连接上限退避生效上限：min(配置的 reconnectMaxMs, 60s)。
+pub fn connection_limit_backoff_cap(configured_max_ms: u64) -> u64 {
+    configured_max_ms.min(CONNECTION_LIMIT_BACKOFF_MAX_MS)
+}
+
 impl NodeError {
-    /// 不可重试错误：配置/token 错误、服务端明确拒绝、被替换/吊销/版本不支持。
+    /// 是否为连接上限拒绝（S10 / M5.7）：可退避重试，不是致命错误。
+    pub fn is_connection_limit(&self) -> bool {
+        matches!(
+            self,
+            NodeError::Rejected { reason, .. } if reason == "too_many_connections"
+        )
+    }
+
+    /// 不可重试错误：配置/token 错误、其他服务端明确拒绝、被替换/吊销/版本不支持。
+    /// `too_many_connections` 例外：网关连接数超限是暂时状态，指数退避重连。
     pub fn is_fatal(&self) -> bool {
         match self {
-            NodeError::Config(_) | NodeError::Token(_) | NodeError::Rejected { .. } => true,
+            NodeError::Config(_) | NodeError::Token(_) => true,
+            NodeError::Rejected { .. } => !self.is_connection_limit(),
             NodeError::Closed { code, .. } => matches!(code, Some(4001 | 4002 | 4003)),
             NodeError::Transport(_) | NodeError::Protocol(_) => false,
         }
@@ -60,7 +78,12 @@ impl std::fmt::Display for NodeError {
                 let base = format!(
                     "node rejected: reason={reason} supportedVersions={supported_versions:?} message={message}"
                 );
-                if matches!(
+                if reason == "too_many_connections" {
+                    write!(
+                        f,
+                        "{base}（网关节点连接数已达上限，runtime 将指数退避重连（最长 60 秒）；请检查是否有重复启动的 runtime 或减少并发节点连接）"
+                    )
+                } else if matches!(
                     reason.as_str(),
                     "certificate_required"
                         | "certificate_expired"
@@ -615,6 +638,8 @@ pub struct NodeClient {
     token: String,
     connector: Box<dyn NodeConnector>,
     backoff: Backoff,
+    // conn_limit_backoff 专用于 too_many_connections（上限固定 60s，避免连接风暴）。
+    conn_limit_backoff: Backoff,
     session_opts: SessionOptions,
     jitter: bool,
     handler: Option<Box<dyn SessionHandler>>,
@@ -629,6 +654,10 @@ impl NodeClient {
         connector: Box<dyn NodeConnector>,
     ) -> Self {
         let backoff = Backoff::new(cfg.reconnect_min_ms, cfg.reconnect_max_ms);
+        let conn_limit_backoff = Backoff::new(
+            cfg.reconnect_min_ms,
+            connection_limit_backoff_cap(cfg.reconnect_max_ms),
+        );
         let session_opts = SessionOptions::from_config(&cfg);
         Self {
             cfg,
@@ -636,6 +665,7 @@ impl NodeClient {
             token,
             connector,
             backoff,
+            conn_limit_backoff,
             session_opts,
             jitter: true,
             handler: None,
@@ -686,6 +716,23 @@ impl NodeClient {
         std::thread::sleep(delay);
     }
 
+    /// 按错误类型退避：too_many_connections 走专用退避（封顶 60s），其余走通用退避。
+    fn sleep_backoff_for(&mut self, err: &NodeError) {
+        if !err.is_connection_limit() {
+            self.sleep_backoff();
+            return;
+        }
+        let delay = if self.jitter {
+            self.conn_limit_backoff.next_delay()
+        } else {
+            self.conn_limit_backoff.next_delay_with(0.0)
+        };
+        self.summary
+            .backoff_delays_ms
+            .push(delay.as_millis() as u64);
+        std::thread::sleep(delay);
+    }
+
     /// 单次连接：connect → handshake → session（返回会话摘要）。
     pub fn run_once(&mut self) -> Result<SessionReport, NodeError> {
         let mut transport = self.connector.connect(&self.cfg)?;
@@ -729,7 +776,7 @@ impl NodeClient {
                         return Err(err);
                     }
                     self.summary.connect_failures += 1;
-                    self.sleep_backoff();
+                    self.sleep_backoff_for(&err);
                     continue;
                 }
             };
@@ -752,12 +799,13 @@ impl NodeClient {
                     if err.is_fatal() {
                         return Err(err);
                     }
-                    self.sleep_backoff();
+                    self.sleep_backoff_for(&err);
                     continue;
                 }
             };
             self.summary.welcome_count += 1;
             self.backoff.reset();
+            self.conn_limit_backoff.reset();
             self.log_event(format!(
                 "event=welcome node={} heartbeatSec={} features={}",
                 self.node_id,
@@ -802,7 +850,7 @@ impl NodeClient {
                     if err.is_fatal() {
                         return Err(err);
                     }
-                    self.sleep_backoff();
+                    self.sleep_backoff_for(&err);
                 }
             }
         }

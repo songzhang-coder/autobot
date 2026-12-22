@@ -5,6 +5,28 @@
 
 ## 未发布（v2 分支累积，下次 alpha 发布时归并）
 
+### M5.7 / M5-B9 连接上限 + 弱网注入（S10）与双执行面收敛（S11）
+
+- **连接上限（S10-D1）**：`apps/server/internal/nodes` 新增每节点/每实例名额表
+  （`NewHubWithLimits`/`TryRegister`，默认每节点 4、每实例 1000，环境变量
+  `WS_V2_NODE_MAX_CONNS_PER_NODE` / `WS_V2_NODE_MAX_CONNS_TOTAL`，未设/非正整数回退默认）；
+  超限回 `node.reject{code:"too_many_connections"}` 并关闭 `1008`，断开或新连接替换旧连接后释放名额；
+  与逐帧令牌桶互不冲突。
+- **runtime 退避**：`apps/runtime/src/v2bot/node/client.rs` 将 `too_many_connections` 视为可重试
+  （非致命），使用专用指数退避（封顶 60 秒）与中文错误文本，token 不进入事件/日志。
+- **弱网注入（S10-D2）**：新增零 sudo 零依赖的用户态 TCP 代理 `scripts/netem-proxy.py`
+  （`--delay/--loss/--jitter/--retransmit/--stats-file/--self-test`；“丢包”为延迟后按序补发，字节流完整）；
+  `scripts/v2-node-chaos.sh` 新增 `--netem <percent>`（可带 `--netem-delay/--netem-jitter/--netem-retransmit`）
+  并在收尾断言代理统计；CI 只做 `bash -n`（S10-D3 不作为 PR 阻断）。
+- **测试**：Go `hub_test.go`（默认上限、释放名额、总量上限、非正数回退、拒绝帧 `1008`）与
+  `config_test.go` `TestV2NodeConnLimitEnv`；Rust `tests/v2bot_node_limits.rs`（CL1–CL3 错误分类/中文文本/
+  退避序列/封顶 60s）；`scripts/v2-node-e2e.sh` 新增连接上限拒绝与释放、netem 自测与代理基本路径断言。
+- **文档（S11-D1/D2）**：新增 `docs/v2-execution-planes.md`（两套执行面对照、v1 `runtime.exec` →
+  v2 `turn.prompt` + 工具映射、何时仍需 `/ws/device`）；`docs/v2.md` 新增 §24（v2.0 不删
+  `/ws/device`、v2.1 再评估合并、新功能只写 v2 面）。
+- **未做**：双执行面合并（S11-D2）、远控/终端/桌面数据面迁入 v2 面、`tc` 内核级 netem、连接上限持久化
+  配额（纯内存名额表，重连会短暂占两条）。
+
 ### M5.6 / S8 默认值翻转与灰度
 
 - **开关**（`apps/server/internal/common/features/features.go`）：新增 `BotHost()` 读 `WS_BOT_HOST`
