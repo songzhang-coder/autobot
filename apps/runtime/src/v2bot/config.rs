@@ -22,6 +22,10 @@ use super::{V2Error, V2Result};
 
 pub const DEFAULT_DB_PATH: &str = "~/.local/share/autobot/runtime-v2.db";
 pub const DEFAULT_TZ_OFFSET_MINUTES: i32 = 480;
+/// M5.4 / S6：凭据轮转后旧 key 的默认过渡期（秒）。
+pub const DEFAULT_KEY_ROTATION_GRACE_SEC: i64 = 3600;
+/// 过渡期上限（秒，1 天）。
+pub const MAX_KEY_ROTATION_GRACE_SEC: i64 = 86400;
 pub const DEFAULT_HISTORY_LIMIT: i64 = 40;
 pub const DEFAULT_TOOL_ROUNDS: usize = 2;
 pub const DEFAULT_TIMEOUT_SEC: u64 = 60;
@@ -281,6 +285,8 @@ pub struct V2BotConfig {
     pub memory_file: String,
     /// 运维日志是否输出单行 JSON（M2.6；`--v2-log-json` 强制开启）。
     pub log_json: bool,
+    /// 凭据轮转过渡期（M5.4 / S6）：轮转后旧 key 仍可解密的秒数（默认 3600，上限 86400）。
+    pub key_rotation_grace_sec: i64,
     /// v2-node 客户端配置（M3.2；缺省 `enabled=false`）。
     pub node: NodeConfig,
     pub bots: Vec<BotConfig>,
@@ -391,6 +397,11 @@ impl V2BotConfig {
             .get("logJson")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        let key_rotation_grace_sec = section
+            .get("keyRotationGraceSec")
+            .and_then(Value::as_i64)
+            .map(|v| v.clamp(0, MAX_KEY_ROTATION_GRACE_SEC))
+            .unwrap_or(DEFAULT_KEY_ROTATION_GRACE_SEC);
         let node = parse_node(section.get("node"), allow_env)?;
         let bots = parse_bots(section.get("bots"))?;
 
@@ -425,6 +436,7 @@ impl V2BotConfig {
             context,
             memory_file,
             log_json,
+            key_rotation_grace_sec,
             node,
             bots,
             llm,

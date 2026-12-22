@@ -30,6 +30,8 @@ const (
 	defaultOutboxRetention     = 7 * 24 * time.Hour
 	defaultPermissionSweepSec  = 5
 	defaultTokenSweepSec       = 300
+	// M5.4 / S6：模型凭据到期告警扫描间隔（1 小时；到期窗口 14 天）。
+	defaultProviderKeySweepSec = 3600
 )
 
 // Options 控制节点模块行为；WS_V2_NODE=0（默认）时不注册 /ws/v2/node。
@@ -48,6 +50,8 @@ type Options struct {
 	PermissionSweepSec int
 	// TokenSweepSec 是过期 token 吊销扫描间隔秒（WS_NODE_TOKEN_SWEEP_SEC，默认 300）。
 	TokenSweepSec int
+	// ProviderKeySweepSec 是模型凭据到期告警扫描间隔秒（WS_NODE_KEY_SWEEP_SEC，默认 3600）。
+	ProviderKeySweepSec int
 	// LeaseSec 是 bot 分配租约时长（秒），默认 90（M3-D5）。
 	LeaseSec int
 	// M5.3 / S1：节点 mTLS（客户端证书）。TLSMode 取 off|optional|required，默认 off（零影响）。
@@ -120,6 +124,9 @@ func NewModule(opts Options) *Module {
 	if opts.TokenSweepSec <= 0 {
 		opts.TokenSweepSec = defaultTokenSweepSec
 	}
+	if opts.ProviderKeySweepSec <= 0 {
+		opts.ProviderKeySweepSec = defaultProviderKeySweepSec
+	}
 	// M5.3：mTLS 模式归一化（非法值回退 off，避免误开强制把老客户端挡在门外）。
 	opts.TLSMode = NormalizeTLSMode(opts.TLSMode)
 	if opts.TLSMode != TLSModeOff && strings.TrimSpace(opts.TLSListen) == "" {
@@ -160,10 +167,12 @@ func (m *Module) Start(ctx context.Context) error {
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	m.backgroundCancel = cancel
-	m.backgroundWg.Add(3)
+	m.backgroundWg.Add(4)
 	go m.runOutboxPrune(runCtx)
 	go m.runPermissionSweep(runCtx)
 	go m.runTokenSweep(runCtx)
+	// M5.4 / S6：凭据到期告警扫描（14 天内到期/已过期写 node_audit provider.expiring）。
+	go m.runProviderKeyExpirySweep(runCtx)
 	// M5.3：模式非 off 时另起节点 mTLS listener；证书/CA 配错直接返回错误（fail fast）。
 	if err := m.startTLSListener(); err != nil {
 		return err
@@ -684,6 +693,13 @@ func (m *Module) handleNodeItem(w http.ResponseWriter, r *http.Request) {
 		}
 		m.hub.KickToken(tok.NodeID, tok.ID, closeAuthRevoked, closeReasonAuthRevoked)
 		httpx.Success(w, map[string]any{"revoked": true, "tokenId": tok.ID})
+	case 4:
+		// M5.4 / S6：POST /providers/<id>/rotate 手动轮转模型凭据。
+		if parts[1] == "providers" && parts[3] == "rotate" {
+			m.handleProviderRotate(w, r, user, ref, parts[2])
+			return
+		}
+		httpx.Error(w, http.StatusNotFound, ErrNotFound)
 	default:
 		httpx.Error(w, http.StatusNotFound, ErrNotFound)
 	}

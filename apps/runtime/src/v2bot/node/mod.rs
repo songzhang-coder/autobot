@@ -26,7 +26,9 @@ pub use permission::{
     permission_argv, PermissionGate, PermissionStats, PermissionVerdict, ASK_TOOLS,
     DEFAULT_ASK_TIMEOUT_SEC, READONLY_TOOLS,
 };
-pub use provider::{apply_provider_frame, ProviderAction, ProviderOutcome};
+pub use provider::{
+    apply_provider_frame, apply_provider_frame_with_grace, ProviderAction, ProviderOutcome,
+};
 pub use state::{
     bot_state_data, derive_state, schedule_report_data, NodeSession, SessionStats, StateReporter,
 };

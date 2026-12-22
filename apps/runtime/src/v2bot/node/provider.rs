@@ -8,11 +8,12 @@
 
 use serde_json::Value;
 
+use crate::v2bot::config::DEFAULT_KEY_ROTATION_GRACE_SEC;
 use crate::v2bot::crypto::open_from_node;
 use crate::v2bot::db::Db;
 use crate::v2bot::protocol::{Envelope, MessageType};
 use crate::v2bot::provider_store::{
-    apply_provider_config, revoke_provider, ProviderApplyAction, ProviderConfigInput,
+    apply_provider_config_with_grace, revoke_provider, ProviderApplyAction, ProviderConfigInput,
     ERR_PROVIDER_LOCKED,
 };
 use crate::v2bot::{V2Error, V2Result};
@@ -60,6 +61,23 @@ fn data_i64(data: &Value, key: &str) -> i64 {
     data.get(key).and_then(Value::as_i64).unwrap_or(0)
 }
 
+/// M5.4 / S6：解析 RFC3339 时间字段为 unix 秒；空串/非法/缺失 → None。
+fn data_opt_ts(data: &Value, key: &str) -> Option<i64> {
+    match data.get(key) {
+        Some(Value::String(s)) => {
+            let s = s.trim();
+            if s.is_empty() {
+                return None;
+            }
+            time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
+                .ok()
+                .map(|t| t.unix_timestamp())
+        }
+        Some(Value::Number(n)) => n.as_i64(),
+        _ => None,
+    }
+}
+
 fn data_provider_id(env: &Envelope) -> String {
     let id = data_str(&env.data, "providerId");
     if !id.is_empty() {
@@ -98,6 +116,8 @@ fn open_field(
 }
 
 /// 处理一帧 `provider.config` / `provider.revoke`；其它帧返回 `Ok(None)`。
+///
+/// 使用默认凭据轮转过渡期（`DEFAULT_KEY_ROTATION_GRACE_SEC`）。
 pub fn apply_provider_frame(
     db: &Db,
     token: &str,
@@ -105,8 +125,22 @@ pub fn apply_provider_frame(
     env: &Envelope,
     now: i64,
 ) -> V2Result<Option<ProviderOutcome>> {
+    apply_provider_frame_with_grace(db, token, node_id, env, now, DEFAULT_KEY_ROTATION_GRACE_SEC)
+}
+
+/// M5.4 / S6：同 `apply_provider_frame`，显式指定轮转过渡期秒数（`config.keyRotationGraceSec`）。
+pub fn apply_provider_frame_with_grace(
+    db: &Db,
+    token: &str,
+    node_id: &str,
+    env: &Envelope,
+    now: i64,
+    grace_sec: i64,
+) -> V2Result<Option<ProviderOutcome>> {
     match env.msg_type {
-        MessageType::ProviderConfig => apply_config_frame(db, token, node_id, env, now).map(Some),
+        MessageType::ProviderConfig => {
+            apply_config_frame(db, token, node_id, env, now, grace_sec).map(Some)
+        }
         MessageType::ProviderRevoke => apply_revoke_frame(db, env, now).map(Some),
         _ => Ok(None),
     }
@@ -118,6 +152,7 @@ fn apply_config_frame(
     node_id: &str,
     env: &Envelope,
     now: i64,
+    grace_sec: i64,
 ) -> V2Result<ProviderOutcome> {
     let provider_id = data_provider_id(env);
     if provider_id.is_empty() {
@@ -145,8 +180,9 @@ fn apply_config_frame(
         auth_token,
         key_version: data_i64(&env.data, "keyVersion"),
         config_version: data_i64(&env.data, "configVersion"),
+        key_expires_at: data_opt_ts(&env.data, "keyExpiresAt"),
     };
-    let outcome = apply_provider_config(db, token, &input, now)?;
+    let outcome = apply_provider_config_with_grace(db, token, &input, now, grace_sec)?;
     let action = match outcome.action {
         ProviderApplyAction::Created => ProviderAction::Created,
         ProviderApplyAction::Updated => ProviderAction::Updated,

@@ -3371,6 +3371,150 @@ legacy2_bound() {
 if wait_for 15 legacy2_bound; then ok "反向开关网关上旧设备完成 register+claim"; else bad "反向开关网关旧设备未登记"; fi
 kill_pid "$LEGACY2_PID"; LEGACY2_PID=""
 
+# ---------- 11.4 M5.4 / S6 模型凭据轮转（手动轮转 + 到期告警） ----------
+M54_DIR="$WORK/m54"
+M54_CHECKS="$EVIDENCE_DIR/checks"
+mkdir -p "$M54_DIR"
+M54_OLD_SEALED="$(rt_sql "SELECT sealed_api_key FROM providers WHERE provider_id=?" "$PROVIDER_ID" | jq -r '.[0].sealed_api_key // empty')"
+M54_KV_BEFORE="$(rt_sql "SELECT key_version FROM providers WHERE provider_id=?" "$PROVIDER_ID" | jq -r '.[0].key_version // empty')"
+check "M5.4 轮转前 runtime providers.key_version=1 且有本地密文" bash -c '[ "$1" = "1" ] && case "$2" in nv1:*) true;; *) false;; esac' bash "$M54_KV_BEFORE" "$M54_OLD_SEALED"
+
+# 1) 失败态：缺 confirm=true → 400 中文，不落库；未知 provider → 404；GET → 405
+printf '{"confirm":false}' > "$M54_DIR/req-noconfirm.json"
+M54_CODE="$(curl -sS --max-time 15 -b "$WORK/cookie-$GW_PORT.jar" -H 'Content-Type: application/json' \
+  -X POST --data-binary @"$M54_DIR/req-noconfirm.json" -o "$M54_DIR/resp-noconfirm.json" -w '%{http_code}' \
+  "http://127.0.0.1:$GW_PORT/api/runtime/nodes/$NODE_UUID/providers/$PROVIDER_ID/rotate")"
+check "M5.4 缺 confirm=true 轮转返回 400（HTTP $M54_CODE）" test "$M54_CODE" = "400"
+check "M5.4 缺 confirm 错误为中文并提示二次确认" grep -q "二次确认" "$M54_DIR/resp-noconfirm.json"
+M54_KV_AFTER_BAD="$(rt_sql "SELECT key_version FROM providers WHERE provider_id=?" "$PROVIDER_ID" | jq -r '.[0].key_version // empty')"
+check "M5.4 缺 confirm 失败态不改变 runtime key_version（仍 1）" test "$M54_KV_AFTER_BAD" = "1"
+printf '{"confirm":true}' > "$M54_DIR/req-unknown.json"
+M54_UNK_CODE="$(curl -sS --max-time 15 -b "$WORK/cookie-$GW_PORT.jar" -H 'Content-Type: application/json' \
+  -X POST --data-binary @"$M54_DIR/req-unknown.json" -o "$M54_DIR/resp-unknown.json" -w '%{http_code}' \
+  "http://127.0.0.1:$GW_PORT/api/runtime/nodes/$NODE_UUID/providers/no-such-provider-m54/rotate")"
+check "M5.4 未知 provider 轮转返回 404（HTTP $M54_UNK_CODE）" test "$M54_UNK_CODE" = "404"
+M54_GET_CODE="$(curl -sS --max-time 15 -b "$WORK/cookie-$GW_PORT.jar" \
+  -o "$M54_DIR/resp-get.json" -w '%{http_code}' \
+  "http://127.0.0.1:$GW_PORT/api/runtime/nodes/$NODE_UUID/providers/$PROVIDER_ID/rotate")"
+check "M5.4 非 POST 轮转返回 405（HTTP $M54_GET_CODE）" test "$M54_GET_CODE" = "405"
+check "M5.4 非 POST 错误为中文" grep -q "方法不支持" "$M54_DIR/resp-get.json"
+
+# 2) 带新凭据轮转（在线：keyVersion 1→2，立即下发 provider.config）
+cp "$WORK/secrets/provider.key" "$WORK/secrets/provider-old.key"
+chmod 600 "$WORK/secrets/provider-old.key"
+python3 - "$WORK/secrets/provider-rotated.key" <<'PY'
+import os, sys
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as f:
+    f.write("e2e-fake-provider-key-rotated-0002")
+PY
+python3 - "$M54_DIR/req-rotate.json" "$WORK/secrets/provider-rotated.key" <<'PY'
+import json, sys
+key = open(sys.argv[2], encoding="utf-8").read().strip()
+json.dump({"confirm": True, "apiKey": key}, open(sys.argv[1], "w", encoding="utf-8"))
+PY
+gw_api "$GW_PORT" POST "/api/runtime/nodes/$NODE_UUID/providers/$PROVIDER_ID/rotate" "$M54_DIR/req-rotate.json" > "$M54_DIR/resp-rotate.json"
+cp "$M54_DIR/resp-rotate.json" "$M54_CHECKS/m54-rotate-online.json"
+check "M5.4 POST rotate 返回 keyVersion=2 / mode=online / pushed=true / 90 天后到期" jq -e --arg pid "$PROVIDER_ID" \
+  '.ok == true and .data.providerId == $pid and .data.keyVersion == 2 and .data.mode == "online" and .data.pushed == true and .data.queued == false and (.data.rotatedAt | length > 0) and (.data.expiresAt | length > 0)' "$M54_DIR/resp-rotate.json"
+check "M5.4 rotate 响应不含新/旧凭据明文" bash -c \
+  '! grep -qF -f "$1" "$3" && ! grep -qF -f "$2" "$3"' \
+  "$WORK/secrets/provider-rotated.key" "$WORK/secrets/provider-old.key" "$M54_DIR/resp-rotate.json"
+M54_PG_KV="$(pg_sql "SELECT key_version FROM agent.llm_providers WHERE id='$PROVIDER_ID'")"
+check "M5.4 PG llm_providers.key_version=2（实际 $M54_PG_KV）" test "$M54_PG_KV" = "2"
+M54_PG_EXP_OK="$(pg_sql "SELECT (key_rotated_at IS NOT NULL AND key_expires_at IS NOT NULL)::text FROM agent.llm_providers WHERE id='$PROVIDER_ID'")"
+check "M5.4 PG key_rotated_at / key_expires_at 已写入" test "$M54_PG_EXP_OK" = "true"
+M54_PG_DAYS="$(pg_sql "SELECT round(extract(epoch from (key_expires_at - key_rotated_at))/86400)::int FROM agent.llm_providers WHERE id='$PROVIDER_ID'")"
+check "M5.4 PG 轮转周期=90 天（实际 $M54_PG_DAYS）" test "$M54_PG_DAYS" = "90"
+M54_PG_ENC="$(pg_sql "SELECT (api_key LIKE 'enc:v1:%')::text FROM agent.llm_providers WHERE id='$PROVIDER_ID'")"
+check "M5.4 PG 轮转后 api_key 仍为 enc:v1: 静态加密" test "$M54_PG_ENC" = "true"
+M54_PG_NEWPLAIN="$(pg_sql "SELECT count(*) FROM agent.llm_providers WHERE id='$PROVIDER_ID' AND position('$(cat "$WORK/secrets/provider-rotated.key")' in api_key) > 0")"
+check "M5.4 PG api_key 不含新凭据明文" test "$M54_PG_NEWPLAIN" = "0"
+M54_ROT_AUDIT="$(pg_sql "SELECT count(*) FROM agent.node_audit WHERE event_type='provider.rotate' AND detail::jsonb->>'providerId'='$PROVIDER_ID' AND detail::jsonb->>'keyVersion'='2'")"
+check "M5.4 网关审计 provider.rotate（providerId/keyVersion=2）" test "$M54_ROT_AUDIT" = "1"
+
+# 3) runtime 收到新帧：key_version=2、旧密文挪到 prev、过渡期 3600s、到期时间落库
+m54_runtime_rotated() {
+  rt_sql "SELECT count(*) AS c FROM providers WHERE provider_id=? AND key_version=2 AND key_version_prev=1 AND sealed_api_key_prev LIKE 'nv1:%' AND prev_valid_until IS NOT NULL AND key_rotated_at IS NOT NULL AND key_expires_at IS NOT NULL" "$PROVIDER_ID" \
+    | jq -e '.[0].c == 1' >/dev/null 2>&1
+}
+if wait_for 15 m54_runtime_rotated; then ok "M5.4 runtime 收到 provider.config(keyVersion=2) 并保留上一版密文/过渡期"; else bad "M5.4 runtime 未应用轮转后的 provider.config"; fi
+M54_RT_PREV="$(rt_sql "SELECT key_version,key_version_prev,substr(sealed_api_key_prev,1,4) AS prev_prefix,prev_valid_until,key_rotated_at,key_expires_at,sealed_api_key_prev FROM providers WHERE provider_id=?" "$PROVIDER_ID")"
+check "M5.4 runtime prev 密文等于轮转前本地密文（无损迁移）" bash -c \
+  '[ "$(printf "%s" "$1" | jq -r ".[0].sealed_api_key_prev")" = "$2" ]' bash "$M54_RT_PREV" "$M54_OLD_SEALED"
+M54_RT_GRACE="$(printf '%s' "$M54_RT_PREV" | jq -r '.[0].prev_valid_until - .[0].key_rotated_at')"
+check "M5.4 runtime 过渡期=3600s（prev_valid_until-key_rotated_at，实际 $M54_RT_GRACE）" test "$M54_RT_GRACE" = "3600"
+
+# 4) 更新 mock 期望 key 为新 key，发 turn.prompt 验证轮转后调用 mock 成功（auth=provider）
+cp "$WORK/secrets/provider-rotated.key" "$WORK/secrets/provider.key"
+chmod 600 "$WORK/secrets/provider.key"
+M54_MOCK_BEFORE="$(jq -s '[.[] | select(.event == "request")] | length' "$MOCK_LOG")"
+printf '{"botId":"bot-e2e","text":"hello e2e marker","idempotencyKey":"e2e-m54-rotate-1"}' > "$M54_DIR/req-prompt.json"
+gw_api "$GW_PORT" POST "/api/runtime/nodes/$NODE_UUID/prompt" "$M54_DIR/req-prompt.json" > "$M54_DIR/resp-prompt.json"
+check "M5.4 轮转后 turn.prompt 在线投递（queued=false）" jq -e '.ok == true and .data.queued == false' "$M54_DIR/resp-prompt.json"
+if wait_for 30 turn_done e2e-m54-rotate-1; then ok "M5.4 轮转后 turn 执行完成（terminal status=ok）"; else bad "M5.4 轮转后 turn 未完成"; fi
+if wait_for 15 prompt_acked e2e-m54-rotate-1; then ok "M5.4 轮转后 turn 已被网关 ack"; else bad "M5.4 轮转后 turn 未被 ack"; fi
+jq -s '[.[] | select(.event == "request")]' "$MOCK_LOG" > "$M54_DIR/mock-reqs.json"
+check "M5.4 轮转后 mock 收到新请求且以新 key 鉴权（auth=provider, model=providerId）" jq -e --argjson before "$M54_MOCK_BEFORE" --arg pid "$PROVIDER_ID" \
+  '.[$before:] | length >= 1 and all(.[]; .auth == "provider" and .model == $pid)' "$M54_DIR/mock-reqs.json"
+
+# 5) --v2-doctor providerKeys：90 天→OK/PASS；<14 天→WARN/FAIL；过期→EXPIRED/FAIL；恢复→PASS
+m54_set_exp() { # m54_set_exp <int epoch | NULL>
+  python3 - "$RT_DB" "$PROVIDER_ID" "$1" <<'PY'
+import sqlite3, sys
+db, pid, val = sys.argv[1], sys.argv[2], sys.argv[3]
+conn = sqlite3.connect(db, timeout=10)
+if val == "NULL":
+    conn.execute("UPDATE providers SET key_expires_at = NULL WHERE provider_id = ?", (pid,))
+else:
+    conn.execute("UPDATE providers SET key_expires_at = ? WHERE provider_id = ?", (int(val), pid))
+conn.commit()
+conn.close()
+PY
+}
+M54_ORIG_EXP="$(rt_sql "SELECT key_expires_at FROM providers WHERE provider_id=?" "$PROVIDER_ID" | jq -r '.[0].key_expires_at')"
+if runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-doctor --config "$WORK/runtime-config.json" > "$M54_CHECKS/m54-doctor-ok.txt" 2>&1; then
+  ok "M5.4 --v2-doctor 轮转后 90 天到期 providerKeys 判 PASS"
+else
+  bad "M5.4 --v2-doctor 轮转后 90 天到期应 PASS"
+fi
+check "M5.4 doctor 输出 providerKeys 且含 providerId/OK" bash -c 'grep -q "credentialExpiry.*providerKeys" "$1" && grep -q "$2" "$1" && grep -q "\"status\":\"OK\"" "$1"' bash "$M54_CHECKS/m54-doctor-ok.txt" "$PROVIDER_ID"
+M54_NOW="$(date +%s)"
+m54_set_exp "$((M54_NOW + 10 * 86400))"
+if runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-doctor --config "$WORK/runtime-config.json" > "$M54_CHECKS/m54-doctor-warn.txt" 2>&1; then
+  bad "M5.4 --v2-doctor <14 天到期应 FAIL 但返回 0"
+else
+  ok "M5.4 --v2-doctor <14 天到期 providerKeys WARN 判 FAIL（退出码非 0）"
+fi
+check "M5.4 doctor WARN 态含 [FAIL] credentialExpiry/providerKeys/WARN" bash -c 'grep -q "\[FAIL\] credentialExpiry" "$1" && grep -q "providerKeys" "$1" && grep -q "WARN" "$1" && grep -q "$2" "$1"' bash "$M54_CHECKS/m54-doctor-warn.txt" "$PROVIDER_ID"
+m54_set_exp "$((M54_NOW - 3600))"
+if runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-doctor --config "$WORK/runtime-config.json" > "$M54_CHECKS/m54-doctor-expired.txt" 2>&1; then
+  bad "M5.4 --v2-doctor 过期应 FAIL 但返回 0"
+else
+  ok "M5.4 --v2-doctor 过期 providerKeys EXPIRED 判 FAIL（退出码非 0）"
+fi
+check "M5.4 doctor EXPIRED 态含 EXPIRED" grep -q "EXPIRED" "$M54_CHECKS/m54-doctor-expired.txt"
+m54_set_exp "$M54_ORIG_EXP"
+if runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-doctor --config "$WORK/runtime-config.json" > "$M54_CHECKS/m54-doctor-restored.txt" 2>&1; then
+  ok "M5.4 恢复到期时间后 --v2-doctor 重新 PASS"
+else
+  bad "M5.4 恢复到期时间后 --v2-doctor 应 PASS"
+fi
+check "M5.4 doctor 恢复态含 [PASS] credentialExpiry 与 providerKeys" bash -c 'grep -q "\[PASS\] credentialExpiry" "$1" && grep -q "providerKeys" "$1"' bash "$M54_CHECKS/m54-doctor-restored.txt"
+
+# 6) 离线节点轮转：入 node_outbox（keyVersion=3, keyExpiresAt），审计累计；runtime 主节点不受影响
+M54_M53_UUID="$(pg_sql "SELECT id FROM agent.runtime_nodes WHERE node_id='$M53_NODE_ID'")"
+check "M5.4 找到离线 mTLS 节点 UUID（供离线轮转入队）" test -n "$M54_M53_UUID"
+gw_api "$GW_PORT" POST "/api/runtime/nodes/$M54_M53_UUID/providers/$PROVIDER_ID/rotate" "$M54_DIR/req-rotate.json" > "$M54_DIR/resp-rotate-offline.json"
+check "M5.4 离线节点 rotate 返回 keyVersion=3 / mode=queued / queued=true / pushed=false" jq -e \
+  '.ok == true and .data.keyVersion == 3 and .data.mode == "queued" and .data.queued == true and .data.pushed == false' "$M54_DIR/resp-rotate-offline.json"
+M54_OFF_OUTBOX="$(pg_sql "SELECT count(*) FROM agent.node_outbox WHERE node_id='$M53_NODE_ID' AND kind='provider.config' AND payload_json::jsonb->>'providerId'='$PROVIDER_ID' AND payload_json::jsonb->>'keyVersion'='3' AND payload_json::jsonb->>'keyExpiresAt' IS NOT NULL")"
+check "M5.4 离线节点 node_outbox 入队 provider.config（keyVersion=3 + keyExpiresAt）" test "$M54_OFF_OUTBOX" = "1"
+M54_ROT_AUDIT2="$(pg_sql "SELECT count(*) FROM agent.node_audit WHERE event_type='provider.rotate' AND detail::jsonb->>'providerId'='$PROVIDER_ID'")"
+check "M5.4 provider.rotate 审计累计 2 条（在线 + 离线）" test "$M54_ROT_AUDIT2" = "2"
+M54_KV_MAIN="$(rt_sql "SELECT key_version FROM providers WHERE provider_id=?" "$PROVIDER_ID" | jq -r '.[0].key_version')"
+check "M5.4 离线轮转不影响主 runtime 本地版本（仍 2）" test "$M54_KV_MAIN" = "2"
+
 check "正向网关无 panic/FATAL 日志" bash -c '! grep -Eqi "panic|FATAL" "$0"' "$GW_LOG"
 check "反向开关网关无 panic/FATAL 日志" bash -c '! grep -Eqi "panic|FATAL" "$0"' "$GW_OFF_LOG"
 
@@ -3379,7 +3523,8 @@ python3 - "$EVIDENCE_DIR" "$WORK/secrets" > "$EVIDENCE_DIR/checks/evidence-secre
 import os, sys
 evidence, secrets_dir = sys.argv[1], sys.argv[2]
 secret_names = [
-    "node.token", "provider.key", "fallback.key", "secretbox.key",
+    "node.token", "provider.key", "provider-old.key", "provider-rotated.key",
+    "fallback.key", "secretbox.key",
     "legacy1.token", "legacy2.token", "metrics.token",
 ]
 needles = {}

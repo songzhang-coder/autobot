@@ -520,6 +520,7 @@ mod tests {
             context: context::ContextPolicy::default(),
             memory_file: "MEMORY.md".into(),
             log_json: false,
+            key_rotation_grace_sec: 3600,
             node: super::super::config::NodeConfig::default(),
             bots: Vec::new(),
             llm: super::super::config::LlmConfig {

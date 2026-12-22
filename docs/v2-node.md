@@ -14,9 +14,9 @@ bot 分配/配置、模型服务商（provider）与加密凭据、在线 `turn.
 |---|---|---|
 | 网关 WS 端点 | `GET /ws/v2/node` | 仅 `WS_V2_NODE=1` 时注册；未开启返回 404；默认关闭 |
 | 网关管理 API | `/api/runtime/nodes`、`/api/runtime/nodes/<nodeRef>/...` | Web 登录 Cookie（`ws_auth`）鉴权；节点、令牌、分配、provider 重推、调试 prompt |
-| 网关存储（PG） | `066_runtime_nodes.sql`、`067_runtime_node_tokens.sql`、`068_bot_node_assign.sql`、`069_node_outbox_audit.sql`、`070_v2_node_events.sql`、`071_node_permission_requests.sql`、`072_node_ops_indexes.sql` | `runtime_nodes` / `runtime_node_tokens` / `node_outbox` / `node_audit`；M4.1 `v2_node_sessions`/`v2_node_bot_cursor`/`v2_node_events`；M4.4 `v2_node_permission_requests`；M4.6 三个运维索引（`idx_node_outbox_status_acked`/`idx_node_audit_type_created`/`idx_node_audit_node_id_desc`）；`bots` 增加 `owner_node_id`/`lease_expires_at`/`config_version` |
+| 网关存储（PG） | `066_runtime_nodes.sql`、`067_runtime_node_tokens.sql`、`068_bot_node_assign.sql`、`069_node_outbox_audit.sql`、`070_v2_node_events.sql`、`071_node_permission_requests.sql`、`072_node_ops_indexes.sql`、`074_provider_key_rotation.sql` | `runtime_nodes` / `runtime_node_tokens` / `node_outbox` / `node_audit`；M4.1 `v2_node_sessions`/`v2_node_bot_cursor`/`v2_node_events`；M4.4 `v2_node_permission_requests`；M4.6 三个运维索引（`idx_node_outbox_status_acked`/`idx_node_audit_type_created`/`idx_node_audit_node_id_desc`）；`bots` 增加 `owner_node_id`/`lease_expires_at`/`config_version`；`llm_providers` 增加 `key_version`/`key_rotated_at`/`key_expires_at`（M5.4） |
 | runtime 客户端 | `apps/runtime/src/v2bot/node/`（feature `v2-node`） | `--v2-node --config PATH` 前台常驻；只出站，不监听本地端口（D4） |
-| runtime 本地库 | 同一 SQLite（schema v8） | `providers`（本地 `nv1:` 密文）、`processed_prompts`、`node_cursor`、`outbox`（`type='turn.event'`）、M4.5 `synced_events`/`synced_cursor` 与 `messages.event_id` |
+| runtime 本地库 | 同一 SQLite（schema v9） | `providers`（本地 `nv1:` 密文）、`processed_prompts`、`node_cursor`、`outbox`（`type='turn.event'`）、M4.5 `synced_events`/`synced_cursor` 与 `messages.event_id`；schema v9 增加 `providers.sealed_*_prev`/`key_version_prev`/`prev_valid_until`/`key_rotated_at`/`key_expires_at`（M5.4） |
 
 ## 2. 节点身份与 node token
 
@@ -63,6 +63,7 @@ curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
 | `WS_NODE_OUTBOX_RETENTION_DAYS` | `7` | outbox 保留天数：只删除 `acked` 与 `provider delivered` 且早于该窗口的行，`pending` 永不清理 |
 | `WS_NODE_PERMISSION_SWEEP_SEC` | `5` | 权限请求过期扫描间隔（秒，`<=0` 回退默认），复用 M4.4 `ExpireNodePermissions` |
 | `WS_NODE_TOKEN_SWEEP_SEC` | `300` | 过期 node token 扫描间隔（秒，`<=0` 回退默认）：置 `revoked_at` 并踢连接 `4002 auth_revoked` |
+| `WS_NODE_KEY_SWEEP_SEC` | `3600` | 模型凭据到期扫描间隔（秒，`<=0` 回退默认）：`key_expires_at < now()+14d` 的 provider 给每个节点写 `node_audit{event_type:"provider.expiring"}`（含 `providerId/keyVersion/keyExpiresAt/daysLeft`），同 `(node, providerId, keyExpiresAt)` 不重复（M5.4 / S6） |
 | `WS_NODE_LEASE_SEC` | `90` | bot 租约时长（秒，`<=0` 回退默认）：`bot.assign` 写入的 `lease_expires_at = now + LeaseSec`，过期后由 `ReclaimExpiredLeases` 回收并允许离线重指派（M4.8 新增，默认值与原常量 90s 一致；chaos 脚本用缩短值压缩验证时间） |
 | `WS_V2_CHANNEL_TIMEOUT_SEC` | `600` | M4.7 渠道 ingress relay 入站待终态超时（秒，默认 600）；超时由后台 sweeper 把入站置 `expired` 并推 `channel.reply{kind:"error",text:"执行超时",code:"timeout"}`；`<=0` 回退默认 600 |
 | `WS_LOCAL_LOGIN` | 关闭 | 仅本机调试用；开启后 `GET /api/auth/local/login` 免登；**对外部署必须关闭**并配置正式登录与 HTTPS `AUTH_PUBLIC_URL` |
@@ -118,6 +119,7 @@ curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
 | `leaseGraceSec` | `15` | gateway bot 租约到期后的本地宽限秒数（≤600） |
 | `permissionPolicy` | `deny` | `deny` 全部拒绝 / `readonly` 仅 `read_file`/`list_dir`/`stat` 放行 / `allow` 全部放行（仅受控调试）/ `ask` 只读工具直放、`write_file`/`exec` 经网关转发浏览器确认（M4.4，见 §8.4）；非法值配置解析失败 |
 | `permissionTimeoutSec` | `60` | 仅 `ask` 策略使用：浏览器权限确认等待秒数，clamp 5–600；超时一律 deny（`by="timeout"`） |
+| `keyRotationGraceSec` | `3600` | 模型凭据轮转过渡期（秒），clamp 0–86400；轮转时上一版本地密文保留 `prev_valid_until = now + keyRotationGraceSec`，当前密文解不开且在过渡期内时回退旧 key 并告警（M5.4，见 §7） |
 | `syncPullMaxPages` | `20` | 单轮 `sync.pull` 分页上限（M4.5），clamp 1–100；页间固定 50ms，`hasMore=false` 或达上限即停 |
 
 `--v2-node` 启动命令（需以 `--features headless,v2-bot,v2-node` 构建）：
@@ -171,6 +173,51 @@ autoai-runtime --v2-node --config ~/.config/autobot/v2.json
   使用该 gateway provider 的 `base_url`/`model` 与解密后的 `apiKey`；匹配不到或未收到下发 → 回退本地
   `v2bot.llm` 配置。`provider.revoke` 仅把行标记 `enabled=0`（重复撤销幂等），之后调用返回错误或回退本地。
 - 排障命令：`--v2-status --json` 的 `llm.providers` 列出已启用 provider id；`--v2-doctor` 不调模型、不打印凭据。
+
+### 7.1 模型凭据轮转（M5.4 / S6：手动轮转 + 到期告警）
+
+设计口径：D1 手动轮转 + 到期告警（不自动轮转）、D2 轮转周期 90 天、D3 过渡期默认 1 小时
+（`v2bot.keyRotationGraceSec`，clamp 0–86400）。
+
+**手动轮转流程**（Web 登录态，二次确认）：
+
+```bash
+# 缺 confirm=true → 400 中文（提示二次确认），不落库、不下发
+POST /api/runtime/nodes/<ref>/providers/<providerId>/rotate
+{"confirm": true, "apiKey": "<新凭据，可省略=沿用原值重新封装>", "authToken": "<可选>"}
+# → {"ok":true,"data":{"providerId":"...","keyVersion":2,"rotatedAt":"...Z","expiresAt":"...Z","mode":"online","pushed":true,"queued":false}}
+```
+
+1. 网关用当前 secretbox 主密钥重新封装凭据（AAD 不变）、`key_version+1`、`key_rotated_at=now`、
+   `key_expires_at=now+90d`（`ProviderKeyValidity`）；未知 provider 返回 404，非 POST 返回 405。
+2. 在线节点立即收到 `provider.config`（`keyVersion` 为新版本、`keyExpiresAt` 为 RFC3339 UTC）；
+   离线节点入 `node_outbox`，重连后按当前 token 现算密文补发。响应只含元信息，不含任何凭据/密文。
+3. 审计 `node_audit{event_type:"provider.rotate", detail:{providerId,keyVersion}}`。
+
+**runtime 过渡期语义（schema v9）**：
+
+- 收到更高 `keyVersion` 时，当前 `sealed_api_key`/`sealed_auth_token` 与旧 `key_version` 整体挪到
+  `sealed_api_key_prev`/`sealed_auth_token_prev`/`key_version_prev`，并写
+  `prev_valid_until = now + keyRotationGraceSec`；同一帧的 `keyExpiresAt` 写入 `key_expires_at`。
+- 解密当前密文失败（例如网关重新封装后旧本地密钥/密文不匹配，或密文损坏）且 `now <= prev_valid_until`
+  → 回退上一版旧 key，并打印一条 `phase=provider-fallback ... reason=current-key-undecryptable`
+  结构化告警日志；过渡期过后不再回退，直接报错。
+- 低于本地 `key_version`（或 `config_version`）的帧判 `stale` 忽略；完全相同帧重发幂等（`unchanged`），
+  且不会清掉过渡期副本。普通配置更新（`keyVersion` 未变）保留既有过渡期副本。
+
+**到期告警**：
+
+- 网关后台 sweeper（`WS_NODE_KEY_SWEEP_SEC`，默认 3600s）：`key_expires_at < now()+14d` 为每个节点写
+  `node_audit{event_type:"provider.expiring", detail:{providerId,keyVersion,keyExpiresAt,daysLeft}}`；
+  同 `(node, providerId, keyExpiresAt)` 去重，不重复刷屏。
+- runtime `--v2-doctor` 的 `credentialExpiry` 输出
+  `providerKeys=[{"providerId":"...","keyVersion":2,"expiresInDays":10,"status":"WARN"}]`：
+  剩余 <14 天 `WARN`、已过期 `EXPIRED`，两者都让该检查判 FAIL（doctor 退出码 1）；
+  未设置到期时间为 `OK`（不告警），≥14 天为 `OK`。
+
+**回滚**：轮转只增 `llm_providers` 列与 runtime `providers` 列，回滚无需降级 schema；
+若新凭据不可用，直接再用旧凭据调用一次 rotate（`apiKey` 传旧值）即可产生新版本并覆盖；
+runtime 过渡期内即使当前密文异常也会回退上一版，保证滚动升级窗口不中断。
 
 ## 8. 浏览器入口、turn 调试端点与事件
 
@@ -476,3 +523,8 @@ bash scripts/v2-node-e2e.sh
 
 M5.3 增量实测（2026-12-22）：同一脚本累计 **334 项 PASS / 0 FAIL**（其中 M5.3 / S1 断言 30 条，
 见 `docs/v2.md` §21.4）；脚本新增端口 `E2E_TLS_GATEWAY_PORT`（默认 18085）与 `E2E_TLS_PORT`（默认 18087）。
+
+M5.4 增量实测（2026-12-22）：同一脚本继续追加 §11.4 M5.4 / S6 断言（缺 confirm 400、未知 provider 404、
+非 POST 405、rotate 返回 keyVersion=2/online、PG 重新封装与审计、runtime 落库 prev 副本与 3600s 过渡期、
+轮转后新 key 调 mock 成功、离线节点 rotate 入 outbox、`--v2-doctor` providerKeys WARN/EXPIRED/OK 三态），
+全量结果见交付报告与 `v2-m54-evidence/06-e2e-run.log`。

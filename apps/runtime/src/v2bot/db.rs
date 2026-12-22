@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::{V2Error, V2Result};
 
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -188,6 +188,20 @@ ALTER TABLE processed_prompts ADD COLUMN run_id TEXT NOT NULL DEFAULT '';
 "#;
 
 /// 按版本顺序执行的迁移表；新库执行 1+2+3+4+5+6+7+8，旧库只执行缺的版本。
+/// M5.4 / S6：schema v8 → v9，`providers` 增加凭据轮转过渡期列。
+///
+/// - 旧行 `key_version_prev=0`、`prev_valid_until=NULL`（无过渡期，行为不变）；
+/// - `key_rotated_at` / `key_expires_at` 为空表示「未轮转过 / 无到期时间」；
+/// - 只加列，不改既有密文与配置版本语义。
+pub const MIGRATION_V9_SQL: &str = r#"
+ALTER TABLE providers ADD COLUMN sealed_api_key_prev TEXT NOT NULL DEFAULT '';
+ALTER TABLE providers ADD COLUMN sealed_auth_token_prev TEXT NOT NULL DEFAULT '';
+ALTER TABLE providers ADD COLUMN key_version_prev INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE providers ADD COLUMN prev_valid_until INTEGER;
+ALTER TABLE providers ADD COLUMN key_rotated_at INTEGER;
+ALTER TABLE providers ADD COLUMN key_expires_at INTEGER;
+"#;
+
 pub const MIGRATIONS: &[(i64, &str)] = &[
     (1, SCHEMA_SQL),
     (2, MIGRATION_V2_SQL),
@@ -197,6 +211,7 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
     (6, MIGRATION_V6_SQL),
     (7, MIGRATION_V7_SQL),
     (8, MIGRATION_V8_SQL),
+    (9, MIGRATION_V9_SQL),
 ];
 
 const BOT_COLUMNS: &str = "bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source, sleep_until, sleep_text, next_retry_at, retry_count, last_wake_at, owner_node_id, lease_expires_at, lease_sec";
@@ -1506,7 +1521,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 8);
+        assert_eq!(SCHEMA_VERSION, 9);
         let bot = db.get_bot("gw-bot").unwrap().unwrap();
         assert_eq!(bot.source, "gateway");
         assert_eq!(bot.name, "gw");
@@ -1880,7 +1895,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 8);
+        assert_eq!(SCHEMA_VERSION, 9);
         let bot = db.get_bot("legacy").unwrap().unwrap();
         assert_eq!(bot.name, "old");
         assert_eq!(bot.config_version, 2);
@@ -1940,7 +1955,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 8);
+        assert_eq!(SCHEMA_VERSION, 9);
         // 旧数据保留。
         let bot = db.get_bot("legacy").unwrap().unwrap();
         assert_eq!(bot.owner_node_id, "rt-legacy");
@@ -1970,6 +1985,72 @@ mod tests {
             .collect::<Result<Vec<_>, _>>()
             .unwrap();
         assert_eq!(cols, vec!["bot_id", "last_sent_id", "updated_at"]);
+        drop(db);
+        let again = Db::open(&path).unwrap();
+        assert_eq!(again.schema_version().unwrap(), SCHEMA_VERSION);
+        drop(again);
+        let _ = std::fs::remove_file(&path);
+    }
+    #[test]
+    fn v8_database_migrates_to_v9_with_provider_rotation_columns() {
+        let path = temp_db_path("migrate-v8-v9");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_SQL).unwrap();
+            for sql in [
+                MIGRATION_V2_SQL,
+                MIGRATION_V3_SQL,
+                MIGRATION_V4_SQL,
+                MIGRATION_V5_SQL,
+                MIGRATION_V6_SQL,
+                MIGRATION_V7_SQL,
+                MIGRATION_V8_SQL,
+            ] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 8).unwrap();
+            conn.execute(
+                "INSERT INTO providers (provider_id, protocol, base_url, model, sealed_api_key, sealed_auth_token, key_version, config_version, enabled, updated_at)
+                 VALUES ('prov-legacy', 'openai-chat', 'http://127.0.0.1/v1', 'm', 'nv1:a:b', 'nv1:c:d', 2, 3, 1, 7)",
+                [],
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(SCHEMA_VERSION, 9);
+        let cols: Vec<String> = db
+            .conn
+            .prepare("SELECT name FROM pragma_table_info('providers') ORDER BY cid")
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        for want in [
+            "sealed_api_key_prev",
+            "sealed_auth_token_prev",
+            "key_version_prev",
+            "prev_valid_until",
+            "key_rotated_at",
+            "key_expires_at",
+        ] {
+            assert!(cols.contains(&want.to_string()), "missing column {want}");
+        }
+        // 旧行保留密文/版本，轮转过渡期列取默认值（无过渡期）。
+        let (kv, kv_prev, prev_until, rotated, expires): (i64, i64, Option<i64>, Option<i64>, Option<i64>) = db
+            .conn
+            .query_row(
+                "SELECT key_version, key_version_prev, prev_valid_until, key_rotated_at, key_expires_at
+                 FROM providers WHERE provider_id = 'prov-legacy'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            (kv, kv_prev, prev_until, rotated, expires),
+            (2, 0, None, None, None)
+        );
         drop(db);
         let again = Db::open(&path).unwrap();
         assert_eq!(again.schema_version().unwrap(), SCHEMA_VERSION);

@@ -99,6 +99,8 @@ func main() {
 		OutboxRetention:     time.Duration(cfg.V2NodeOutboxRetentionDays) * 24 * time.Hour,
 		PermissionSweepSec:  cfg.V2NodePermissionSweepSec,
 		TokenSweepSec:       cfg.V2NodeTokenSweepSec,
+		// M5.4 / S6：模型凭据到期告警扫描间隔（默认 1h）。
+		ProviderKeySweepSec: cfg.V2NodeKeySweepSec,
 		// M5.3 / S1：节点 mTLS（默认 off，不改变既有部署）。
 		TLSMode:         cfg.V2NodeTLSMode,
 		TLSCertFile:     cfg.V2NodeTLSCertFile,

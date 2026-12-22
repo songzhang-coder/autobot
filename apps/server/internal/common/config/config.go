@@ -57,6 +57,8 @@ type Config struct {
 	V2NodePermissionSweepSec int
 	// V2NodeTokenSweepSec 过期 token 吊销扫描间隔秒（WS_NODE_TOKEN_SWEEP_SEC，默认 300）。
 	V2NodeTokenSweepSec int
+	// V2NodeKeySweepSec 模型凭据到期告警扫描间隔秒（WS_NODE_KEY_SWEEP_SEC，默认 3600）。
+	V2NodeKeySweepSec int
 	// V2NodeTLSMode 节点 mTLS 模式（WS_V2_NODE_TLS_MODE=off|optional|required，默认 off；非法值回退 off）。
 	V2NodeTLSMode string
 	// V2NodeTLSCertFile 节点 mTLS 服务端证书（WS_V2_NODE_TLS_CERT_FILE）。
@@ -126,6 +128,7 @@ func Load() Config {
 		V2NodeOutboxRetentionDays: parseNonNegativeInt(os.Getenv("WS_NODE_OUTBOX_RETENTION_DAYS"), 7),
 		V2NodePermissionSweepSec:  parseNonNegativeInt(os.Getenv("WS_NODE_PERMISSION_SWEEP_SEC"), 5),
 		V2NodeTokenSweepSec:       parseNonNegativeInt(os.Getenv("WS_NODE_TOKEN_SWEEP_SEC"), 300),
+		V2NodeKeySweepSec:         parseNonNegativeInt(os.Getenv("WS_NODE_KEY_SWEEP_SEC"), 3600),
 		V2NodeTLSMode:             normalizeNodeTLSMode(os.Getenv("WS_V2_NODE_TLS_MODE")),
 		V2NodeTLSCertFile:         strings.TrimSpace(os.Getenv("WS_V2_NODE_TLS_CERT_FILE")),
 		V2NodeTLSKeyFile:          strings.TrimSpace(os.Getenv("WS_V2_NODE_TLS_KEY_FILE")),

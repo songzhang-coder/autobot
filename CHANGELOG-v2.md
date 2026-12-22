@@ -5,6 +5,27 @@
 
 ## 未发布（v2 分支累积，下次 alpha 发布时归并）
 
+### M5.4 / S6 模型凭据轮转（手动轮转 + 到期告警）
+
+- **网关**（`apps/server/internal/nodes`）：新增 `POST /api/runtime/nodes/<ref>/providers/<id>/rotate`
+  （Web 鉴权 + `confirm=true` 二次确认，缺 `confirm` 返回 400 中文）；`RotateProviderKey` 用当前
+  secretbox 主密钥重新封装凭据（或采用传入的新 `apiKey`/`authToken`），`key_version+1`、
+  `key_rotated_at=now`、`key_expires_at=now+90d`（S6-D2），在线直推 `provider.config`（带新
+  `keyVersion`/`keyExpiresAt` RFC3339）、离线入 `node_outbox`，写 `node_audit{provider.rotate}`。
+- **到期告警**：新迁移 `074_provider_key_rotation.sql`（`llm_providers` 只加 `key_version`/
+  `key_rotated_at`/`key_expires_at` 列）；`WS_NODE_KEY_SWEEP_SEC`（默认 3600s）后台 sweeper 对
+  `key_expires_at < now()+14d` 的 provider 写 `node_audit{provider.expiring}`（同 node/provider/到期时刻去重）。
+- **runtime**（`v2bot`，schema v9）：`providers` 增加 `sealed_api_key_prev`/`sealed_auth_token_prev`/
+  `key_version_prev`/`prev_valid_until`/`key_rotated_at`/`key_expires_at`；新 `config.keyRotationGraceSec`
+  （默认 3600，clamp 0–86400，S6-D3）；轮转时旧密文保留一个版本，当前密文解密失败且在过渡期内回退旧 key
+  并打 `phase=provider-fallback` 告警日志；低 `keyVersion` 帧判 `stale`，同版本重发幂等且不清过渡期副本。
+- **doctor**：`--v2-doctor credentialExpiry` 输出 `providerKeys=[{providerId,keyVersion,expiresInDays,status}]`，
+  剩余 <14 天 `WARN`、已过期 `EXPIRED` 均判 FAIL，未设置到期时间/≥14 天 `OK`。
+- **测试**：Go `internal/nodes/provider_rotate_test.go`（`TestProviderRotate*`/`TestKeyExpiry*`，先红后绿）；
+  Rust `tests/v2bot_provider.rs`（R1–R5，先红后绿）；`scripts/v2-node-e2e.sh` 新增 §11.4 M5.4 断言。
+- **文档**：`docs/v2-node.md` §1/§3/§4/§7.1（轮转流程、过渡期语义、到期告警、回滚）。
+- **未做**：自动轮转/定时强制轮转、凭据吊销后立即踢正在进行的 turn（沿用下一轮调用生效）。
+
 ### M5.3 / S1 节点 mTLS 与客户端证书
 
 - **网关**（`apps/server/internal/nodes`）：新增 `mtls.go` 与独立 TLS 监听（只挂 `/ws/v2/node`，默认

@@ -434,6 +434,7 @@ mod tests {
             context: super::super::context::ContextPolicy::default(),
             memory_file: "MEMORY.md".into(),
             log_json: false,
+            key_rotation_grace_sec: 3600,
             node: crate::v2bot::config::NodeConfig::default(),
             bots,
             llm: super::super::config::LlmConfig {
