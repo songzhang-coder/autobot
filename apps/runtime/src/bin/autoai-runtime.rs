@@ -561,6 +561,7 @@ fn print_usage() {
     eprintln!("  --v2-status [--json] [--config PATH]  只读运行态摘要（不启动调度、不取锁、不写 DB）");
     eprintln!("  --v2-metrics [--config PATH]  输出 Prometheus 文本指标（只读 DB，供抓取/落盘）");
     eprintln!("  --v2-doctor [--config PATH]  离线自检（配置/DB/workspace/curl/LLM/锁/凭据到期/outbox 积压），全 PASS 退出 0，否则 1");
+    eprintln!("  --v2-security-audit [--json] [--config PATH]  分级安全检查（只读；PASS/WARN/FAIL + 中文修法；0=无 FAIL、1=有 FAIL、2=配置错误）");
     eprintln!("  --v2-import --from <jsonl> [--dry-run] [--bot ID] [--config PATH]  从 PG 导出的 JSONL 迁移到本地库（单事务、幂等、失败回滚）");
     eprintln!("  --v2-log-json  把 v2bot 唤醒日志输出为单行 JSON（等价 v2bot.logJson=true；不打印密钥）");
   }
@@ -629,7 +630,7 @@ fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
       }
       #[cfg(feature = "v2-bot")]
       "--v2-init" | "--v2-check-config" | "--v2-daemon" | "--v2-sessions" | "--v2-status"
-      | "--v2-metrics" | "--v2-doctor" | "--v2-import" => {
+      | "--v2-metrics" | "--v2-doctor" | "--v2-security-audit" | "--v2-import" => {
         out.command = Some(arg.to_string());
       }
       #[cfg(feature = "v2-bot")]
@@ -940,6 +941,32 @@ fn dispatch_doctor(cli: &CliOptions) -> ! {
 }
 
 #[cfg(feature = "v2-bot")]
+fn dispatch_security_audit(cli: &CliOptions) -> ! {
+  use autoai_runtime::v2bot::audit;
+
+  let path = config_path(cli);
+  let report = match audit::audit_file(&path) {
+    Ok(report) => report,
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-security-audit 配置读取失败: {err}");
+      std::process::exit(2);
+    }
+  };
+  if cli.sessions_json {
+    match serde_json::to_string_pretty(&report.to_value()) {
+      Ok(text) => println!("{text}"),
+      Err(err) => {
+        eprintln!("autoai-runtime: --v2-security-audit JSON 输出失败: {err}");
+        std::process::exit(2);
+      }
+    }
+  } else {
+    println!("{}", report.to_text());
+  }
+  std::process::exit(report.exit_code());
+}
+
+#[cfg(feature = "v2-bot")]
 fn dispatch_outbox(cli: &CliOptions) -> ! {
   use autoai_runtime::v2bot::{config::V2BotConfig, db::Db, outbox};
 
@@ -1211,6 +1238,10 @@ fn dispatch_cli(command: &str, cli: &CliOptions) -> ! {
     #[cfg(feature = "v2-bot")]
     "--v2-doctor" => {
       dispatch_doctor(cli);
+    }
+    #[cfg(feature = "v2-bot")]
+    "--v2-security-audit" => {
+      dispatch_security_audit(cli);
     }
     #[cfg(feature = "v2-bot")]
     "--v2-import" => {
@@ -1574,6 +1605,15 @@ mod tests {
     assert_eq!(cli.command.as_deref(), Some("--v2-doctor"));
     let cli = parse_cli(&args(&["--v2-metrics", "--config", "/tmp/c.json"])).unwrap();
     assert_eq!(cli.command.as_deref(), Some("--v2-metrics"));
+    let cli = parse_cli(&args(&[
+      "--v2-security-audit",
+      "--json",
+      "--config",
+      "/tmp/c.json",
+    ]))
+    .unwrap();
+    assert_eq!(cli.command.as_deref(), Some("--v2-security-audit"));
+    assert!(cli.sessions_json);
     let cli = parse_cli(&args(&["--v2-selftest", "--v2-log-json", "--config", "/tmp/c.json"])).unwrap();
     assert_eq!(cli.command.as_deref(), Some("--v2-selftest"));
     assert!(cli.log_json);
@@ -1616,6 +1656,7 @@ mod tests {
       "--v2-status",
       "--v2-metrics",
       "--v2-doctor",
+      "--v2-security-audit",
       "--v2-log-json",
       "--v2-sessions",
       "--v2-import",
