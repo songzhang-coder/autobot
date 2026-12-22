@@ -917,8 +917,9 @@ export function AutoAIHostApp() {
     <HostHome
       title="先给助手选工作环境"
       bots={bots}
-      onOpenSettings={openBotDesktop}
+            onOpenSettings={openBotDesktop}
       onCreate={() => botEditRef.current?.openCreate()}
+      onCreateFromTemplate={() => botEditRef.current?.openTemplates()}
       onOpenModelSettings={openModelSettings}
       onboardingDismissed={onboardingDismissed}
       onDismissOnboarding={dismissOnboarding}
@@ -930,8 +931,9 @@ export function AutoAIHostApp() {
     <HostHome
       title="选一个助手"
       bots={bots}
-      onOpen={handleActivateBot}
+            onOpen={handleActivateBot}
       onCreate={() => botEditRef.current?.openCreate()}
+      onCreateFromTemplate={() => botEditRef.current?.openTemplates()}
       onOpenModelSettings={openModelSettings}
       onboardingDismissed={onboardingDismissed}
       onDismissOnboarding={dismissOnboarding}

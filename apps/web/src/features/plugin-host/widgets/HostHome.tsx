@@ -19,6 +19,7 @@ export function HostHome({
   bots = [],
   onOpen,
   onCreate,
+  onCreateFromTemplate,
   onOpenSettings,
   onOpenModelSettings,
   onboardingDismissed,
@@ -28,6 +29,7 @@ export function HostHome({
   bots?: BotListItem[]
   onOpen?: (sessionId: string) => void
   onCreate?: () => void
+  onCreateFromTemplate?: () => void
   onOpenSettings?: (botId: string) => void
   onOpenModelSettings?: () => void
   onboardingDismissed?: boolean
@@ -72,13 +74,28 @@ export function HostHome({
             </li>
           )
         })}
-        {onCreate ? (
+                {onCreate ? (
           <li>
             <button type="button" className="host-home-row is-create" onClick={onCreate}>
               <span className="host-bot-rail-add-face" aria-hidden>
                 <Codicon name="add" size={18} />
               </span>
               <span className="host-home-row-title">新建助手</span>
+            </button>
+          </li>
+        ) : null}
+        {onCreateFromTemplate ? (
+          <li>
+            <button
+              type="button"
+              className="host-home-row is-template"
+              onClick={onCreateFromTemplate}
+            >
+              <span className="host-bot-rail-add-face" aria-hidden>
+                <Codicon name="tasklist" size={16} />
+              </span>
+              <span className="host-home-row-title">从模板开始</span>
+              <span className="host-home-row-duty">每日简报 / 网页价格监测 / GitHub 值守</span>
             </button>
           </li>
         ) : null}

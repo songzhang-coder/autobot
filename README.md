@@ -40,6 +40,8 @@
 - **开源可改**：MIT 许可，server / web / runtime / Flutter 客户端同仓，CI 覆盖 Go、Web、Rust 与 Flutter。
 
 > 第一次使用？直接看 **[5 分钟上手指南](docs/quickstart.md)**：起服务 → 配模型 → 添加本机 → 新建助手 → 发第一条消息。
+>
+> 想在左栏「从模板开始」里一键预填助手（每日简报 / 网页价格监测 / GitHub 值守）？模板字段、所需工具权限与能力边界见 **[docs/templates.md](docs/templates.md)**。
 
 ---
 

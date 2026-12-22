@@ -45,7 +45,8 @@ export function HostSidebarDrawers({
 
   if (botEditRef) {
     botEditRef.current = {
-      openCreate: bots.openCreate,
+            openCreate: bots.openCreate,
+      openTemplates: bots.openTemplates,
       openDuty: bots.openDuty,
       openBot: bots.openBot,
       openSettings: bots.openSettings,

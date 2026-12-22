@@ -49,6 +49,7 @@ func (m *Module) RegisterRoutes(mux *http.ServeMux) error {
 	// Runner：bot 插件 listen / listMessages 用 runner token 解析本尊 session→botId。
 	access.Handle(m.ctx, mux, "/api/bots", access.Kinds(access.Web, access.Runner), m.handleRoot)
 	access.Handle(m.ctx, mux, "/api/bots/", access.Kinds(access.Web, access.Runner), m.handleOne)
+	access.Handle(m.ctx, mux, "/api/bot-templates", access.Kinds(access.Web), m.handleBotTemplates)
 	return nil
 }
 

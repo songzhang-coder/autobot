@@ -52,11 +52,16 @@ import {
   type HostBotModelOption,
   type HostBotWorkspaceOption,
 } from './HostBotSettingsModal'
+import { TemplatePickerModal } from '@/features/templates/TemplatePickerModal'
+import type { BotTemplate } from '@/features/templates/botTemplatesApi'
+import { templateDutyText } from '@/features/templates/templateModel'
 
 export const HOST_BOT_DRAWER_ID = 'builtin:bots'
 
 export type HostBotEditHandle = {
   openCreate: () => void
+  /** 打开「从模板开始」弹窗；选中模板后预填新建表单。 */
+  openTemplates: () => void
   openDuty: () => void
   /** 打开指定助手的设置。focusPlugin 滚到该插件配置。 */
   openBot: (botId: string, focusPlugin?: string) => void
@@ -108,7 +113,8 @@ export function useHostBotList({
   const toast = useToast()
   const [bots, setBots] = useState<BotListItem[]>([])
   const [loading, setLoading] = useState(true)
-  const [settingsOpen, setSettingsOpen] = useState(false)
+    const [settingsOpen, setSettingsOpen] = useState(false)
+  const [templatePickerOpen, setTemplatePickerOpen] = useState(false)
   const [settingsFocusPlugin, setSettingsFocusPlugin] = useState('')
   const [settingsFocusSeq, setSettingsFocusSeq] = useState(0)
   const [modalMode, setModalMode] = useState<'create' | 'edit'>('create')
@@ -441,11 +447,11 @@ export function useHostBotList({
     setCurrentWorkspaceLabel(form.currentWorkspaceLabel)
   }
 
-  const openCreate = useCallback(() => {
+    const startCreate = useCallback((prefillTitle: string, prefillDuty: string) => {
     setModalMode('create')
     setEditId('')
-    setEditTitle('')
-    setEditDuty('')
+    setEditTitle(prefillTitle)
+    setEditDuty(prefillDuty)
     setEditAvatar('')
     setEditModelProviderId('')
     setEditSubtaskModelProviderIds([])
@@ -469,6 +475,19 @@ export function useHostBotList({
     refreshModelOptions,
     revealSettingsTab,
   ])
+
+  const openCreate = useCallback(() => {
+    startCreate('', '')
+  }, [startCreate])
+
+  const openTemplates = useCallback(() => {
+    setTemplatePickerOpen(true)
+  }, [])
+
+  const applyTemplate = useCallback((tpl: BotTemplate) => {
+    setTemplatePickerOpen(false)
+    startCreate(tpl.name, templateDutyText(tpl))
+  }, [startCreate])
 
   const openEditItem = useCallback(async (item: BotListItem) => {
     const id = botIdOf(item)
@@ -721,12 +740,19 @@ export function useHostBotList({
       onRemove={(item) => {
         void removeBot(item)
       }}
-      onCreate={openCreate}
+            onCreate={openCreate}
+      onCreateFromTemplate={openTemplates}
     />
   )
 
   const settingsModal: ReactNode = (
-    <HostBotSettingsModal
+    <>
+      <TemplatePickerModal
+        open={templatePickerOpen}
+        onClose={() => setTemplatePickerOpen(false)}
+        onPick={applyTemplate}
+      />
+      <HostBotSettingsModal
       open={settingsOpen}
       mode={modalMode}
       botId={modalMode === 'edit' ? editId : ''}
@@ -771,14 +797,16 @@ export function useHostBotList({
       onFastModeChange={setEditFastMode}
       onChannelSlotsChange={setEditChannelSlots}
       onWakeSlotsChange={setEditWakeSlots}
-      onWorkspaceDeviceChange={setEditWorkspaceDevice}
-    />
+            onWorkspaceDeviceChange={setEditWorkspaceDevice}
+      />
+    </>
   )
 
   return {
     body,
     settingsModal,
     openCreate,
+    openTemplates,
     openDuty,
     openBot,
     openSettings,
