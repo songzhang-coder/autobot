@@ -2,8 +2,32 @@
 
 > 本文件只记录 **v2 预发布线**（`2.0.0-alpha.N`）。稳定线 `v0.2.x` 的变更见 main 分支的 [`CHANGELOG.md`](CHANGELOG.md)。
 > 两个文件互相独立，避免 v2 与 v0.2.x 并行维护时的合并冲突。
+> 在途变更临时放在 `## 未发布` 段，发布时归并进对应 `## [X.Y.Z]` 段。
 
-## 未发布（v2 分支累积，下次 alpha 发布时归并）
+## [2.0.0-alpha.2] - 2026-12-22
+
+本版为 v2 首个完整 M5 预发布：在 M5.1 版本号与发布流水线基础上，合入 M5.3 节点 mTLS、M5.4 模型凭据轮转、M5.5 老数据迁移、M5.6 默认值翻转与灰度、M5.7 连接上限/弱网注入与双执行面收敛文档。
+
+M5 首批：把 v2 分支的版本号与发布流水线切到 `2.0.0-alpha.N` 口径，并补上 v2 专用发布工作流。
+
+- **版本号统一**：`2.0.0-alpha.2`（6 个 `package.json`、`apps/runtime/Cargo.toml` + `Cargo.lock`、`bun.lock`、
+  `apps/mobile/pubspec.yaml`（`+76`）、`apps/server/cmd/desk-worker/main.go` 的 `workerVersion`、
+  `Dockerfile` 的 `ARG RUNTIME_VERSION`、`docker-compose.yml` 的 `AUTOBOT_RUNTIME_VERSION` 默认值）；
+  文档与示例（`docs/quickstart*`、`docs/self-hosting*`、`docs/roadmap.md`、`docs/demo.md`、README 中英、
+  issue 模板、协议 fixture `docs/v2-node-fixtures/hello_ok.json`）同步到 v2 口径。
+- **版本钉脚本支持 semver 预发布**（`scripts/check-version-pins.sh`）：版本正则接受 `X.Y.Z-alpha.N`；
+  旧版本号扫描按发布线隔离（v2 只与 `v2.*` tag 比较、v0.2.x 只与 `v0.*` 比较），
+  预发布线的 `CHANGELOG-v2.md` 与 `docs/` 允许出现历史版本号。
+- **新增 v2 发布流水线**（`.github/workflows/v2-release.yml`）：push tag `v2.*` 时构建
+  server（linux-amd64）+ web tar + 5 平台 runtime + `SHA256SUMS.txt`，创建 **pre-release**
+  （`prerelease: true`）并上传资产；容器镜像只推 `ghcr.io/songzhang-coder/autobot:v2.0.0-alpha.N`
+  （**不推 `latest`**、不推 `0.2.x` 类标签）。`workflow_dispatch` 为干跑：只构建与打包，不建 Release、不推镜像。
+  `verify` job 断言 prerelease 状态、资产数 ≥ 13 且 13 个必需资产名逐个存在（v2 不产出 image `tar.gz`/`.sha256`，
+  比 main 的 15 件少 2）。
+- **v2-ci 增加 workflow YAML 校验**：`.github/workflows/*.yml` 全部用 `js-yaml` 解析，避免 YAML 语法错误静默失效。
+- **文档**：`docs/v2.md` 新增「版本与发布」小节（版本方案、tag 规则、发布链隔离、回滚口径）。
+- **文档修正**（承接 M4 收口核对）：`docs/ws-v2-node-protocol.md` 三处 `§` 交叉引用改为带文件名的正确指向
+  （PR #43 已合并）。
 
 ### M5.7 / M5-B9 连接上限 + 弱网注入（S10）与双执行面收敛（S11）
 
@@ -118,29 +142,6 @@
   `--v2-doctor credentialExpiry` 口径、`docs/security-v2-node-review.md` §9、`docs/v2-node.md` §10/§11 同步更新。
 - **未做**：证书自动轮换、CRL/OCSP 吊销、热加载、Windows 证书存储导入；`required` 作为默认强制计划在
   `v2.0.0` 前完成。
-
-## [2.0.0-alpha.2] - 2026-12-22
-
-M5 首批：把 v2 分支的版本号与发布流水线切到 `2.0.0-alpha.N` 口径，并补上 v2 专用发布工作流。
-
-- **版本号统一**：`2.0.0-alpha.2`（6 个 `package.json`、`apps/runtime/Cargo.toml` + `Cargo.lock`、`bun.lock`、
-  `apps/mobile/pubspec.yaml`（`+76`）、`apps/server/cmd/desk-worker/main.go` 的 `workerVersion`、
-  `Dockerfile` 的 `ARG RUNTIME_VERSION`、`docker-compose.yml` 的 `AUTOBOT_RUNTIME_VERSION` 默认值）；
-  文档与示例（`docs/quickstart*`、`docs/self-hosting*`、`docs/roadmap.md`、`docs/demo.md`、README 中英、
-  issue 模板、协议 fixture `docs/v2-node-fixtures/hello_ok.json`）同步到 v2 口径。
-- **版本钉脚本支持 semver 预发布**（`scripts/check-version-pins.sh`）：版本正则接受 `X.Y.Z-alpha.N`；
-  旧版本号扫描按发布线隔离（v2 只与 `v2.*` tag 比较、v0.2.x 只与 `v0.*` 比较），
-  预发布线的 `CHANGELOG-v2.md` 与 `docs/` 允许出现历史版本号。
-- **新增 v2 发布流水线**（`.github/workflows/v2-release.yml`）：push tag `v2.*` 时构建
-  server（linux-amd64）+ web tar + 5 平台 runtime + `SHA256SUMS.txt`，创建 **pre-release**
-  （`prerelease: true`）并上传资产；容器镜像只推 `ghcr.io/songzhang-coder/autobot:v2.0.0-alpha.N`
-  （**不推 `latest`**、不推 `0.2.x` 类标签）。`workflow_dispatch` 为干跑：只构建与打包，不建 Release、不推镜像。
-  `verify` job 断言 prerelease 状态、资产数 ≥ 13 且 13 个必需资产名逐个存在（v2 不产出 image `tar.gz`/`.sha256`，
-  比 main 的 15 件少 2）。
-- **v2-ci 增加 workflow YAML 校验**：`.github/workflows/*.yml` 全部用 `js-yaml` 解析，避免 YAML 语法错误静默失效。
-- **文档**：`docs/v2.md` 新增「版本与发布」小节（版本方案、tag 规则、发布链隔离、回滚口径）。
-- **文档修正**（承接 M4 收口核对）：`docs/ws-v2-node-protocol.md` 三处 `§` 交叉引用改为带文件名的正确指向
-  （PR #43 已合并）。
 
 ### 已知偏差
 
