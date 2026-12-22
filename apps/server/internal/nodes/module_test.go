@@ -233,6 +233,45 @@ func TestNodeAPIDeleteAndRevokeKickActiveConnection(t *testing.T) {
 	}
 }
 
+// TestNodesListIncludesOnlineAndAssignedBotCount 覆盖 M4.3 节点视图补充：列表项带 online 与 assignedBotCount。
+func TestNodesListIncludesOnlineAndAssignedBotCount(t *testing.T) {
+	e := newAPITestEnv(t)
+	db := e.m.Store().db
+	const nodeID = "rt-1111222233334444"
+	const botID = "bot-list-count"
+	nodeUUID, _ := e.createNode(t, e.alice, nodeID, "list-node")
+	insertTestBot(t, db, botID, "node-api-alice", "List Bot", "running", "", "")
+	t.Cleanup(func() { _, _ = db.Exec(`DELETE FROM bots WHERE id = $1`, botID) })
+	if code, _, raw := e.do(t, e.alice, http.MethodPost, "/api/runtime/nodes/"+nodeUUID+"/bots", `{"botId":"`+botID+`"}`); code != http.StatusOK {
+		t.Fatalf("assign bot = %d body=%s", code, raw)
+	}
+
+	code, parsed, raw := e.do(t, e.alice, http.MethodGet, "/api/runtime/nodes", "")
+	if code != http.StatusOK {
+		t.Fatalf("list nodes = %d body=%s", code, raw)
+	}
+	items, ok := parsed["data"].([]any)
+	if !ok || len(items) != 1 {
+		t.Fatalf("list data = %v", parsed["data"])
+	}
+	row := items[0].(map[string]any)
+	if online, _ := row["online"].(bool); online {
+		t.Fatalf("online = %v, want false", row["online"])
+	}
+	if count, _ := row["assignedBotCount"].(float64); int(count) != 1 {
+		t.Fatalf("assignedBotCount = %v, want 1", row["assignedBotCount"])
+	}
+
+	// 详情同样带 assignedBotCount。
+	code, parsed, raw = e.do(t, e.alice, http.MethodGet, "/api/runtime/nodes/"+nodeUUID, "")
+	if code != http.StatusOK {
+		t.Fatalf("detail node = %d body=%s", code, raw)
+	}
+	if count, _ := dataOf(t, parsed)["assignedBotCount"].(float64); int(count) != 1 {
+		t.Fatalf("detail assignedBotCount = %v, want 1", dataOf(t, parsed)["assignedBotCount"])
+	}
+}
+
 func TestNodesAPIRejectsNonWebMethodsAndUnknownRoutes(t *testing.T) {
 	e := newAPITestEnv(t)
 	if code, _, _ := e.do(t, e.alice, http.MethodPut, "/api/runtime/nodes", `{}`); code != http.StatusMethodNotAllowed {

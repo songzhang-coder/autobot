@@ -14,6 +14,8 @@ import { setCurrentSessionId } from '@/features/workbench/WorkbenchRuntime'
 import { ModelSettingsDialog } from '@/features/llm-config/ModelSettingsDialog'
 import { LOCAL_LOGIN_NOTICE_DISMISS_KEY, LocalLoginNotice } from './LocalLoginNotice'
 import { isModelSettingsPath } from '@/features/llm-config/modelSettings'
+import { NodesSettingsDialog } from '@/features/v2-nodes/NodesSettingsDialog'
+import { isNodesSettingsPath } from '@/features/v2-nodes/nodeModel'
 import { setOpenPluginViewHandler } from './openPluginView'
 import { redirectToLogin } from '@/shared/loginRedirect'
 import {
@@ -181,6 +183,12 @@ export function AutoAIHostApp() {
     setModelSettingsOpen(false)
     if (isModelSettingsPath(window.location.pathname)) window.history.replaceState(null, '', '/')
   }, [])
+  const [nodesSettingsOpen, setNodesSettingsOpen] = useState(() => isNodesSettingsPath(window.location.pathname))
+  const closeNodesSettings = useCallback(() => {
+    setNodesSettingsOpen(false)
+    if (isNodesSettingsPath(window.location.pathname)) window.history.replaceState(null, '', '/')
+  }, [])
+  const openNodesSettings = useCallback(() => setNodesSettingsOpen(true), [])
   const [onboardingDismissed, dismissOnboarding] = useDismissibleFlag('autobot.onboarding.dismissed')
   const [localLoginNoticeDismissed, dismissLocalLoginNotice] = useDismissibleFlag(
     LOCAL_LOGIN_NOTICE_DISMISS_KEY,
@@ -958,6 +966,7 @@ export function AutoAIHostApp() {
         onOpenBotSettingsTab={openBotSettingsTab}
         onCloseBotSettingsTab={closeBotSettingsTab}
         onOpenModelSettings={openModelSettings}
+        onOpenNodesSettings={openNodesSettings}
         onOpenHelp={openHelp}
       />
       </div>
@@ -1122,6 +1131,7 @@ export function AutoAIHostApp() {
         />
       ) : null}
       <ModelSettingsDialog open={modelSettingsOpen} onClose={closeModelSettings} />
+      <NodesSettingsDialog open={nodesSettingsOpen} onClose={closeNodesSettings} />
     </div>
   )
 }

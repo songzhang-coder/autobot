@@ -257,6 +257,29 @@ curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
   - 审计 `detail` 只含元信息（`eventId/runId/seq/kind/type/botId/sessionId/idempotencyKey/providerId` 等），
     不含明文凭据或 `nv1:` 密文。
 
+### 8.3 Web 节点管理页（M4.3）
+
+不想敲 curl 时，直接用 Web 设置页管理节点：打开工作台左侧窄栏底部的「Runtime 节点」图标，
+或深链 `/settings/nodes`（`WorkPage` 会直接弹出管理弹层）。
+
+- **列表**：每个节点显示在线状态（`online` 取自网关内存连接表，断连后立即变离线）、已分配 bot 数、
+  令牌前缀（只显示前缀，永不含明文）。离线节点会给出下一步：重新执行「添加本机」得到的安装命令。
+- **创建节点**：填名称即可，nodeId 由前端生成 `rt-` + 16 位小写 hex（与网关校验一致）；创建成功后
+  **明文令牌只在一次弹层里出现**，复制后关闭即清空内存状态（不写 localStorage / console / URL / 日志 / 审计）。
+- **改名**：`PATCH /api/runtime/nodes/<ref>`，body `{name}`，去首尾空白后 1..64 个字符；仅 owner 可改。
+- **令牌**：「签发新令牌（轮换）」会吊销该节点其余活跃令牌并返回新明文（同样只在一次弹层出现）；
+  列表里的令牌可单独「吊销」。轮换后旧令牌立即 401，需要把新令牌写进本机 runtime 配置。
+- **bot 归属与离线改派**：列出 `owner_node_id` 指向该节点的 bot，可「解除归属」；节点离线且名下有 bot 时，
+  可选一个在线节点逐个「改派」（`POST /api/runtime/nodes/<target>/bots {botId}`），避免 bot 停摆。
+- **审计**：`GET /api/runtime/nodes/<ref>/audit?limit=<1..200>&beforeId=&eventType=`，按 id 倒序分页
+  （`nextBeforeId` 仅在本页满时返回，作为下一次 `beforeId`）；事件类型可过滤（`provider.push`/`turn.event`/
+  `turn.prompt`/`node.hello`/`token.rotate`/`bot.assign`…）。`detail` 由服务端**读时脱敏**：敏感键
+  （`token/secret/password/api_key/auth_token/authorization/nv1` 等，大小写不敏感）值替换为 `***`，
+  单条字符串超过 512 字符截断并加 `…`，整条 `detail` 超过 4096 字节返回 `{"truncated":true,"preview":…}`，
+  非法 JSON 返回 `{"raw":…}`——审计接口不会回显令牌明文或 `nv1:` 密文。
+- **内部调试**：详情底部「内部调试」面板（明确标注仅供排障）直接 `POST /api/runtime/nodes/<ref>/prompt`
+  下发一条 prompt，不进入普通聊天记录；普通对话请走 §8.1 的浏览器入口。
+
 ## 9. 排障
 
 | 现象 | 检查 | 处理 |

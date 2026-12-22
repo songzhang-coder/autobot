@@ -21,6 +21,7 @@ export type HostSidebarRailProps = {
   onOpenBotSettingsTab?: (info: HostBotSettingsOpen) => void
   onCloseBotSettingsTab?: () => void
   onOpenModelSettings: () => void
+  onOpenNodesSettings?: () => void
   onOpenHelp: () => void
 }
 
@@ -38,6 +39,7 @@ export function HostSidebarRail({
   onOpenBotSettingsTab,
   onCloseBotSettingsTab,
   onOpenModelSettings,
+  onOpenNodesSettings,
   onOpenHelp,
 }: HostSidebarRailProps) {
   return (
@@ -82,6 +84,17 @@ export function HostSidebarRail({
           >
             <Codicon name="settings-gear" size={DS_ICON_MD} />
           </IconButton>
+          {onOpenNodesSettings ? (
+            <IconButton
+              className="host-sidebar-foot-btn"
+              label="Runtime 节点"
+              title="Runtime 节点"
+              tooltipPlacement="right"
+              onClick={onOpenNodesSettings}
+            >
+              <Codicon name="server-process" size={DS_ICON_MD} />
+            </IconButton>
+          ) : null}
           <IconButton
             className="host-sidebar-foot-btn"
             label="帮助"

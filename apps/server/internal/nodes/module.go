@@ -132,6 +132,8 @@ type nodeView struct {
 	CreatedAt       time.Time   `json:"createdAt"`
 	UpdatedAt       time.Time   `json:"updatedAt"`
 	Tokens          []tokenView `json:"tokens"`
+	// AssignedBotCount 是该节点名下（owner_node_id 命中）仍在绑定的 bot 数。
+	AssignedBotCount int `json:"assignedBotCount"`
 }
 
 func viewToken(tok Token) tokenView {
@@ -191,7 +193,7 @@ func (m *Module) requireUser(w http.ResponseWriter, r *http.Request) (string, bo
 
 func writeStoreError(w http.ResponseWriter, err error) {
 	switch {
-	case errors.Is(err, ErrInvalidNodeID):
+	case errors.Is(err, ErrInvalidNodeID), errors.Is(err, ErrInvalidNodeName):
 		httpx.Error(w, http.StatusBadRequest, err)
 	case errors.Is(err, ErrNodeExists):
 		httpx.Error(w, http.StatusConflict, err)
@@ -219,8 +221,15 @@ func (m *Module) handleNodes(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out := make([]nodeView, 0, len(nodes))
+		counts, countErr := m.store.CountAssignedBots(r.Context(), user)
+		if countErr != nil {
+			writeStoreError(w, countErr)
+			return
+		}
 		for _, node := range nodes {
-			out = append(out, m.viewNode(node))
+			view := m.viewNode(node)
+			view.AssignedBotCount = counts[node.NodeID]
+			out = append(out, view)
 		}
 		total := len(out)
 		httpx.List(w, out, httpx.ListMeta{Total: &total})
@@ -280,7 +289,11 @@ func (m *Module) handleNodeItem(w http.ResponseWriter, r *http.Request) {
 				writeStoreError(w, err)
 				return
 			}
-			httpx.Success(w, m.viewNode(node))
+			view := m.viewNode(node)
+			view.AssignedBotCount = m.assignedBotCount(r.Context(), user, node.NodeID)
+			httpx.Success(w, view)
+		case http.MethodPatch:
+			m.handleNodePatch(w, r, user, ref)
 		case http.MethodDelete:
 			node, err := m.store.DeleteNode(r.Context(), user, ref)
 			if err != nil {
@@ -309,6 +322,10 @@ func (m *Module) handleNodeItem(w http.ResponseWriter, r *http.Request) {
 		}
 		if parts[1] == "events" {
 			m.handleNodeEvents(w, r, user, ref)
+			return
+		}
+		if parts[1] == "audit" {
+			m.handleNodeAudit(w, r, user, ref)
 			return
 		}
 		if parts[1] == "cancel" {

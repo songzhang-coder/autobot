@@ -1527,6 +1527,164 @@ MOCK_AFTER_WS="$(jq -s 'map(select(.event=="request")) | length' "$MOCK_LOG")"
 check "M4.2 浏览器两次真实开口共 2 次模型调用（重复 prompt 0 次）" test "$((MOCK_AFTER_WS - MOCK_BEFORE_WS))" = "2"
 check "M4.2 abort 路径无 v2_node_offline 误报、turn.progress(phase=cancelling) 已推给浏览器" jq -e '.abort.cancellingProgress == true and .abort.terminalStatus == "cancelled" and .abort.terminalReason == "cancelled"' "$WS_JSON"
 
+# ---------- 11.3. M4.3 审计查询 API + PATCH 改名 + 令牌轮换（先红后绿） ----------
+# Web 节点管理页（/settings/nodes）走的就是这组接口：列表 online/assignedBotCount、审计分页与读时脱敏、
+# PATCH 改名、token 轮换（旧令牌立即失效、新令牌可重连）。本段只用网关 API + 库内断言，不打印任何令牌明文。
+gw_status() { # gw_status <method> <path> [body-file] -> HTTP 状态码（不输出响应体）
+  local method="$1" path="$2" body="${3:-}"
+  if [ -n "$body" ]; then
+    curl -sS --max-time 15 -o /dev/null -w '%{http_code}' -b "$WORK/cookie-$GW_PORT.jar" \
+      -H 'Content-Type: application/json' -X "$method" --data-binary @"$body" \
+      "http://127.0.0.1:$GW_PORT$path"
+  else
+    curl -sS --max-time 15 -o /dev/null -w '%{http_code}' -b "$WORK/cookie-$GW_PORT.jar" \
+      -X "$method" "http://127.0.0.1:$GW_PORT$path"
+  fi
+}
+M43_CHECKS="$EVIDENCE_DIR/checks"
+
+# --- 列表：online 来自 hub 连接表，assignedBotCount 来自 bots.owner_node_id ---
+M43_NODE_LIST="$M43_CHECKS/m4.3-node-list.json"
+gw_api "$GW_PORT" GET /api/runtime/nodes > "$M43_NODE_LIST"
+check "M4.3 节点列表 online=true 且 assignedBotCount>=1（$NODE_ID）" jq -e --arg nid "$NODE_ID" \
+  '.ok == true and any(.data[]; .nodeId == $nid and .online == true and .assignedBotCount >= 1)' "$M43_NODE_LIST"
+check "M4.3 节点列表仍不返回 token 明文" bash -c '! grep -qF -f "$0" "$1"' "$WORK/secrets/node.token" "$M43_NODE_LIST"
+
+# --- 审计查询：默认倒序 + provider.push / turn.event 都在 ---
+M43_AUDIT_ALL="$M43_CHECKS/m4.3-audit-all.json"
+gw_api "$GW_PORT" GET "/api/runtime/nodes/$NODE_UUID/audit?limit=200" > "$M43_AUDIT_ALL"
+check "M4.3 审计查询返回 items 且含 provider.push / turn.event" jq -e '
+  .ok == true and (.data.items | length) > 0
+  and any(.data.items[]; .eventType == "provider.push")
+  and any(.data.items[]; .eventType == "turn.event")' "$M43_AUDIT_ALL"
+check "M4.3 审计行按 id 倒序（id DESC）" jq -e '[.data.items[].id] as $ids | ($ids == ($ids | sort | reverse))' "$M43_AUDIT_ALL"
+check "M4.3 审计 detail 的敏感键一律脱敏为 ***" jq -e '
+  [.data.items[].detail | objects | to_entries[]
+   | select((.key | test("(?i)(token|secret|password|api_?key|authorization)")) and (.value != "***"))] | length == 0' "$M43_AUDIT_ALL"
+python3 - "$WORK/secrets" "$M43_AUDIT_ALL" > "$M43_CHECKS/m4.3-audit-sanitized.txt" <<'PY'
+import os, re, sys
+secrets_dir, paths = sys.argv[1], sys.argv[2:]
+needles = {}
+for name in ("node.token", "provider.key", "fallback.key", "secretbox.key"):
+    p = os.path.join(secrets_dir, name)
+    if os.path.exists(p):
+        val = open(p, encoding="utf-8").read().strip()
+        if val:
+            needles[name] = val
+patterns = [re.compile(r"nt_[A-Za-z0-9_\-]{16,}"), re.compile(r"nv1:[A-Za-z0-9+/=_\-]+")]
+hits = []
+for path in paths:
+    data = open(path, encoding="utf-8").read()
+    for name, val in needles.items():
+        if val in data:
+            hits.append(f"{os.path.basename(path)}:{name}")
+    for pat in patterns:
+        if pat.search(data):
+            hits.append(f"{os.path.basename(path)}:pattern")
+for h in hits:
+    print("HIT " + h)
+print(f"audit_plaintext_hits={len(hits)}")
+sys.exit(1 if hits else 0)
+PY
+check "M4.3 审计响应无 token/密钥明文与 nt_/nv1: 字面量" grep -q "audit_plaintext_hits=0" "$M43_CHECKS/m4.3-audit-sanitized.txt"
+
+# --- 审计分页：limit / beforeId / eventType / 上限收敛 / 参数校验 ---
+M43_PAGE1="$M43_CHECKS/m4.3-audit-page1.json"
+gw_api "$GW_PORT" GET "/api/runtime/nodes/$NODE_UUID/audit?limit=3" > "$M43_PAGE1"
+check "M4.3 审计分页 limit=3 返回 3 行且 nextBeforeId>0" jq -e '(.data.items | length) == 3 and (.data.nextBeforeId > 0)' "$M43_PAGE1"
+M43_NEXT_BEFORE="$(jq -r '.data.nextBeforeId' "$M43_PAGE1")"
+M43_PAGE2="$M43_CHECKS/m4.3-audit-page2.json"
+gw_api "$GW_PORT" GET "/api/runtime/nodes/$NODE_UUID/audit?limit=3&beforeId=$M43_NEXT_BEFORE" > "$M43_PAGE2"
+check "M4.3 beforeId 续页只返回更早的行（id < $M43_NEXT_BEFORE）" jq -e --argjson before "$M43_NEXT_BEFORE" \
+  '(.data.items | length) > 0 and all(.data.items[]; .id < $before)' "$M43_PAGE2"
+M43_AUDIT_TURN="$M43_CHECKS/m4.3-audit-turn-event.json"
+gw_api "$GW_PORT" GET "/api/runtime/nodes/$NODE_UUID/audit?limit=200&eventType=turn.event" > "$M43_AUDIT_TURN"
+check "M4.3 eventType=turn.event 过滤生效（无其它事件混入）" jq -e \
+  '(.data.items | length) > 0 and all(.data.items[]; .eventType == "turn.event")' "$M43_AUDIT_TURN"
+M43_AUDIT_MAX="$M43_CHECKS/m4.3-audit-max.json"
+gw_api "$GW_PORT" GET "/api/runtime/nodes/$NODE_UUID/audit?limit=500" > "$M43_AUDIT_MAX"
+check "M4.3 limit=500 收敛到上限 200 且不报错" jq -e '.ok == true and (.data.items | length) <= 200' "$M43_AUDIT_MAX"
+check "M4.3 limit 非整数返回 400" test "$(gw_status GET "/api/runtime/nodes/$NODE_UUID/audit?limit=abc")" = "400"
+check "M4.3 beforeId 非整数返回 400" test "$(gw_status GET "/api/runtime/nodes/$NODE_UUID/audit?beforeId=abc")" = "400"
+check "M4.3 POST 审计路径返回 405" test "$(gw_status POST "/api/runtime/nodes/$NODE_UUID/audit")" = "405"
+M43_UNAUTH_CODE="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' \
+  "http://127.0.0.1:$GW_PORT/api/runtime/nodes/$NODE_UUID/audit")"
+check "M4.3 未登录审计查询返回 401（HTTP $M43_UNAUTH_CODE）" test "$M43_UNAUTH_CODE" = "401"
+check "M4.3 未知/他人节点审计返回 404" test "$(gw_status GET "/api/runtime/nodes/00000000-0000-0000-0000-000000000000/audit")" = "404"
+
+# --- PATCH 改名：成功 + 边界（65 字符 / 全空白 / 非法 JSON / 集合路径 / 未知节点） ---
+printf '{"name":"e2e-node-m43"}' > "$WORK/req-rename.json"
+M43_RENAME="$M43_CHECKS/m4.3-rename.json"
+gw_api "$GW_PORT" PATCH "/api/runtime/nodes/$NODE_UUID" "$WORK/req-rename.json" > "$M43_RENAME"
+check "M4.3 PATCH 改名成功（name=e2e-node-m43）" jq -e '.ok == true and .data.name == "e2e-node-m43"' "$M43_RENAME"
+M43_RENAME_ID="$(jq -r '.data.id' "$M43_RENAME")"
+gw_api "$GW_PORT" GET "/api/runtime/nodes/$M43_RENAME_ID" > "$M43_CHECKS/m4.3-node-after-rename.json"
+check "M4.3 PATCH 后详情接口名称同步" jq -e '.ok == true and .data.name == "e2e-node-m43"' "$M43_CHECKS/m4.3-node-after-rename.json"
+python3 - "$WORK/req-rename-long.json" <<'PY'
+import json, sys
+json.dump({"name": "n" * 65}, open(sys.argv[1], "w", encoding="utf-8"))
+PY
+check "M4.3 改名 65 字符返回 400" test "$(gw_status PATCH "/api/runtime/nodes/$NODE_UUID" "$WORK/req-rename-long.json")" = "400"
+printf '{"name":"   "}' > "$WORK/req-rename-blank.json"
+check "M4.3 改名全空白返回 400" test "$(gw_status PATCH "/api/runtime/nodes/$NODE_UUID" "$WORK/req-rename-blank.json")" = "400"
+printf '{"name":' > "$WORK/req-rename-bad.json"
+check "M4.3 改名非法 JSON 返回 400" test "$(gw_status PATCH "/api/runtime/nodes/$NODE_UUID" "$WORK/req-rename-bad.json")" = "400"
+check "M4.3 PATCH 集合路径返回 405" test "$(gw_status PATCH /api/runtime/nodes "$WORK/req-rename.json")" = "405"
+check "M4.3 改名未知节点返回 404" test "$(gw_status PATCH "/api/runtime/nodes/00000000-0000-0000-0000-000000000000" "$WORK/req-rename.json")" = "404"
+printf '{"name":"e2e-node"}' > "$WORK/req-rename-restore.json"
+gw_api "$GW_PORT" PATCH "/api/runtime/nodes/$NODE_UUID" "$WORK/req-rename-restore.json" > "$M43_CHECKS/m4.3-rename-restore.json"
+check "M4.3 改回原名 e2e-node（不影响后续口径）" jq -e '.ok == true and .data.name == "e2e-node"' "$M43_CHECKS/m4.3-rename-restore.json"
+
+# --- 令牌轮换：旧令牌 401、新令牌可重连；新明文不进审计/日志/证据目录 ---
+cp "$WORK/secrets/node.token" "$WORK/secrets/node.token.old"
+printf '{"rotate":true}' > "$WORK/req-token-rotate.json"
+gw_api "$GW_PORT" POST "/api/runtime/nodes/$NODE_UUID/tokens" "$WORK/req-token-rotate.json" > "$WORK/resp-token-rotate.json"
+check "M4.3 轮换令牌返回一次性明文与新前缀（响应不落证据目录）" jq -e \
+  '(.data.token.token | length) > 20 and (.data.token.tokenPrefix | length) > 0 and .data.token.rotatedFrom != null' "$WORK/resp-token-rotate.json"
+"$UTIL" extract "$WORK/resp-token-rotate.json" data.token.token "$WORK/secrets/node.token" > /dev/null
+M43_NEW_PREFIX="$(python3 - "$WORK/secrets/node.token" <<'PY'
+import sys
+print(open(sys.argv[1], encoding="utf-8").read().strip()[:8])
+PY
+)"
+check "M4.3 新令牌前缀与旧令牌不同" test "$M43_NEW_PREFIX" != "$NODE_TOKEN_PREFIX"
+python3 - "$WORK/secrets/node.token.old" "$WORK/secrets/old-auth.header" <<'PY'
+import os, sys
+tok = open(sys.argv[1], encoding="utf-8").read().strip()
+fd = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+os.write(fd, ("Authorization: Bearer %s\n" % tok).encode())
+os.close(fd)
+PY
+M43_OLD_CODE="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' \
+  -H @"$WORK/secrets/old-auth.header" -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+  -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+  "http://127.0.0.1:${GW_PORT}/ws/v2/node" || true)"
+check "M4.3 轮换后旧令牌在 Upgrade 前返回 401（HTTP $M43_OLD_CODE）" test "$M43_OLD_CODE" = "401"
+rm -f "$WORK/secrets/old-auth.header"
+M43_REVOKED="$(pg_sql "SELECT count(*) FROM agent.runtime_node_tokens WHERE node_id='$NODE_ID' AND revoked_at IS NOT NULL")"
+check "M4.3 旧令牌在库中已吊销（revoked_at 非空，$M43_REVOKED 行）" test "$M43_REVOKED" -ge 1
+M43_ACTIVE_NEW="$(pg_sql "SELECT count(*) FROM agent.runtime_node_tokens WHERE node_id='$NODE_ID' AND revoked_at IS NULL AND token_prefix='$M43_NEW_PREFIX'")"
+check "M4.3 新令牌在库中有效且前缀匹配（active=$M43_ACTIVE_NEW）" test "$M43_ACTIVE_NEW" = "1"
+# 轮换会 Kick 当前连接（close 4002），因此重连一次，验证新令牌真实可用且节点恢复在线。
+kill_pid "$NODE_PID"; NODE_PID=""
+"$UTIL" write-node-config "$WORK/runtime-config.json" "ws://127.0.0.1:${GW_PORT}/ws/v2/node" "$MOCK_URL" \
+  "$WORK/secrets/node.token" "$WORK/runtime/v2bot.sqlite" "$WORK/runtime/workspace" "$WORK/secrets/fallback.key"
+runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-node --config "$WORK/runtime-config.json" >> "$NODE_LOG" 2>&1 &
+NODE_PID=$!
+if wait_for 20 grep -q "v2 node connected.*tokenPrefix=$M43_NEW_PREFIX" "$GW_LOG"; then
+  ok "M4.3 新令牌重连成功（网关日志只记录新前缀 $M43_NEW_PREFIX）"
+else
+  bad "M4.3 新令牌未能重连"
+fi
+if wait_for 25 node_online; then ok "M4.3 轮换+重连后节点恢复 online=true（protocolVersion=2）"; else bad "M4.3 重连后节点未恢复 online"; fi
+gw_api "$GW_PORT" GET /api/runtime/nodes > "$M43_CHECKS/m4.3-node-list-after-rotate.json"
+check "M4.3 轮换重连后列表仍 online=true" jq -e --arg nid "$NODE_ID" \
+  '.ok == true and any(.data[]; .nodeId == $nid and .online == true)' "$M43_CHECKS/m4.3-node-list-after-rotate.json"
+pg_sql "SELECT detail FROM agent.node_audit" > "$WORK/audit-details-m43.txt"
+check "M4.3 新 token 明文未进入 node_audit 与网关日志" bash -c \
+  '! grep -qF -f "$0" "$1" && ! grep -qF -f "$0" "$2"' \
+  "$WORK/secrets/node.token" "$WORK/audit-details-m43.txt" "$GW_LOG"
+
 # ---------- 12. 旧 runtime /ws/device 回归 + 反向开关 WS_V2_NODE 未开启 ----------
 # 旧 runtime 已在 §11.1.5 启动并在线（供浏览器入口解析工作环境），这里只保留健康检查与收尾。
 legacy_alive() { kill -0 "$LEGACY_PID" 2>/dev/null; }
