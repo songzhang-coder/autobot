@@ -3,6 +3,7 @@
 //! 旧配置文件没有 `v2bot` 块时返回 `None`，调用方保持 v0.2.x 行为。
 //! 模型密钥只保存在内存中，`Debug` 输出会脱敏；任何错误信息都不包含密钥值。
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -41,6 +42,51 @@ pub const DEFAULT_API_KEY_ENV: &str = "OPENAI_API_KEY";
 pub const DEFAULT_NODE_TOKEN_ENV: &str = "AUTOBOT_NODE_TOKEN";
 /// v2-node 协议版本（M3.1 冻结）。
 pub const NODE_PROTOCOL_VERSION: u8 = 2;
+/// O6a / R14：预算上限（tokens 或 micro-USD；0 表示不限）。
+pub const MAX_BUDGET_TOKENS: i64 = 1_000_000_000_000_000;
+pub const MAX_BUDGET_MICROS: i64 = 1_000_000_000_000_000;
+
+/// O6a / R14：每 bot 日/月预算（0 = 不限；越界收敛到 `0..=MAX_BUDGET_*`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct BudgetPolicy {
+    pub daily_tokens: i64,
+    pub monthly_tokens: i64,
+    pub daily_micros: i64,
+    pub monthly_micros: i64,
+}
+
+impl BudgetPolicy {
+    pub fn is_unlimited(&self) -> bool {
+        self.daily_tokens == 0
+            && self.monthly_tokens == 0
+            && self.daily_micros == 0
+            && self.monthly_micros == 0
+    }
+}
+
+/// O6a / R14：单个模型的估算价格（**USD per 1M tokens**，可小数；`cached_per_1m` 缺省按输入价）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ModelPrice {
+    pub in_per_1m: f64,
+    pub out_per_1m: f64,
+    pub cached_per_1m: Option<f64>,
+}
+
+/// O6a / R14：模型价格表（`v2bot.pricing`；默认空 = 未配置价格，只统计 token）。
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct PricingConfig {
+    pub models: BTreeMap<String, ModelPrice>,
+}
+
+impl PricingConfig {
+    pub fn is_empty(&self) -> bool {
+        self.models.is_empty()
+    }
+
+    pub fn price_for(&self, model: &str) -> Option<&ModelPrice> {
+        self.models.get(model.trim())
+    }
+}
 
 /// M3.5（M3-D6）/ M4.4：runtime 本地权限策略（默认拒绝；只读放行可选；allow 仅供受控调试；
 /// ask 对写/执行工具向网关发 permission.request 等浏览器确认）。
@@ -277,6 +323,10 @@ pub struct V2BotConfig {
     pub daemon: DaemonConfig,
     /// 离线发件箱运维参数（M2.3）：批量/裁剪/重试上限与退避。
     pub outbox: OutboxConfig,
+    /// O6a / R14：每 bot 日/月预算（0/缺省 = 不限）。
+    pub budget: BudgetPolicy,
+    /// O6a / R14：模型估算价格表（默认空 = 不估算费用）。
+    pub pricing: PricingConfig,
     /// 工具权限边界（M2.4）：路径工具开关/上限，exec 默认关闭。
     pub tools: ToolPolicy,
     /// 上下文预算（M2.5）：字符预算、工具结果上限、记忆上限、标题长度。
@@ -384,6 +434,8 @@ impl V2BotConfig {
 
         let daemon = parse_daemon(section.get("daemon"))?;
         let outbox = parse_outbox(section.get("outbox"))?;
+        let budget = parse_budget(section.get("budget"))?;
+        let pricing = parse_pricing(section.get("pricing"))?;
         let tools = parse_tools(section.get("tools"), &workspace_root)?;
         let context = parse_context(section.get("context"))?;
         let memory_file = section
@@ -432,6 +484,8 @@ impl V2BotConfig {
             tool_rounds,
             daemon,
             outbox,
+            budget,
+            pricing,
             tools,
             context,
             memory_file,
@@ -695,6 +749,88 @@ fn parse_outbox(section: Option<&Value>) -> V2Result<OutboxConfig> {
         outbox.backoff_sec = v.clamp(1, 86_400);
     }
     Ok(outbox)
+}
+
+/// `v2bot.budget`（O6a / R14）：每 bot 日/月预算；0/缺省 = 不限，负数/超界按 clamp 收敛。
+fn parse_budget(section: Option<&Value>) -> V2Result<BudgetPolicy> {
+    let mut budget = BudgetPolicy::default();
+    let Some(value) = section else {
+        return Ok(budget);
+    };
+    if value.is_null() {
+        return Ok(budget);
+    }
+    let Some(obj) = value.as_object() else {
+        return Err(V2Error::Config("v2bot.budget must be an object".into()));
+    };
+    let read = |field: &str, max: i64| -> V2Result<i64> {
+        match obj.get(field) {
+            None | Some(Value::Null) => Ok(0),
+            Some(v) => v
+                .as_i64()
+                .map(|n| n.clamp(0, max))
+                .ok_or_else(|| V2Error::Config(format!("v2bot.budget.{field} must be an integer"))),
+        }
+    };
+    budget.daily_tokens = read("dailyTokens", MAX_BUDGET_TOKENS)?;
+    budget.monthly_tokens = read("monthlyTokens", MAX_BUDGET_TOKENS)?;
+    budget.daily_micros = read("dailyMicros", MAX_BUDGET_MICROS)?;
+    budget.monthly_micros = read("monthlyMicros", MAX_BUDGET_MICROS)?;
+    Ok(budget)
+}
+
+/// `v2bot.pricing`（O6a / R14）：`{ "<model>": { inPer1M, outPer1M, cachedPer1M? } }`。
+///
+/// 价格为 **USD per 1M tokens**（可小数，非负）；`cachedPer1M` 可省略（缺省按输入价）。
+/// 默认空表：不估算费用，仅统计 token。
+fn parse_pricing(section: Option<&Value>) -> V2Result<PricingConfig> {
+    let mut pricing = PricingConfig::default();
+    let Some(value) = section else {
+        return Ok(pricing);
+    };
+    if value.is_null() {
+        return Ok(pricing);
+    }
+    let Some(obj) = value.as_object() else {
+        return Err(V2Error::Config("v2bot.pricing must be an object".into()));
+    };
+    for (model, raw) in obj {
+        let model_name = model.trim();
+        if model_name.is_empty() {
+            return Err(V2Error::Config("v2bot.pricing model name is empty".into()));
+        }
+        let Some(fields) = raw.as_object() else {
+            return Err(V2Error::Config(format!(
+                "v2bot.pricing.{model_name} must be an object"
+            )));
+        };
+        let number = |field: &str, required: bool| -> V2Result<Option<f64>> {
+            match fields.get(field) {
+                None | Some(Value::Null) if !required => Ok(None),
+                Some(v) => match v.as_f64() {
+                    Some(n) if n.is_finite() && n >= 0.0 => Ok(Some(n)),
+                    _ => Err(V2Error::Config(format!(
+                        "v2bot.pricing.{model_name}.{field} must be a non-negative number"
+                    ))),
+                },
+                None => Err(V2Error::Config(format!(
+                    "v2bot.pricing.{model_name}.{field} is required"
+                ))),
+            }
+        };
+        let in_per_1m = number("inPer1M", true)?.unwrap_or(0.0);
+        let out_per_1m = number("outPer1M", true)?.unwrap_or(0.0);
+        let cached_per_1m = number("cachedPer1M", false)?;
+        pricing.models.insert(
+            model_name.to_string(),
+            ModelPrice {
+                in_per_1m,
+                out_per_1m,
+                cached_per_1m,
+            },
+        );
+    }
+    Ok(pricing)
 }
 
 /// `v2bot.tools`（M2.4）：缺省保持 M1 行为（read 开、其它默认开、exec 关）；

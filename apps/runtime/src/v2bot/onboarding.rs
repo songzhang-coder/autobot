@@ -430,6 +430,8 @@ mod tests {
             tool_rounds: 2,
             daemon: DaemonConfig::default(),
             outbox: super::super::outbox::OutboxConfig::default(),
+            budget: super::super::config::BudgetPolicy::default(),
+            pricing: super::super::config::PricingConfig::default(),
             tools: super::super::tools::ToolPolicy::new("/tmp"),
             context: super::super::context::ContextPolicy::default(),
             memory_file: "MEMORY.md".into(),

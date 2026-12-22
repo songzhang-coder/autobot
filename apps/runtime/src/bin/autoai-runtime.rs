@@ -559,6 +559,7 @@ fn print_usage() {
     eprintln!("  --v2-outbox status|dump|ack|prune --config PATH [--limit N] [--status S] [--ids a,b]  离线发件箱状态/导出/确认/裁剪");
     eprintln!("  --v2-sessions [--bot ID] [--json] [--config PATH]  列出本地会话（只读 DB；库不存在输出空列表/退出 0）");
     eprintln!("  --v2-status [--json] [--config PATH]  只读运行态摘要（不启动调度、不取锁、不写 DB）");
+    eprintln!("  --v2-usage [--bot ID] [--json] [--day N|--month N] [--config PATH]  只读汇总 token 用量/估算费用/预算使用率（N=向前偏移天数/月数，0=今天/本月；库不存在输出空摘要/退出 0）");
     eprintln!("  --v2-metrics [--config PATH]  输出 Prometheus 文本指标（只读 DB，供抓取/落盘）");
     eprintln!("  --v2-doctor [--config PATH]  离线自检（配置/DB/workspace/curl/LLM/锁/凭据到期/outbox 积压），全 PASS 退出 0，否则 1");
     eprintln!("  --v2-security-audit [--json] [--config PATH]  分级安全检查（只读；PASS/WARN/FAIL + 中文修法；0=无 FAIL、1=有 FAIL、2=配置错误）");
@@ -616,6 +617,10 @@ struct CliOptions {
   import_from: Option<String>,
   #[cfg(feature = "v2-bot")]
   import_dry_run: bool,
+  #[cfg(feature = "v2-bot")]
+  usage_day: Option<u32>,
+  #[cfg(feature = "v2-bot")]
+  usage_month: Option<u32>,
 }
 
 fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
@@ -646,7 +651,7 @@ fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
       }
       #[cfg(feature = "v2-bot")]
       "--v2-init" | "--v2-check-config" | "--v2-daemon" | "--v2-sessions" | "--v2-status"
-      | "--v2-metrics" | "--v2-doctor" | "--v2-security-audit" | "--v2-import" => {
+      | "--v2-usage" | "--v2-metrics" | "--v2-doctor" | "--v2-security-audit" | "--v2-import" => {
         out.command = Some(arg.to_string());
       }
       #[cfg(feature = "v2-bot")]
@@ -770,6 +775,34 @@ fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
         out.outbox_status = Some(value.to_string());
       }
       #[cfg(feature = "v2-bot")]
+      "--day" => {
+        i += 1;
+        let Some(value) = args.get(i).map(|s| s.trim()) else {
+          return Err("--day requires a non-negative integer".into());
+        };
+        let n = value
+          .parse::<u32>()
+          .map_err(|_| "--day requires a non-negative integer".to_string())?;
+        if n > 12_000 {
+          return Err("--day out of range (0..=12000)".into());
+        }
+        out.usage_day = Some(n);
+      }
+      #[cfg(feature = "v2-bot")]
+      "--month" => {
+        i += 1;
+        let Some(value) = args.get(i).map(|s| s.trim()) else {
+          return Err("--month requires a non-negative integer".into());
+        };
+        let n = value
+          .parse::<u32>()
+          .map_err(|_| "--month requires a non-negative integer".to_string())?;
+        if n > 1_200 {
+          return Err("--month out of range (0..=1200)".into());
+        }
+        out.usage_month = Some(n);
+      }
+      #[cfg(feature = "v2-bot")]
       "--ids" => {
         i += 1;
         let Some(value) = args.get(i).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
@@ -887,6 +920,63 @@ fn dispatch_sessions(cli: &CliOptions) -> ! {
     }
   }
   std::process::exit(0);
+}
+
+#[cfg(feature = "v2-bot")]
+fn dispatch_usage(cli: &CliOptions) -> ! {
+  use autoai_runtime::v2bot::{config::V2BotConfig, usage};
+
+  if cli.usage_day.is_some() && cli.usage_month.is_some() {
+    eprintln!("autoai-runtime: --v2-usage 的 --day 与 --month 不能同时使用");
+    std::process::exit(2);
+  }
+  let window = match (cli.usage_day, cli.usage_month) {
+    (Some(n), None) => usage::UsageWindow::Day(n),
+    (None, Some(n)) => usage::UsageWindow::Month(n),
+    _ => usage::UsageWindow::CurrentMonth,
+  };
+  let path = config_path(cli);
+  let cfg = match V2BotConfig::load_from_file_lenient(&path, false) {
+    Ok(Some(cfg)) => cfg,
+    Ok(None) => {
+      eprintln!(
+        "autoai-runtime: --v2-usage 配置缺少 v2bot 段: {}",
+        path.display()
+      );
+      std::process::exit(2);
+    }
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-usage 读取配置失败: {err}");
+      std::process::exit(2);
+    }
+  };
+  let now = autoai_runtime::v2bot::now_secs();
+  match usage::collect_usage(
+    &path.to_string_lossy(),
+    &cfg,
+    cli.sessions_bot.as_deref(),
+    window,
+    now,
+  ) {
+    Ok(report) => {
+      if cli.sessions_json {
+        match serde_json::to_string_pretty(&report.to_value()) {
+          Ok(text) => println!("{text}"),
+          Err(err) => {
+            eprintln!("autoai-runtime: --v2-usage JSON 输出失败: {err}");
+            std::process::exit(1);
+          }
+        }
+      } else {
+        println!("{}", report.to_text());
+      }
+      std::process::exit(0);
+    }
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-usage 读取本地库失败: {err}");
+      std::process::exit(1);
+    }
+  }
 }
 
 #[cfg(feature = "v2-bot")]
@@ -1606,6 +1696,10 @@ fn dispatch_cli(command: &str, cli: &CliOptions) -> ! {
       dispatch_status(cli);
     }
     #[cfg(feature = "v2-bot")]
+    "--v2-usage" => {
+      dispatch_usage(cli);
+    }
+    #[cfg(feature = "v2-bot")]
     "--v2-metrics" => {
       dispatch_metrics(cli);
     }
@@ -2043,6 +2137,21 @@ mod tests {
     let cli = parse_cli(&args(&["--v2-memory", "--config", "/tmp/c.json"])).unwrap();
     assert_eq!(cli.memory_action, None);
     assert!(parse_cli(&args(&["--v2-memory", "list", "--layer"])).is_err());
+    let cli = parse_cli(&args(&[
+      "--v2-usage", "--bot", "bot-a", "--json", "--day", "2", "--config", "/tmp/c.json",
+    ]))
+    .unwrap();
+    assert_eq!(cli.command.as_deref(), Some("--v2-usage"));
+    assert_eq!(cli.sessions_bot.as_deref(), Some("bot-a"));
+    assert_eq!(cli.usage_day, Some(2));
+    assert_eq!(cli.usage_month, None);
+    assert!(cli.sessions_json);
+    let cli = parse_cli(&args(&["--v2-usage", "--month", "1", "--config", "/tmp/c.json"])).unwrap();
+    assert_eq!(cli.usage_month, Some(1));
+    assert_eq!(cli.usage_day, None);
+    assert!(parse_cli(&args(&["--v2-usage", "--day", "x"])).is_err());
+    assert!(parse_cli(&args(&["--v2-usage", "--day"])).is_err());
+    assert!(parse_cli(&args(&["--v2-usage", "--month", "-1"])).is_err());
   }
 
   #[cfg(feature = "v2-node")]
@@ -2073,6 +2182,9 @@ mod tests {
       "--v2-security-audit",
       "--v2-log-json",
       "--v2-sessions",
+      "--v2-usage",
+      "--day",
+      "--month",
       "--v2-import",
       "--from",
       "--dry-run",

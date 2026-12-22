@@ -46,10 +46,25 @@ pub struct ToolCall {
     pub arguments: Value,
 }
 
+/// O6a / R14：OpenAI 兼容响应里的 token 用量（字段缺失容错为 0）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TokenUsage {
+    /// 输入（prompt）token 总数（包含 `cached_tokens`）。
+    pub prompt_tokens: i64,
+    /// 输出（completion）token 总数。
+    pub completion_tokens: i64,
+    /// 其中命中提示缓存的输入 token（`prompt_tokens_details.cached_tokens`）。
+    pub cached_tokens: i64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatResponse {
     pub content: String,
     pub tool_calls: Vec<ToolCall>,
+    /// 响应 `usage`；缺省/非对象为 `None`（不记用量行）。
+    pub usage: Option<TokenUsage>,
+    /// 命中的 gateway provider id；本地配置调用为空串。
+    pub provider_id: String,
 }
 
 pub fn build_body(req: &ChatRequest) -> Value {
@@ -120,9 +135,36 @@ pub fn parse_response(v: &Value) -> V2Result<ChatResponse> {
             });
         }
     }
+    let usage = parse_usage(v.get("usage"));
     Ok(ChatResponse {
         content,
         tool_calls,
+        usage,
+        provider_id: String::new(),
+    })
+}
+
+/// 解析响应 `usage`：`prompt_tokens` / `completion_tokens` / `prompt_tokens_details.cached_tokens`
+/// （兼容 `input_tokens` / `output_tokens` 别名；负数按 0；缺失字段 0；缺整个 usage 返回 None）。
+pub fn parse_usage(raw: Option<&Value>) -> Option<TokenUsage> {
+    let usage = raw?.as_object()?;
+    let pick = |keys: &[&str]| -> i64 {
+        keys.iter()
+            .find_map(|k| usage.get(*k).and_then(Value::as_i64))
+            .unwrap_or(0)
+            .max(0)
+    };
+    let cached = usage
+        .get("prompt_tokens_details")
+        .and_then(Value::as_object)
+        .and_then(|d| d.get("cached_tokens"))
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .max(0);
+    Some(TokenUsage {
+        prompt_tokens: pick(&["prompt_tokens", "input_tokens"]),
+        completion_tokens: pick(&["completion_tokens", "output_tokens"]),
+        cached_tokens: cached,
     })
 }
 
@@ -183,7 +225,9 @@ pub fn call_with_provider(
     let resolved =
         crate::v2bot::provider_store::resolve_llm_config(db, token, provider_id, fallback)
             .map_err(V2Error::Llm)?;
-    call(&resolved, req)
+    let mut resp = call(&resolved, req)?;
+    resp.provider_id = provider_id.trim().to_string();
+    Ok(resp)
 }
 
 /// M3.4：按模型名选择 gateway provider（匹配不到回退本地 `fallback`）再调用。
@@ -195,10 +239,13 @@ pub fn call_for_model(
     fallback: &LlmConfig,
     req: &ChatRequest,
 ) -> V2Result<ChatResponse> {
-    let resolved =
-        crate::v2bot::provider_store::resolve_llm_config_by_model(db, token, model, fallback)
-            .map_err(V2Error::Llm)?;
-    call(&resolved, req)
+    let (resolved, matched_id) = crate::v2bot::provider_store::resolve_llm_config_by_model_with_id(
+        db, token, model, fallback,
+    )
+    .map_err(V2Error::Llm)?;
+    let mut resp = call(&resolved, req)?;
+    resp.provider_id = matched_id;
+    Ok(resp)
 }
 
 fn classify_exit(code: i32) -> &'static str {
