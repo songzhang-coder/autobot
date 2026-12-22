@@ -173,8 +173,9 @@ pub fn run_turn(
         }),
     );
 
-    // system 提示 + 历史窗口（显式 context → 字符预算；缺省 → M1 historyLimit）。
-    let (system, history) = context::build_context(db, cfg, bot, &session_id, now)?;
+    // system 提示（R8：分层记忆注入按本轮 prompt 关键词）+ 历史窗口（显式 context → 字符预算；缺省 → M1 historyLimit）。
+    let (system, history) =
+        context::build_context_with_prompt(db, cfg, bot, &session_id, now, wake_text)?;
     let mut messages = Vec::with_capacity(history.len() + 1);
     messages.push(ChatMessage::text("system", &system));
     messages.extend(history);
@@ -305,34 +306,97 @@ pub fn run_turn(
                     "callId": call.id,
                 }),
             );
-            #[cfg(feature = "v2-node")]
-            let denied: Option<String> = match opts.permission_gate {
-                Some(gate) => {
-                    check_cancel(opts.cancel)?;
-                    match gate.authorize(
-                        &call.name,
-                        &call.arguments,
-                        opts.turn_id,
-                        &bot.bot_id,
-                        &session_id,
-                        opts.cancel,
-                    ) {
-                        super::node::permission::PermissionVerdict::Allow => None,
-                        super::node::permission::PermissionVerdict::Deny(reason) => {
-                            // 等待期间被取消：不执行工具，直接走取消终态。
-                            check_cancel(opts.cancel)?;
-                            Some(reason)
+            // R8：记忆工具（memory_add/memory_forget）的写入确认：
+            // - allow：直接放行；deny：不暴露且伪造调用被 run_tool 拒绝；
+            // - ask：走 node/permission.rs 的 PermissionGate::authorize_ask（复用浏览器确认流程），
+            //   未获批/无确认通道/超时/拒绝 → 不落库。
+            let is_memory = tools::is_memory_tool(&call.name);
+            let mut memory_approved = cfg.tools.memory.write == tools::MemoryWritePolicy::Allow;
+            let denied: Option<String> = if is_memory {
+                #[cfg(feature = "v2-node")]
+                {
+                    if cfg.tools.memory.write == tools::MemoryWritePolicy::Ask {
+                        match opts.permission_gate {
+                            Some(gate) => {
+                                check_cancel(opts.cancel)?;
+                                match gate.authorize_ask(
+                                    &call.name,
+                                    &call.arguments,
+                                    opts.turn_id,
+                                    &bot.bot_id,
+                                    &session_id,
+                                    opts.cancel,
+                                ) {
+                                    super::node::permission::PermissionVerdict::Allow => {
+                                        memory_approved = true;
+                                        None
+                                    }
+                                    super::node::permission::PermissionVerdict::Deny(reason) => {
+                                        check_cancel(opts.cancel)?;
+                                        Some(reason)
+                                    }
+                                }
+                            }
+                            // 无确认通道（离线唤醒/仅 v2-bot）：保持未获批，由 run_memory_tool 拒绝。
+                            None => None,
                         }
+                    } else {
+                        None
                     }
                 }
-                None => None,
+                #[cfg(not(feature = "v2-node"))]
+                {
+                    None
+                }
+            } else {
+                #[cfg(feature = "v2-node")]
+                {
+                    match opts.permission_gate {
+                        Some(gate) => {
+                            check_cancel(opts.cancel)?;
+                            match gate.authorize(
+                                &call.name,
+                                &call.arguments,
+                                opts.turn_id,
+                                &bot.bot_id,
+                                &session_id,
+                                opts.cancel,
+                            ) {
+                                super::node::permission::PermissionVerdict::Allow => None,
+                                super::node::permission::PermissionVerdict::Deny(reason) => {
+                                    // 等待期间被取消：不执行工具，直接走取消终态。
+                                    check_cancel(opts.cancel)?;
+                                    Some(reason)
+                                }
+                            }
+                        }
+                        None => None,
+                    }
+                }
+                #[cfg(not(feature = "v2-node"))]
+                {
+                    None
+                }
             };
-            #[cfg(not(feature = "v2-node"))]
-            let denied: Option<String> = None;
             let (result, ok) = if let Some(reason) = denied {
                 (format!("ERROR: {reason}"), false)
             } else {
-                match tools::run_tool(&cfg.tools, &call.name, &call.arguments) {
+                let memory_env = if is_memory {
+                    Some(tools::MemoryToolEnv {
+                        db,
+                        bot_id: &bot.bot_id,
+                        now,
+                        approved: memory_approved,
+                    })
+                } else {
+                    None
+                };
+                match tools::run_tool_with_memory(
+                    &cfg.tools,
+                    &call.name,
+                    &call.arguments,
+                    memory_env,
+                ) {
                     Ok(s) => (truncate_chars(&s, cfg.context.tool_result_chars), true),
                     Err(e) => (format!("ERROR: {e}"), false),
                 }

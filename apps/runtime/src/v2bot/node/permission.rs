@@ -112,6 +112,27 @@ pub fn permission_argv(tool: &str, args: &Value) -> Option<Value> {
             .get("path")
             .and_then(Value::as_str)
             .map(|p| json!([p.chars().take(256).collect::<String>()])),
+        // R8：记忆工具只展示层/键/id（绝不含正文内容）。
+        "memory_add" => {
+            let layer = args.get("layer").and_then(Value::as_str).unwrap_or("");
+            let key = args.get("key").and_then(Value::as_str).unwrap_or("");
+            Some(json!([
+                layer.chars().take(64).collect::<String>(),
+                key.chars().take(64).collect::<String>()
+            ]))
+        }
+        "memory_forget" => {
+            if let Some(id) = args.get("id").and_then(Value::as_str) {
+                Some(json!([id.chars().take(64).collect::<String>()]))
+            } else {
+                let layer = args.get("layer").and_then(Value::as_str).unwrap_or("");
+                let key = args.get("key").and_then(Value::as_str).unwrap_or("");
+                Some(json!([
+                    layer.chars().take(64).collect::<String>(),
+                    key.chars().take(64).collect::<String>()
+                ]))
+            }
+        }
         _ => None,
     }
 }
@@ -158,6 +179,11 @@ impl PermissionGate {
         if ASK_TOOLS.contains(&name) {
             return None;
         }
+        // R8：记忆工具由 v2bot.tools.memory.write 单独决定（ask 时经 authorize_ask 确认），
+        // 节点级 ask 对其放行以免双重确认。
+        if crate::v2bot::tools::is_memory_tool(name) {
+            return Some(true);
+        }
         Some(false)
     }
 
@@ -175,11 +201,42 @@ impl PermissionGate {
         if self.policy != PermissionPolicy::Ask {
             return PermissionVerdict::Allow;
         }
+        // R8：记忆工具由 v2bot.tools.memory.write 单独决定（ask 时调用 authorize_ask），
+        // 节点级 ask 不拦截也不重复发 permission.request。
+        if crate::v2bot::tools::is_memory_tool(tool) {
+            return PermissionVerdict::Allow;
+        }
         match self.decide(tool) {
             Some(true) => return PermissionVerdict::Allow,
             Some(false) => return PermissionVerdict::Deny("permission denied".to_string()),
             None => {}
         }
+        self.ask_browser(tool, args, run_id, bot_id, session_id, cancel)
+    }
+
+    /// R8：强制走浏览器确认流程（复用既有 `permission.request` 出站队列与 `route_response`），
+    /// 不受 `node.permissionPolicy` 影响；供 `ask` 策略的记忆写入/忘记等逐次确认工具复用。
+    pub fn authorize_ask(
+        &self,
+        tool: &str,
+        args: &Value,
+        run_id: &str,
+        bot_id: &str,
+        session_id: &str,
+        cancel: Option<&AtomicBool>,
+    ) -> PermissionVerdict {
+        self.ask_browser(tool, args, run_id, bot_id, session_id, cancel)
+    }
+
+    fn ask_browser(
+        &self,
+        tool: &str,
+        args: &Value,
+        run_id: &str,
+        bot_id: &str,
+        session_id: &str,
+        cancel: Option<&AtomicBool>,
+    ) -> PermissionVerdict {
         let tool = tool.trim();
         let request_id = next_request_id();
         let now = now_secs();

@@ -10,13 +10,13 @@ use serde_json::Value;
 
 use super::context::{
     ContextPolicy, DEFAULT_MEMORY_FILE, LIMIT_MAX_CHARS, LIMIT_MEMORY_MAX_CHARS,
-    LIMIT_TITLE_MAX_CHARS, LIMIT_TOOL_RESULT_CHARS,
+    LIMIT_MEMORY_TOP_K, LIMIT_TITLE_MAX_CHARS, LIMIT_TOOL_RESULT_CHARS,
 };
 use super::cron::{self, CronEntry};
 use super::outbox::OutboxConfig;
 use super::tools::{
-    ExecPolicy, ToolPolicy, LIMIT_EXEC_TIMEOUT_SEC, LIMIT_MAX_LIST_ENTRIES, LIMIT_MAX_OUTPUT_BYTES,
-    LIMIT_MAX_WRITE_BYTES,
+    ExecPolicy, MemoryWritePolicy, ToolPolicy, LIMIT_EXEC_TIMEOUT_SEC, LIMIT_MAX_LIST_ENTRIES,
+    LIMIT_MAX_OUTPUT_BYTES, LIMIT_MAX_WRITE_BYTES,
 };
 use super::{V2Error, V2Result};
 
@@ -726,7 +726,41 @@ fn parse_tools(section: Option<&Value>, workspace_root: &str) -> V2Result<ToolPo
         policy.max_list_entries = (v as usize).clamp(1, LIMIT_MAX_LIST_ENTRIES);
     }
     policy.exec = parse_exec(obj.get("exec"))?;
+    if let Some(v) = obj.get("memory") {
+        policy.memory = parse_memory_tools(v)?;
+    }
     Ok(policy)
+}
+
+/// `v2bot.tools.memory`（R8）：`enabled`（默认 false，保持既有默认工具清单）与
+/// `write`（`ask|allow|deny`，默认 `ask`）。非法值 → 中文配置错误。
+fn parse_memory_tools(value: &Value) -> V2Result<super::tools::MemoryToolPolicy> {
+    let mut mem = super::tools::MemoryToolPolicy::default();
+    if value.is_null() {
+        return Ok(mem);
+    }
+    let Some(obj) = value.as_object() else {
+        return Err(V2Error::Config(
+            "v2bot.tools.memory must be an object".into(),
+        ));
+    };
+    if let Some(v) = obj.get("enabled").and_then(Value::as_bool) {
+        mem.enabled = v;
+    }
+    if let Some(v) = obj.get("write") {
+        let Some(raw) = v.as_str() else {
+            return Err(V2Error::Config(
+                "v2bot.tools.memory.write must be a string (ask|allow|deny)".into(),
+            ));
+        };
+        let Some(policy) = MemoryWritePolicy::parse(raw) else {
+            return Err(V2Error::Config(
+                "v2bot.tools.memory.write must be one of ask|allow|deny".into(),
+            ));
+        };
+        mem.write = policy;
+    }
+    Ok(mem)
 }
 
 fn parse_exec(section: Option<&Value>) -> V2Result<ExecPolicy> {
@@ -799,6 +833,21 @@ fn parse_context(section: Option<&Value>) -> V2Result<ContextPolicy> {
     }
     if let Some(v) = obj.get("memoryMaxChars").and_then(Value::as_u64) {
         ctx.memory_max_chars = (v as usize).min(LIMIT_MEMORY_MAX_CHARS);
+    }
+    if let Some(v) = obj.get("memoryProfileMaxChars").and_then(Value::as_u64) {
+        ctx.memory_profile_max_chars = (v as usize).min(LIMIT_MEMORY_MAX_CHARS);
+    }
+    if let Some(v) = obj.get("memoryProjectsMaxChars").and_then(Value::as_u64) {
+        ctx.memory_projects_max_chars = (v as usize).min(LIMIT_MEMORY_MAX_CHARS);
+    }
+    if let Some(v) = obj.get("memoryEpisodicMaxChars").and_then(Value::as_u64) {
+        ctx.memory_episodic_max_chars = (v as usize).min(LIMIT_MEMORY_MAX_CHARS);
+    }
+    if let Some(v) = obj.get("memoryProjectsTopK").and_then(Value::as_u64) {
+        ctx.memory_projects_top_k = (v as usize).min(LIMIT_MEMORY_TOP_K);
+    }
+    if let Some(v) = obj.get("memoryEpisodicTopK").and_then(Value::as_u64) {
+        ctx.memory_episodic_top_k = (v as usize).min(LIMIT_MEMORY_TOP_K);
     }
     if let Some(v) = obj.get("titleMaxChars").and_then(Value::as_u64) {
         ctx.title_max_chars = (v as usize).clamp(1, LIMIT_TITLE_MAX_CHARS);

@@ -29,6 +29,77 @@ pub const TOOL_WRITE_FILE: &str = "write_file";
 pub const TOOL_LIST_DIR: &str = "list_dir";
 pub const TOOL_STAT: &str = "stat";
 pub const TOOL_EXEC: &str = "exec";
+/// R8：agent 可调用的记忆写入/忘记工具（需显式启用 `v2bot.tools.memory.enabled=true`）。
+pub const TOOL_MEMORY_ADD: &str = "memory_add";
+pub const TOOL_MEMORY_FORGET: &str = "memory_forget";
+pub const MEMORY_TOOLS: [&str; 2] = [TOOL_MEMORY_ADD, TOOL_MEMORY_FORGET];
+
+/// R8：记忆写入确认策略（`v2bot.tools.memory.write`，默认 `ask`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemoryWritePolicy {
+    /// 需浏览器确认（v2-node 权限 gate）；未获批/无确认通道一律不落库。
+    Ask,
+    /// 直接落库（无需确认）。
+    Allow,
+    /// 禁止写入：不暴露记忆工具，伪造调用也拒绝。
+    Deny,
+}
+
+impl Default for MemoryWritePolicy {
+    fn default() -> Self {
+        Self::Ask
+    }
+}
+
+impl MemoryWritePolicy {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "ask" => Some(Self::Ask),
+            "allow" => Some(Self::Allow),
+            "deny" => Some(Self::Deny),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::Allow => "allow",
+            Self::Deny => "deny",
+        }
+    }
+}
+
+/// `v2bot.tools.memory`（R8）：是否对 agent 暴露记忆工具 + 写入确认策略。
+/// `enabled` 默认 false（保持既有默认工具清单不变）；启用后 `write` 默认 `ask`。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemoryToolPolicy {
+    pub enabled: bool,
+    pub write: MemoryWritePolicy,
+}
+
+impl Default for MemoryToolPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            write: MemoryWritePolicy::Ask,
+        }
+    }
+}
+
+/// `is_memory_tool`：是否为记忆工具名（供 agent/权限层识别）。
+pub fn is_memory_tool(name: &str) -> bool {
+    MEMORY_TOOLS.contains(&name.trim())
+}
+
+/// 记忆工具执行上下文（由 agent 在执行记忆工具时注入；未获批/无库时拒绝）。
+pub struct MemoryToolEnv<'a> {
+    pub db: &'a super::db::Db,
+    pub bot_id: &'a str,
+    pub now: i64,
+    /// ask 策略下是否已获浏览器确认（allow 策略恒真；deny/未批为 false）。
+    pub approved: bool,
+}
 
 /// `tools.exec` 配置：默认关闭；开启后仍需 `allow` 列出可执行命令名。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -63,6 +134,8 @@ pub struct ToolPolicy {
     pub max_write_bytes: usize,
     pub max_list_entries: usize,
     pub exec: ExecPolicy,
+    /// R8：记忆工具暴露与写入确认策略。
+    pub memory: MemoryToolPolicy,
 }
 
 impl ToolPolicy {
@@ -76,6 +149,7 @@ impl ToolPolicy {
             max_write_bytes: DEFAULT_MAX_WRITE_BYTES,
             max_list_entries: DEFAULT_MAX_LIST_ENTRIES,
             exec: ExecPolicy::default(),
+            memory: MemoryToolPolicy::default(),
         }
     }
 }
@@ -147,6 +221,41 @@ pub fn tool_specs(policy: &ToolPolicy) -> Vec<Value> {
             }
         }));
     }
+    if policy.memory.enabled && policy.memory.write != MemoryWritePolicy::Deny {
+        specs.push(json!({
+            "type": "function",
+            "function": {
+                "name": TOOL_MEMORY_ADD,
+                "description": "写入一条本地长期记忆（三层：profile 常驻 / projects 项目 / episodic 情景）。默认 ask 策略需用户确认后才落库；未获批不会写入。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "layer": {"type": "string", "enum": ["profile", "projects", "episodic"], "description": "记忆层"},
+                        "key": {"type": "string", "description": "可选键名（同 bot+层+key 覆盖旧值；空为追加型记忆）"},
+                        "content": {"type": "string", "description": "要记住的正文"},
+                        "provenance": {"type": "string", "description": "可选来源说明"}
+                    },
+                    "required": ["layer", "content"]
+                }
+            }
+        }));
+        specs.push(json!({
+            "type": "function",
+            "function": {
+                "name": TOOL_MEMORY_FORGET,
+                "description": "忘记一条本地长期记忆（软删除）：按 id 或 layer+key 指定。默认 ask 策略需用户确认后才删除。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string", "description": "记忆 id（与 layer+key 二选一）"},
+                        "layer": {"type": "string", "enum": ["profile", "projects", "episodic"], "description": "记忆层（配合 key 使用）"},
+                        "key": {"type": "string", "description": "记忆键名（配合 layer 使用）"}
+                    },
+                    "required": []
+                }
+            }
+        }));
+    }
     if policy.exec.enabled {
         specs.push(json!({
             "type": "function",
@@ -173,8 +282,20 @@ pub fn tool_specs(policy: &ToolPolicy) -> Vec<Value> {
 }
 
 /// 执行工具；每次调用都按 policy 二次校验（防模型伪造 name / 绕过 tool_specs）。
+/// 记忆工具需要本地 DB 上下文，请用 [`run_tool_with_memory`]；此处直接调用会返回禁用/缺上下文错误。
 pub fn run_tool(policy: &ToolPolicy, name: &str, args: &Value) -> V2Result<String> {
+    run_tool_with_memory(policy, name, args, None)
+}
+
+/// R8：同 [`run_tool`]，并为 `memory_add`/`memory_forget` 提供本地记忆库上下文与确认结果。
+pub fn run_tool_with_memory(
+    policy: &ToolPolicy,
+    name: &str,
+    args: &Value,
+    env: Option<MemoryToolEnv<'_>>,
+) -> V2Result<String> {
     match name {
+        TOOL_MEMORY_ADD | TOOL_MEMORY_FORGET => run_memory_tool(policy, name, args, env),
         TOOL_READ_FILE => {
             let raw = require_str(args, "path", "read_file requires path")?;
             read_file(policy, raw)
@@ -207,6 +328,89 @@ pub fn run_tool(policy: &ToolPolicy, name: &str, args: &Value) -> V2Result<Strin
             exec_tool(policy, args)
         }
         other => Err(V2Error::Tool(format!("unknown tool {other}"))),
+    }
+}
+
+fn run_memory_tool(
+    policy: &ToolPolicy,
+    name: &str,
+    args: &Value,
+    env: Option<MemoryToolEnv<'_>>,
+) -> V2Result<String> {
+    if !policy.memory.enabled {
+        return Err(V2Error::Tool(format!(
+            "tool {name} is disabled (tools.memory.enabled=false)"
+        )));
+    }
+    if policy.memory.write == MemoryWritePolicy::Deny {
+        return Err(V2Error::Tool(format!(
+            "tool {name} is disabled (tools.memory.write=deny)"
+        )));
+    }
+    let Some(env) = env else {
+        return Err(V2Error::Tool(format!(
+            "{name} requires local memory database context"
+        )));
+    };
+    if policy.memory.write == MemoryWritePolicy::Ask && !env.approved {
+        return Err(V2Error::Tool(format!(
+            "{name}: memory write requires confirmation (ask policy): not approved, nothing stored"
+        )));
+    }
+    match name {
+        TOOL_MEMORY_ADD => {
+            let layer = require_str(args, "layer", "memory_add requires layer")?;
+            let content = require_str(args, "content", "memory_add requires content")?;
+            let key = args.get("key").and_then(Value::as_str).unwrap_or("");
+            let provenance = args.get("provenance").and_then(Value::as_str).unwrap_or("");
+            let input = super::memory::NewMemory::new(env.bot_id, layer, key, content)
+                .with_source("agent")
+                .with_provenance(provenance);
+            let row = super::memory::add(env.db, &input, env.now)?;
+            Ok(format!(
+                "memory_add OK: id={} layer={} key={} source={}",
+                row.id,
+                row.layer,
+                if row.key.is_empty() {
+                    "-"
+                } else {
+                    row.key.as_str()
+                },
+                row.source
+            ))
+        }
+        TOOL_MEMORY_FORGET => {
+            if let Some(id) = args
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let removed = super::memory::forget(env.db, id, env.now)?;
+                if removed {
+                    Ok(format!("memory_forget OK: forgotten id={id}"))
+                } else {
+                    Err(V2Error::Tool(format!(
+                        "memory_forget: not found or already forgotten: {id}"
+                    )))
+                }
+            } else {
+                let layer = require_str(args, "layer", "memory_forget requires id or layer+key")?;
+                let key = require_str(args, "key", "memory_forget requires id or layer+key")?;
+                let removed =
+                    super::memory::forget_by_key(env.db, env.bot_id, layer, key, env.now)?;
+                if removed > 0 {
+                    Ok(format!(
+                        "memory_forget OK: forgotten layer={layer} key={key}"
+                    ))
+                } else {
+                    Err(V2Error::Tool(format!(
+                        "memory_forget: not found or already forgotten: layer={layer} key={key}"
+                    )))
+                }
+            }
+        }
+        other => Err(V2Error::Tool(format!("unknown memory tool {other}"))),
     }
 }
 

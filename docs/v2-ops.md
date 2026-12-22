@@ -559,3 +559,82 @@ autoai-runtime --v2-memory export --json --config ~/.autoai/v2.json
   （v9→v10 只新增 `memories`/`memories_fts`/索引/触发器，不改旧表；备份重放后旧库无记忆表、
   旧功能可读写）。集成测试 `tests/v2bot_memory.rs` 的 `m6_schema_v9_migrates_to_v10_and_backup_replay_keeps_data`
   覆盖「备份 → 迁移读旧数据 → 备份重放恢复 v9 且记忆表为空」。
+
+## 13. 记忆注入分层与写入确认（O3b / R8）
+
+§12 的记忆表（schema v10）从 R8 起接入 system 提示注入与 agent 工具写入。本章为 **v2-ops 最大章节号（§12）+1**，
+与 `docs/v2.md` §26 对应（R12 并发合入把 §24 之后的章节占了 §25，本章顺延为 §26）；不升版本号、不打 tag、不改既有 CLI/JSON 键语义。
+
+### 13.1 配置（`v2bot.context.*` 与 `v2bot.tools.memory`）
+
+| 字段 | 默认 | 范围/说明 |
+|---|---:|---|
+| `context.memoryMaxChars` | 4000 | 0–1,000,000；**总注入预算**（DB 三层块 + 遗留 `MEMORY.md` 共用）；0=不注入 |
+| `context.memoryProfileMaxChars` | 1600 | 0–1,000,000；profile 层（常驻）上限 |
+| `context.memoryProjectsMaxChars` | 1200 | 0–1,000,000；projects 层（按需）上限 |
+| `context.memoryEpisodicMaxChars` | 1200 | 0–1,000,000；episodic 层（检索 top-k）上限 |
+| `context.memoryProjectsTopK` | 3 | 0–20；projects 层按关键词命中的最大条数（0=不注入 projects） |
+| `context.memoryEpisodicTopK` | 3 | 0–20；episodic 层检索合并去重后的最大条数（0=不注入 episodic） |
+| `tools.memory.enabled` | `false` | 是否向 agent 暴露 `memory_add` / `memory_forget`；缺省 false 保证默认工具清单不变 |
+| `tools.memory.write` | `ask` | `ask\|allow\|deny`；`ask`=需浏览器确认，`allow`=直接落库，`deny`=不暴露且伪造调用被拒；非法值报中文配置错误（含字段名与合法值） |
+
+缺省/缺字段回退旧行为：不写 `memory*` 时按上表默认值（profile 常驻、projects/episodic top-k=3）；
+`v2bot.tools` 缺 `memory` 或整段缺省时 `enabled=false`、`write=ask`。
+
+### 13.2 注入策略与预算（`context::build_memory_injection`）
+
+- **总预算硬上限**：每次唤醒注入的 DB 分层块字符数 ≤ `memoryMaxChars`；遗留 `MEMORY.md`
+  （`memoryFile`，只读，仍由 `build_system_prompt` 读取）使用**剩余预算**注入，二者合计 ≤ `memoryMaxChars`。
+  统计口径：`MemoryInjectionSummary{budget_chars, db_chars, legacy_file_chars, total_chars, profile_count,
+  projects_count, episodic_count, truncated, keywords}`，恒有 `total_chars = db_chars + legacy_file_chars ≤ budget_chars`。
+- **profile（常驻）**：该 bot 全部活 profile 记忆（最新在上），受 `memoryProfileMaxChars` 与总预算约束。
+- **projects（按需）**：仅当当前唤醒文本（`prompt_hint`）或 workspace 目录名提取出关键词时注入；
+  按关键词命中数 → `updated_at` → `id` 排序，最多 `memoryProjectsTopK` 条；无关键词不注入。
+  关键词来自唤醒文本与 workspace 目录名，按非字母数字切分、去停用词、≥2 字符、最多 8 个（小写）。
+- **episodic（检索 top-k）**：用同一批关键词走 `memory::search`（FTS5 trigram + LIKE 兜底）合并去重，
+  最多 `memoryEpisodicTopK` 条；无关键词不注入。
+- **来源/时间标注**：每条注入行形如
+  `- id=mem-… layer=profile key=identity source=cli updatedAt=2026-12-23T…: <正文>`（可选 `provenance=…`）；
+  单行超预算时按剩余字符截断并加 `…`，绝不越过总预算。无命中时不输出空标题。
+- **接口兼容**：`build_system_prompt(bot, cfg, now)` 旧签名保留（等价无 DB 分层注入、仅读 `MEMORY.md`）；
+  `build_context_with_prompt(...)` / `build_system_prompt_with_memory_and_summary(...)` 供 agent 唤醒使用
+  并把唤醒文本作为 `prompt_hint`；已忘记（`deleted_at` 非空）的记忆不参与注入。
+
+### 13.3 写入确认（`memory_add` / `memory_forget`）
+
+- 仅当 `tools.memory.enabled=true` 且 `write != deny` 时，`tool_specs(policy)` 才暴露这两个工具；
+  执行入口 `tools::run_tool_with_memory(policy, name, args, env)` 每次调用**二次校验**策略（防模型伪造名字）。
+- `write=ask`（默认）：必须经 `node/permission.rs` 的浏览器确认门——agent 把 memory 工具调用交给
+  `PermissionGate::authorize_ask(...)`（强制走浏览器 `permission.request` 确认，不经节点侧白名单直通），
+  用户批准后才落库；被拒/超时/无确认通道（如未连 v2-node 或本地 `--v2-selftest`）一律**不写入**，工具结果返回中文说明。
+  确认请求里的 `args` 摘要只保留 `layer/key` 或 `id`/`layer+key`，**不发送记忆正文**（`redact_args`）。
+- `write=allow`：无需确认直接落库（只对可信 bot 开启）。
+- `write=deny`：不暴露工具；伪造调用返回 `tool memory_add is disabled (tools.memory.write=deny)`。
+- 落库来源：agent 写入记为 `source=agent`（可带 `provenance`）；`memory_forget` 按 `id` 或 `layer+key` 软删，
+  删除后立即不再注入。
+
+### 13.4 CLI 与状态摘要（只新增键，不改既有键语义）
+
+```bash
+# 只读：库不存在输出 0 且不建库；schema 低于 v10 时按全 0 输出（不迁移）
+autoai-runtime --v2-memory stats --config ~/.autoai/v2.json
+autoai-runtime --v2-memory stats --json --config ~/.autoai/v2.json
+```
+
+- `--v2-memory stats --json` 键：`schemaVersion`、`budgetChars`、`profileMaxChars`、`projectsMaxChars`、
+  `episodicMaxChars`、`projectsTopK`、`episodicTopK`、`toolsEnabled`、`writePolicy`、
+  `layers{profile,projects,episodic}`、`total`、`totalChars`
+  （`layers` 只数活记忆；不输出正文）。文本输出含 `budgetChars=…`、`layers: profile=… projects=… episodic=…`、`writePolicy=…`。
+- `--v2-status` 新增 `memory{…同上 stats 键（不含 schemaVersion）}` 与文本行
+  `memory: budgetChars=… profileMaxChars=… … toolsEnabled=… writePolicy=…`、`layers: profile=… projects=… episodic=… total=…`；
+  既有 `schemaVersion/dbPath/counts/bots/outboxByStatus/recentWakeRuns/llm/node` 语义不变。
+  注意 `--v2-status` 的 `schemaVersion` 仍是顶层 DB schema 版本；`--v2-memory stats` 的 `schemaVersion` 在库不存在时为 0。
+
+### 13.5 验收与回滚
+
+- 集成测试：`apps/runtime/tests/v2bot_memory_context.rs`（全离线 mock LLM）覆盖
+  `r1` 总预算上限与来源/时间标注、`r2` 三层策略（默认值/常驻/按需/top-k）、`r3` 忘记后不注入 + allow 往返、
+  `r4` ask 无 gate 拒绝且不落库、`r5` ask + 真实 PermissionGate 的批准/拒绝/超时、`r6` deny/默认回退/clamp/非法值、
+  `r7` `--v2-memory stats` 与 `--v2-status` 记忆摘要（含只读不建库）。
+- 回滚：本轮只新增配置项与工具（默认关闭/ask）、新增 CLI 子命令与输出键，schema 仍为 v10 未变；
+  关闭 `tools.memory.enabled` 即回到无记忆工具的旧行为，注入预算可通过 `memoryMaxChars` 调小或设 0 关闭。
