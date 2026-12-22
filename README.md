@@ -55,6 +55,8 @@ cd autobot
 
 脚本会检查依赖（bun / go / PostgreSQL）、初始化 `.env`（已存在则不覆盖）、启动由脚本管理的本地开发 PostgreSQL、按需构建 web / server / runtime、后台启动网关并打印访问地址、本地登录与模型配置步骤。先用 `--dry-run` 可以只看将执行的步骤；`--no-runtime` 可跳过 runtime 制品构建；`--help` 查看全部选项。脚本只管理自己启动的进程（PID 文件与日志在 `.autobot/`），不会停止或修改其它服务。
 
+只有需要「添加本机」时才必须准备 `autoai-runtime`：没有 Rust（cargo）时脚本**不会报错退出**，会自动跳过 runtime 构建并打印从 GitHub Release 下载 `autoai-runtime-<os>-<arch>` 与同名 `.json` 的校验命令（见[5 分钟上手](docs/quickstart.md#没有-rustcargo也能先跑)）。
+
 ### 手动安装（高级）
 
 需要自行控制 PostgreSQL、构建产物或排查问题时，按下面的手动步骤操作：
