@@ -104,6 +104,7 @@ fn node_cfg(report_schedule: bool, lease_grace_sec: u64) -> NodeConfig {
         lease_grace_sec,
         permission_policy: autoai_runtime::v2bot::config::PermissionPolicy::Deny,
         permission_timeout_sec: 60,
+        sync_pull_max_pages: 20,
     }
 }
 
@@ -562,22 +563,26 @@ fn a6_state_report_debounce_and_session_loop_handler() {
     assert_eq!(stored.source, SOURCE_GATEWAY);
     assert_eq!(stored.config_version, 1);
     assert_eq!(stored.name, "循环机器人");
-    // 出站帧：1 条 node.heartbeat + 心跳 tick 上报的 state + schedule（handler 帧计 2）。
+    // 出站帧：1 条 node.heartbeat + 心跳 tick 上报的 state + schedule + M4.5 sync.pull（handler 帧计 3）。
     let sent_frames = sent.lock().expect("sent").clone();
-    assert_eq!(report.handler_frames_sent, 2);
-    assert_eq!(sent_frames.len(), 3, "heartbeat + state + schedule");
+    assert_eq!(report.handler_frames_sent, 3);
+    assert_eq!(
+        sent_frames.len(),
+        4,
+        "heartbeat + state + schedule + sync.pull"
+    );
     let decoded: Vec<Envelope> = sent_frames
         .iter()
         .map(|raw| Envelope::parse(raw).expect("decode outbound"))
         .collect();
-    assert_eq!(decoded[0].msg_type, MessageType::NodeHeartbeat);
+    assert!(decoded
+        .iter()
+        .any(|e| e.msg_type == MessageType::NodeHeartbeat));
     assert!(decoded.iter().any(|e| e.msg_type == MessageType::BotState));
     assert!(decoded
         .iter()
         .any(|e| e.msg_type == MessageType::ScheduleReport));
-    assert!(decoded
-        .iter()
-        .any(|e| e.msg_type == MessageType::ScheduleReport));
+    assert!(decoded.iter().any(|e| e.msg_type == MessageType::SyncPull));
     cleanup(&db_path2);
 
     // SessionHandler 直接调用：on_tick 与 handle_frame 走同一套逻辑。

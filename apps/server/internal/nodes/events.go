@@ -390,8 +390,13 @@ func (m *Module) resolveV2SessionIDTx(ctx context.Context, tx *sql.Tx, nodeID, b
 
 // listNodeEvents 按 bot_seq 升序回放事件；limit 已由调用方 clamp。
 func (m *Module) listNodeEvents(ctx context.Context, nodeID, botID, sessionID string, afterSeq int64, limit int) ([]nodeEventView, int64, bool, error) {
-	args := []any{nodeID}
-	where := []string{"node_id = $1"}
+	args := make([]any, 0, 4)
+	where := make([]string, 0, 3)
+	// nodeID 为空表示按 bot 维度跨节点读取（M4.5 sync.pull 新节点历史恢复）。
+	if nodeID != "" {
+		args = append(args, nodeID)
+		where = append(where, fmt.Sprintf("node_id = $%d", len(args)))
+	}
 	if botID != "" {
 		args = append(args, botID)
 		where = append(where, fmt.Sprintf("bot_id = $%d", len(args)))
@@ -403,6 +408,9 @@ func (m *Module) listNodeEvents(ctx context.Context, nodeID, botID, sessionID st
 	args = append(args, afterSeq)
 	where = append(where, fmt.Sprintf("bot_seq > $%d", len(args)))
 	args = append(args, limit+1)
+	if len(where) == 0 {
+		where = append(where, "TRUE")
+	}
 	query := `SELECT event_id, bot_seq, run_id, seq, kind, event_type, session_id, payload_json, created_at
 		FROM v2_node_events WHERE ` + strings.Join(where, " AND ") + `
 		ORDER BY bot_seq ASC LIMIT $` + strconv.Itoa(len(args))

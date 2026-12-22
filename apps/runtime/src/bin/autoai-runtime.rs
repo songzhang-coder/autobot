@@ -1171,6 +1171,15 @@ fn dispatch_cli(command: &str, cli: &CliOptions) -> ! {
           std::process::exit(2);
         }
       };
+      // M4.5：上次进程被 kill -9/崩溃时遗留的 running prompt 置 failed 并补发 terminal。
+      match autoai_runtime::v2bot::node::sync::recover_interrupted_prompts(
+        &db,
+        autoai_runtime::v2bot::now_secs(),
+      ) {
+        Ok(0) => {}
+        Ok(n) => println!("autoai-runtime: v2-node recovered interrupted prompts={n}"),
+        Err(err) => eprintln!("autoai-runtime: v2-node recover interrupted prompts failed: {err}"),
+      }
       let session = autoai_runtime::v2bot::node::NodeSession::new(
         db,
         cfg.node.clone(),

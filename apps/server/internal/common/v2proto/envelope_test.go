@@ -64,8 +64,8 @@ func TestFixturesDecode(t *testing.T) {
 			t.Fatalf("%s: nil data", ent.Name())
 		}
 	}
-	if n != 13 {
-		t.Fatalf("expected 13 fixtures, got %d", n)
+	if n != 14 {
+		t.Fatalf("expected 14 fixtures, got %d", n)
 	}
 }
 

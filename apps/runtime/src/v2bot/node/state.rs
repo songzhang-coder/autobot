@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
 
@@ -20,7 +20,10 @@ use super::assign::{apply_bot_frame, AssignAction};
 use super::client::{NodeError, SessionHandler};
 use super::permission::PermissionGate;
 use super::provider::{apply_provider_frame, ProviderAction};
-use super::sync::{build_sync_pushes, handle_sync_ack, SyncTracker};
+use super::sync::{
+    apply_sync_pull_result, build_sync_pull, build_sync_pushes, handle_sync_ack, SyncTracker,
+    SYNC_PULL_LIMIT_MAX, SYNC_PULL_PAGE_DELAY,
+};
 use super::turn_handler::{handle_turn_cancel, handle_turn_prompt, ActiveRuns, PromptAction};
 
 /// 推导 `bot.state.state`：`idle | running | sleeping`。
@@ -205,6 +208,21 @@ pub struct SessionStats {
     /// M3.5：收到的 `sync.ack` 次数与被确认的 outbox 行数。
     pub sync_acks: usize,
     pub sync_acked: usize,
+    /// M4.5：发出的 `sync.pull` 帧数、收到的 `sync.pull.result` 页数、
+    /// 首次应用的历史事件数与重建的消息数。
+    pub sync_pulls_sent: usize,
+    pub sync_pull_pages: usize,
+    pub sync_pull_events: usize,
+    pub sync_pull_messages: usize,
+}
+
+/// M4.5：单个 bot 的 `sync.pull` 分页任务状态（每 bot 单飞）。
+#[derive(Debug, Default, Clone)]
+struct PullTask {
+    pages_sent: usize,
+    awaiting: bool,
+    due_at: Option<Instant>,
+    after_seq: i64,
 }
 
 /// 绑定本地库的 v2-node 会话处理器（M3.3）：应用分配帧 + 续租 + 去抖上报。
@@ -225,12 +243,19 @@ pub struct NodeSession {
     sync_tracker: SyncTracker,
     /// M4.4：`ask` 权限待决表与出站 `permission.request` 队列（turn 线程与会话循环共享）。
     gate: Arc<PermissionGate>,
+    /// M4.5：网关历史拉取任务（按 bot）。
+    pulls: BTreeMap<String, PullTask>,
+    /// M4.5：连接建立（含每次重连 hello 成功）后是否需对 gateway bot 全量触发一次 pull。
+    initial_pull_pending: bool,
+    /// M4.5：单轮最多拉取页数（`v2bot.node.syncPullMaxPages`）。
+    pull_max_pages: usize,
 }
 
 impl NodeSession {
     pub fn new(db: Db, cfg: NodeConfig, node_id: String, tz_offset_minutes: i32) -> Self {
         let reporter = StateReporter::new(cfg.report_schedule);
         let gate = Arc::new(PermissionGate::from_config(&node_id, &cfg));
+        let pull_max_pages = cfg.sync_pull_max_pages.max(1) as usize;
         Self {
             db,
             cfg,
@@ -243,7 +268,55 @@ impl NodeSession {
             active_runs: ActiveRuns::default(),
             sync_tracker: SyncTracker::new(),
             gate,
+            pulls: BTreeMap::new(),
+            initial_pull_pending: true,
+            pull_max_pages,
         }
+    }
+
+    /// M4.5：为某 gateway bot 重新安排一轮 `sync.pull`（从当前 `synced_cursor` 起）。
+    fn schedule_pull(&mut self, bot_id: &str, delay: Duration) {
+        let after_seq = self.db.synced_cursor(bot_id).unwrap_or(0);
+        self.pulls.insert(
+            bot_id.to_string(),
+            PullTask {
+                pages_sent: 0,
+                awaiting: false,
+                due_at: Some(Instant::now() + delay),
+                after_seq,
+            },
+        );
+    }
+
+    /// M4.5：应用一页 `sync.pull.result`，必要时安排下一页（最多 `pull_max_pages` 页/轮）。
+    fn handle_pull_result(&mut self, env: &Envelope, now: i64) -> V2Result<()> {
+        let mut bot_id = env.bot_id.as_deref().unwrap_or("").trim().to_string();
+        if bot_id.is_empty() {
+            bot_id = env
+                .data
+                .get("botId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+        }
+        if bot_id.is_empty() {
+            return Ok(());
+        }
+        let outcome = apply_sync_pull_result(&self.db, &bot_id, env, now)?;
+        self.stats.sync_pull_pages += 1;
+        self.stats.sync_pull_events += outcome.imported;
+        self.stats.sync_pull_messages += outcome.messages_created;
+        let max_pages = self.pull_max_pages;
+        let task = self.pulls.entry(bot_id.clone()).or_default();
+        task.awaiting = false;
+        task.after_seq = outcome.cursor;
+        if outcome.supported && outcome.has_more && task.pages_sent < max_pages {
+            task.due_at = Some(Instant::now() + SYNC_PULL_PAGE_DELAY);
+        } else {
+            self.pulls.remove(&bot_id);
+        }
+        Ok(())
     }
 
     /// 权限门快照（测试/诊断用）。
@@ -323,6 +396,10 @@ impl NodeSession {
                 self.stats.sync_acked += outcome.acked;
                 return Ok(Vec::new());
             }
+            MessageType::SyncPullResult => {
+                self.handle_pull_result(env, now)?;
+                return Ok(Vec::new());
+            }
             _ => {}
         }
         if matches!(
@@ -378,6 +455,15 @@ impl NodeSession {
             AssignAction::Unchanged => self.stats.duplicates += 1,
             AssignAction::Ignored => {}
         }
+        // M4.5：bot.assign 应用后立即对 gateway bot 触发历史拉取（分页到最新）。
+        if env.msg_type == MessageType::BotAssign
+            && matches!(
+                outcome.action,
+                AssignAction::Created | AssignAction::Updated | AssignAction::Unchanged
+            )
+        {
+            self.schedule_pull(&outcome.bot_id, Duration::ZERO);
+        }
         Ok(frames)
     }
 
@@ -426,6 +512,35 @@ impl NodeSession {
                 self.stats.sync_events_sent += items.len();
             }
         }
+        // M4.5：到期的 `sync.pull` 请求（每 bot 单飞，收到 result 后再决定下一页）。
+        let now_inst = Instant::now();
+        let due: Vec<(String, i64)> = self
+            .pulls
+            .iter_mut()
+            .filter_map(|(bot, task)| {
+                if task.awaiting {
+                    return None;
+                }
+                match task.due_at {
+                    Some(at) if at <= now_inst => {
+                        task.awaiting = true;
+                        task.pages_sent += 1;
+                        task.due_at = None;
+                        Some((bot.clone(), task.after_seq))
+                    }
+                    _ => None,
+                }
+            })
+            .collect();
+        for (bot, after_seq) in due {
+            frames.push(build_sync_pull(
+                &self.node_id,
+                &bot,
+                after_seq,
+                SYNC_PULL_LIMIT_MAX,
+            ));
+            self.stats.sync_pulls_sent += 1;
+        }
         // M4.4：`ask` 待决的 permission.request 帧随轮询出站（不写 outbox，live-only）。
         let mut permission_frames = self.gate.drain_outbound();
         frames.append(&mut permission_frames);
@@ -450,6 +565,16 @@ impl NodeSession {
     pub fn tick(&mut self, now: i64) -> V2Result<Vec<Envelope>> {
         self.db
             .renew_node_leases(&self.node_id, now, self.cfg.lease_grace_sec as i64)?;
+        // M4.5：每次连接建立（hello 成功）后，对每个已分配 gateway bot 触发一轮历史拉取。
+        if self.initial_pull_pending {
+            self.initial_pull_pending = false;
+            let bots = self.db.list_node_gateway_bots(&self.node_id)?;
+            for bot in bots {
+                if !self.pulls.contains_key(&bot.bot_id) {
+                    self.schedule_pull(&bot.bot_id, Duration::ZERO);
+                }
+            }
+        }
         let frames = self.reporter.collect_frames(&self.db, &self.node_id, now)?;
         for frame in &frames {
             match frame.msg_type {
@@ -480,6 +605,9 @@ impl SessionHandler for NodeSession {
     fn on_disconnect(&mut self) {
         self.sync_tracker.reset();
         self.reporter.reset();
+        // M4.5：重连后重新拉取一轮（断线期间网关可能有新事件）。
+        self.pulls.clear();
+        self.initial_pull_pending = true;
     }
 
     fn on_tick(&mut self, now: i64) -> Result<Vec<Envelope>, NodeError> {

@@ -46,6 +46,7 @@ const (
 	MsgScheduleReport     MessageType = "schedule.report"
 	MsgSyncPush           MessageType = "sync.push"
 	MsgSyncPull           MessageType = "sync.pull"
+	MsgSyncPullResult     MessageType = "sync.pull.result"
 	MsgSyncAck            MessageType = "sync.ack"
 	MsgPing               MessageType = "ping"
 	MsgPong               MessageType = "pong"
@@ -70,6 +71,7 @@ var knownTypes = map[MessageType]bool{
 	MsgScheduleReport:     true,
 	MsgSyncPush:           true,
 	MsgSyncPull:           true,
+	MsgSyncPullResult:     true,
 	MsgSyncAck:            true,
 	MsgPing:               true,
 	MsgPong:               true,

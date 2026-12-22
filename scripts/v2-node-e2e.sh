@@ -328,6 +328,7 @@ class Handler(BaseHTTPRequestHandler):
         markers = []
         for name, needle in (
             ("hello", "hello e2e marker"),
+            ("rebuild", "after-rebuild-marker"),
             ("slow", "slow-marker"),
             ("offline", "offline queued e2e"),
             ("perm_allow", "perm-allow-marker"),
@@ -338,6 +339,28 @@ class Handler(BaseHTTPRequestHandler):
             if needle in text:
                 markers.append(name)
         slow = "slow" in markers
+        # M4.5：只记录“历史消息里是否带回了恢复出的 mock 文本”布尔/计数，不落原始内容。
+        hist_assistant_count = 0
+        for item in msgs:
+            if not isinstance(item, dict) or item.get("role") != "assistant":
+                continue
+            content = item.get("content")
+            if isinstance(content, str) and "e2e-mock-reply-" in content:
+                hist_assistant_count += 1
+        hist_user_hello = any(
+            isinstance(item, dict)
+            and item.get("role") == "user"
+            and isinstance(item.get("content"), str)
+            and "hello e2e marker" in item["content"]
+            for item in msgs
+        )
+        hist_user_after_rebuild = any(
+            isinstance(item, dict)
+            and item.get("role") == "user"
+            and isinstance(item.get("content"), str)
+            and "after-rebuild-marker" in item["content"]
+            for item in msgs
+        )
         with ln:
             counter["n"] += 1
             n = counter["n"]
@@ -352,6 +375,9 @@ class Handler(BaseHTTPRequestHandler):
                 "tools": len(body.get("tools") or []),
                 "markers": markers,
                 "slow": slow,
+                "hist_assistant_count": hist_assistant_count,
+                "hist_user_hello": hist_user_hello,
+                "hist_user_after_rebuild": hist_user_after_rebuild,
             }
         )
         if slow:
@@ -2030,6 +2056,90 @@ PERM_NB_MSG="$(rt_sql "SELECT count(*) AS c FROM messages WHERE content LIKE '%E
 check "M4.4 无浏览器场景 runtime 收到 deny（messages 中 permission denied 累计 2）" test "$PERM_NB_MSG" = "2"
 PERM_SCAN_HIT="$(grep -c "hello perm e2e" "$EVIDENCE_DIR/checks/m4.4-permission-ws.json" 2>/dev/null || true)"
 check "M4.4 浏览器权限证据不含工具写入内容字面量" test "$PERM_SCAN_HIT" = "0"
+
+# 等上一段的无浏览器权限 prompt 收尾，确保网关事件已静默（避免重建前快照与在途 turn 竞态）。
+if wait_for 30 turn_done e2e-perm-nobrowser; then ok "M4.4 无浏览器场景 terminal 完成（M4.5 重建前收尾）"; else bad "M4.4 无浏览器场景未产生 terminal"; fi
+if wait_for 15 prompt_acked e2e-perm-nobrowser; then ok "M4.4 无浏览器场景 turn.event 被网关 ack"; else bad "M4.4 无浏览器场景未被网关 ack"; fi
+m45_gw_quiescent() {
+  local a b
+  a="$(pg_sql "SELECT COALESCE(max(bot_seq),0) FROM agent.v2_node_events WHERE bot_id='bot-e2e'")"
+  sleep 1
+  b="$(pg_sql "SELECT COALESCE(max(bot_seq),0) FROM agent.v2_node_events WHERE bot_id='bot-e2e'")"
+  [ -n "$a" ] && [ "$a" = "$b" ]
+}
+if wait_for 15 m45_gw_quiescent; then ok "M4.5 网关事件已静默（重建前 max bot_seq 稳定）"; else bad "M4.5 网关事件未静默"; fi
+
+# ---------- 11.5 M4.5 sync.pull 历史恢复：重建节点（清空 dbPath，保留 node token 与 nodeId） ----------
+M45_CHECKS="$EVIDENCE_DIR/checks"
+M45_GW_EVENTS="$(pg_sql "SELECT count(*) FROM agent.v2_node_events WHERE bot_id='bot-e2e'")"
+M45_GW_MAX_SEQ="$(pg_sql "SELECT COALESCE(max(bot_seq),0) FROM agent.v2_node_events WHERE bot_id='bot-e2e'")"
+pg_sql "SELECT event_id FROM agent.v2_node_events WHERE bot_id='bot-e2e' ORDER BY bot_seq" > "$WORK/m4.5-gw-event-ids.txt"
+M45_GW_DUP_BEFORE="$(pg_sql "SELECT count(*) FROM agent.node_audit WHERE event_type='turn.event.duplicate'")"
+M45_OLD_NODE_ID="$NODE_ID"
+note "M4.5 before rebuild: gateway events=$M45_GW_EVENTS max_bot_seq=$M45_GW_MAX_SEQ duplicate_audit=$M45_GW_DUP_BEFORE"
+kill_pid "$NODE_PID"; NODE_PID=""
+rm -f "$RT_DB" "$RT_DB-wal" "$RT_DB-shm" "${RT_DB%.sqlite}.lock"
+check "M4.5 清空 runtime dbPath（保留 node token 与 machine-id/nodeId）" test ! -e "$RT_DB" -a -s "$WORK/secrets/node.token" -a -f "$WORK/runtime-home/.config/autoai/machine-id"
+runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-node --config "$WORK/runtime-config.json" >> "$NODE_LOG" 2>&1 &
+NODE_PID=$!
+if wait_for 25 node_online; then ok "M4.5 重建节点重启后 node.hello→node.welcome 恢复 online（nodeId 不变）"; else bad "M4.5 重建节点重启后未恢复 online"; fi
+# 清库后本地无 provider 缓存：按真实运维路径重推一次加密凭据（token 未变，nodeId 未变）。
+gw_api "$GW_PORT" POST "/api/runtime/nodes/$NODE_UUID/provider-sync" > "$WORK/resp-provider-sync-after-rebuild.json"
+check "M4.5 重建节点 provider-sync 重推 provider=$PROVIDER_ID" jq -e --arg pid "$PROVIDER_ID" '.ok == true and (.data.pushed | index($pid) != null)' "$WORK/resp-provider-sync-after-rebuild.json"
+if wait_for 15 provider_applied; then ok "M4.5 重建节点重新应用 provider.config（nv1: 密文本地缓存）"; else bad "M4.5 重建节点 provider.config 未应用"; fi
+if wait_for 15 bot_applied; then ok "M4.5 重建节点重连收到 bot.assign 并写入本地 gateway bot"; else bad "M4.5 重建节点 bot.assign 未应用"; fi
+
+m45_pull_done() { # args: expected_events expected_max_seq
+  [ -f "$RT_DB" ] || return 1
+  rt_sql "SELECT (SELECT count(*) FROM synced_events WHERE bot_id='bot-e2e') AS synced, (SELECT COALESCE(cursor,0) FROM synced_cursor WHERE bot_id='bot-e2e') AS cursor, (SELECT count(*) FROM messages WHERE role IN ('user','assistant')) AS msgs" \
+    | jq -e --argjson ec "$1" --argjson ms "$2" '.[0].synced == $ec and .[0].cursor == $ms and .[0].msgs >= 2' >/dev/null 2>&1
+}
+if wait_for 30 m45_pull_done "$M45_GW_EVENTS" "$M45_GW_MAX_SEQ"; then
+  ok "M4.5 sync.pull 拉回全部历史（synced_events=$M45_GW_EVENTS 行，synced_cursor=$M45_GW_MAX_SEQ）"
+else
+  bad "M4.5 sync.pull 未在 30s 内拉回全部历史（期望 events=$M45_GW_EVENTS cursor=$M45_GW_MAX_SEQ）"
+fi
+rt_sql "SELECT (SELECT count(*) FROM synced_events WHERE bot_id='bot-e2e') AS synced, (SELECT COALESCE(cursor,0) FROM synced_cursor WHERE bot_id='bot-e2e') AS cursor, (SELECT count(*) FROM messages WHERE role='user') AS user_msgs, (SELECT count(*) FROM messages WHERE role='assistant') AS assistant_msgs, (SELECT count(*) FROM messages WHERE role='assistant' AND content LIKE 'e2e-mock-reply-%') AS assistant_reply_msgs, (SELECT count(*) FROM messages WHERE role='user' AND content LIKE '%hello e2e marker%') AS user_hello_msgs, (SELECT count(*) FROM outbox WHERE type='turn.event') AS turn_outbox" > "$M45_CHECKS/m4.5-rebuild-pull-state.json"
+check "M4.5 messages 重建 user/assistant 文本（assistant e2e-mock-reply-* ≥ 1，user hello e2e marker ≥ 1）" \
+  jq -e '.[0].user_msgs >= 1 and .[0].assistant_msgs >= 1 and .[0].assistant_reply_msgs >= 1 and .[0].user_hello_msgs >= 1' "$M45_CHECKS/m4.5-rebuild-pull-state.json"
+rt_sql "SELECT event_id FROM synced_events WHERE bot_id='bot-e2e' ORDER BY bot_seq, event_id" | jq -r '.[].event_id' > "$WORK/m4.5-rt-synced-event-ids.txt"
+check "M4.5 重建后本地 synced_events 的 eventId 集合与网关 v2_node_events 一致（diff=0）" diff -u "$WORK/m4.5-gw-event-ids.txt" "$WORK/m4.5-rt-synced-event-ids.txt"
+check "M4.5 拉取历史不产生本地 outbox 上送行（turn.event outbox=0）" jq -e '.[0].turn_outbox == 0' "$M45_CHECKS/m4.5-rebuild-pull-state.json"
+M45_CURSOR_BEFORE_NEW="$(jq -r '.[0].cursor' "$M45_CHECKS/m4.5-rebuild-pull-state.json")"
+check "M4.5 synced_cursor 等于网关最大 bot_seq（$M45_CURSOR_BEFORE_NEW == $M45_GW_MAX_SEQ）" test "$M45_CURSOR_BEFORE_NEW" = "$M45_GW_MAX_SEQ"
+
+# 重建后发一轮新 prompt：mock LLM 请求体必须包含恢复出的历史 assistant 文本。
+printf '{"botId":"bot-e2e","sessionId":"sess-e2e-1","text":"hello e2e marker after-rebuild-marker","idempotencyKey":"e2e-turn-after-rebuild"}' > "$WORK/req-prompt-after-rebuild.json"
+gw_api "$GW_PORT" POST "/api/runtime/nodes/$NODE_UUID/prompt" "$WORK/req-prompt-after-rebuild.json" > "$WORK/resp-prompt-after-rebuild.json"
+check "M4.5 重建后 POST /prompt 已投递（queued=false）" jq -e '.ok == true and .data.queued == false' "$WORK/resp-prompt-after-rebuild.json"
+if wait_for 30 turn_done e2e-turn-after-rebuild; then ok "M4.5 重建后新 prompt 执行完成（terminal status=ok）"; else bad "M4.5 重建后新 prompt 未产生 terminal"; fi
+if wait_for 15 prompt_acked e2e-turn-after-rebuild; then ok "M4.5 重建后新 prompt turn.event 被网关 ack"; else bad "M4.5 重建后新 prompt 未被网关 ack"; fi
+jq -s 'map(select(.event=="request"))' "$MOCK_LOG" > "$WORK/mock-reqs-after-rebuild.json"
+cp "$WORK/mock-reqs-after-rebuild.json" "$M45_CHECKS/m4.5-mock-llm-requests-after-rebuild.json"
+check "M4.5 新 prompt 的 mock LLM 请求体包含恢复出的历史 assistant 文本与用户文本" \
+  jq -e 'any(.[]; (.markers | index("rebuild")) != null and (.hist_assistant_count >= 1) and (.hist_user_hello == true))' "$WORK/mock-reqs-after-rebuild.json"
+M45_GW_EVENTS2="$(pg_sql "SELECT count(*) FROM agent.v2_node_events WHERE bot_id='bot-e2e'")"
+M45_GW_MAX_SEQ2="$(pg_sql "SELECT COALESCE(max(bot_seq),0) FROM agent.v2_node_events WHERE bot_id='bot-e2e'")"
+M45_GW_DUP_AFTER="$(pg_sql "SELECT count(*) FROM agent.node_audit WHERE event_type='turn.event.duplicate'")"
+rt_sql "SELECT event_id FROM outbox WHERE type='turn.event'" | jq -r '.[].event_id' > "$WORK/m4.5-new-outbox-event-ids.txt"
+M45_OLD_ID_HITS="$(grep -Fxf "$WORK/m4.5-gw-event-ids.txt" "$WORK/m4.5-new-outbox-event-ids.txt" | wc -l | tr -d ' ')"
+check "M4.5 新 turn 未把历史事件重复写入 outbox 上送（旧事件命中 0）" test "$M45_OLD_ID_HITS" = "0"
+check "M4.5 新 turn 上送被网关去重审计未增加（duplicate $M45_GW_DUP_BEFORE→$M45_GW_DUP_AFTER）" test "$M45_GW_DUP_BEFORE" = "$M45_GW_DUP_AFTER"
+M45_MSG_COUNT_BEFORE_RESTART="$(rt_sql "SELECT count(*) AS c FROM messages" | jq -r '.[0].c')"
+# 再重连一次（不清库）：本地 outbox 已有新 turn 的 eventId → 拉取时跳过重建，游标单调推进。
+kill_pid "$NODE_PID"; NODE_PID=""
+runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-node --config "$WORK/runtime-config.json" >> "$NODE_LOG" 2>&1 &
+NODE_PID=$!
+if wait_for 25 node_online; then ok "M4.5 保留库重连恢复 online（触发增量 sync.pull）"; else bad "M4.5 保留库重连未恢复 online"; fi
+if wait_for 30 m45_pull_done "$M45_GW_EVENTS2" "$M45_GW_MAX_SEQ2"; then
+  ok "M4.5 重连后 synced_cursor 单调推进到网关最大 bot_seq（$M45_CURSOR_BEFORE_NEW → $M45_GW_MAX_SEQ2）"
+else
+  bad "M4.5 重连后增量 pull 未追平（期望 events=$M45_GW_EVENTS2 cursor=$M45_GW_MAX_SEQ2）"
+fi
+rt_sql "SELECT (SELECT COALESCE(cursor,0) FROM synced_cursor WHERE bot_id='bot-e2e') AS cursor, (SELECT count(*) FROM messages) AS msgs" > "$M45_CHECKS/m4.5-after-reconnect.json"
+check "M4.5 自身 outbox 事件回灌不重建 messages（messages 行数不变：$M45_MSG_COUNT_BEFORE_RESTART）" \
+  jq -e --argjson before "$M45_MSG_COUNT_BEFORE_RESTART" '.[0].msgs == $before' "$M45_CHECKS/m4.5-after-reconnect.json"
+check "M4.5 synced_cursor 单调不回退（$M45_CURSOR_BEFORE_NEW ≤ $M45_GW_MAX_SEQ2）" bash -c '[[ "$1" -le "$2" ]]' bash "$M45_CURSOR_BEFORE_NEW" "$M45_GW_MAX_SEQ2"
 
 # ---------- 12. 旧 runtime /ws/device 回归 + 反向开关 WS_V2_NODE 未开启 ----------
 # 旧 runtime 已在 §11.1.5 启动并在线（供浏览器入口解析工作环境），这里只保留健康检查与收尾。

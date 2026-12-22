@@ -429,11 +429,11 @@ func (m *Module) readLoop(wc *wsConn, nodeID string) {
 				}
 			}
 		case v2proto.MsgSyncPull:
-			// M3 占位：返回 unsupported 的 sync.ack，M4 扩展为按游标补发。
+			// M4.5：按网关 botSeq 游标返回 sync.pull.result（仅 owner 且已分配该节点的 bot）。
 			ctx, cancel := dbCtx()
-			ack := m.ProcessSyncPull(ctx, nodeID, env)
+			result := m.ProcessSyncPull(ctx, nodeID, env)
 			cancel()
-			if raw, err := encodeEnvelope(ack); err == nil {
+			if raw, err := encodeEnvelope(result); err == nil {
 				if err := wc.Send(raw); err != nil {
 					m.finishConnection(nodeID, wc, 0, "")
 					return
