@@ -159,7 +159,7 @@ func TestSyncPushDedupSeqAckAndPromptAck(t *testing.T) {
 func TestSyncPushOverWebSocketAndSyncPullPlaceholder(t *testing.T) {
 	e := newWSTestEnv(t, Options{Enabled: true, HeartbeatSec: 20, HeartbeatTimeout: 5 * time.Second})
 	db := e.m.Store().db
-	_, _ = db.Exec(`DELETE FROM node_outbox; DELETE FROM node_audit`)
+	_, _ = db.Exec(`DELETE FROM v2_node_events; DELETE FROM v2_node_bot_cursor; DELETE FROM v2_node_permission_requests; DELETE FROM node_outbox; DELETE FROM node_audit`)
 
 	conn, _, err := e.dial(e.token)
 	if err != nil {
@@ -204,9 +204,15 @@ func TestSyncPushOverWebSocketAndSyncPullPlaceholder(t *testing.T) {
 		t.Fatalf("sync.pull reply = %+v", pullAck)
 	}
 
-	// permission.request / permission.response 入站：只审计，不关连接。
+	// M4.4（L9 方向）：permission.request 是 runtime→gw，落库后无浏览器连接 → 立即 deny(by=no_browser)
+	// 回 permission.response；runtime 误发的入站 permission.response 只审计（wrong_direction）。
 	permReq := newEnvelope(v2proto.MsgPermissionRequest, e.nodeID, "bot-ws", map[string]any{"requestId": "perm-1", "tool": "exec", "argv": []string{"echo", "hi"}})
 	writeFrame(t, conn, permReq)
+	permDeny := readFrame(t, conn, 3*time.Second)
+	if permDeny.Type != v2proto.MsgPermissionResponse || permDeny.Data["requestId"] != "perm-1" ||
+		permDeny.Data["decision"] != "deny" || permDeny.Data["by"] != "no_browser" {
+		t.Fatalf("expected permission.response deny/no_browser, got %+v", permDeny)
+	}
 	permResp := newEnvelope(v2proto.MsgPermissionResponse, e.nodeID, "bot-ws", map[string]any{"requestId": "perm-1", "decision": "deny"})
 	writeFrame(t, conn, permResp)
 	// 发一个 ping 探活，确认连接仍可用。
@@ -216,7 +222,7 @@ func TestSyncPushOverWebSocketAndSyncPullPlaceholder(t *testing.T) {
 		t.Fatalf("expected pong after permission frames, got %s", pong.Type)
 	}
 	var permCount int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM node_audit WHERE node_id=$1 AND event_type IN ('permission.request','permission.response')`, e.nodeID).Scan(&permCount); err != nil || permCount != 2 {
+	if err := db.QueryRow(`SELECT COUNT(*) FROM node_audit WHERE node_id=$1 AND event_type IN ('permission.request','permission.denied','permission.response.ignored')`, e.nodeID).Scan(&permCount); err != nil || permCount != 3 {
 		t.Fatalf("permission audit count=%d err=%v", permCount, err)
 	}
 	// 审计 detail 不含 argv 内容。

@@ -4,7 +4,7 @@
 
 - 协议主版本：`v = 2`（信封字段 `v`）
 - 单帧上限：`1048576` 字节（1 MiB，按 UTF-8 编码后 JSON 字节数）
-- 共享 fixtures：`docs/v2-node-fixtures/*.json`（12 个；Go 与 Rust 两侧测试读取同一目录解码对比）
+- 共享 fixtures：`docs/v2-node-fixtures/*.json`（13 个；Go 与 Rust 两侧测试读取同一目录解码对比）
 - 双端实现：Go `apps/server/internal/common/v2proto/envelope.go`；Rust `apps/runtime/src/v2bot/protocol.rs`
 
 ## 1. 信封
@@ -54,9 +54,9 @@
 | gw→runtime | `provider.revoke` | 撤销服务商配置 | `providerId`, `reason` |
 | gw→runtime | `turn.prompt` | 在线触发一轮模型执行 | `botId`, `sessionId?`, `text`, `trigger`, `idempotencyKey` |
 | gw→runtime | `turn.cancel` | 取消进行中的 turn | `botId`, `sessionId`, `runId` |
-| gw→runtime | `permission.response` | 人工权限答复（浏览器转发留 M4） | `requestId`, `decision`, `by?` |
+| gw→runtime | `permission.response` | 人工权限答复（M4.4：浏览器确认后由网关转发） | `requestId`, `decision`（`allow`/`deny`）, `by?` |
 | runtime→gw | `turn.event` | turn 过程事件（对齐 v4 item 生命周期与 terminal） | `eventId`, `runId`, `seq`, `kind`, `type`, `data{}` |
-| runtime→gw | `permission.request` | 需要确认的权限请求（M3 本地策略响应） | `requestId`, `tool`, `argv?`, `reason?` |
+| runtime→gw | `permission.request` | `ask` 策略下需浏览器确认的权限请求（M4.4；只读工具直放） | `requestId`, `tool`, `argv?`, `reason?`, `expiresAt?`, `runId?` |
 | runtime→gw | `bot.state` | bot 运行态 | `botId`, `state`, `nextWakeAt?`, `lastWakeAt?`, `retryCount`, `configVersion` |
 | runtime→gw | `schedule.report` | 本地计划展示（不覆盖本地调度） | `botId`, `nextWakeAt?`, `retryCount`, `sleepUntil?` |
 | runtime→gw | `sync.push` | 离线 outbox 批量上送 | `botId`, `cursor`, `events[{eventId,type,seq,payload}]` |
@@ -125,6 +125,7 @@
 - 断线期间 `turn.event` 写入 runtime 本地 `outbox`（`eventId` 为业务键），重连后 `sync.push` 批量上送，网关按 `eventId` 去重并回 `sync.ack{cursor}`，runtime `mark_sent`。
 - 丢失语义：超限时只保 terminal 事件，中间 delta 允许丢弃（规划 §3.4）。
 - M3 本地权限策略（M3-D6）：runtime 按 `v2bot.node.permissionPolicy` 本地决策并立即回 `permission.response` 占位帧（`{requestId, tool, decision, policy, placeholder:true}`，不执行工具、不等待浏览器）；取值 `deny`（默认，全部拒绝）/ `readonly`（仅 `read_file`/`list_dir`/`stat` 放行）/ `allow`（全部放行）。
+- M4.4 `ask` 策略（方向修正）：`permission.request` 统一 **runtime→gw**、`permission.response` 统一 **gw→runtime**；`ask` 下只读工具（`read_file`/`list_dir`/`stat`）直接放行，`write_file`/`exec` 在工具执行前发 `permission.request{requestId, tool, argv?, reason, expiresAt?, runId?}`（`argv` 对 `write_file` 只含路径、不含 content；`expiresAt` 为 RFC3339，默认 `permissionTimeoutSec=60`，clamp 5–600）并由工具执行门阻塞等待。网关把该请求落 PG `v2_node_permission_requests`（迁移 `071_node_permission_requests.sql`）并推送浏览器 v4 信封 `permission.request`（`requestId/toolName/title/description/input{argv}/expiresAt/runId`，live-only 不落 `session_events`）；浏览器回 `permission.response{requestId,behavior}`（经既有控制消息入口）命中待决时网关回节点 `permission.response{requestId,decision,by}`，未命中则走原会话 backend。超时（网关心跳扫描或答复时发现已过期）一律 `deny`（`by="timeout"`）、浏览器未连接立即 `deny`（`by="no_browser"`）、取消/断线释放等待；拒绝/超时/取消只产生工具错误文本（`ERROR: permission denied|permission timeout|permission cancelled`），**不执行工具**。非 `ask` 策略保持 M3 行为（本地即时决策、不拦截工具执行）。
 - M3 runtime 上送路径：`turn.event` 一律先写入本地 `outbox`（`type='turn.event'`，`eventId` 为唯一业务键），由 `sync.push` 批量上送；`:memory:` 测试库同步执行，文件库在独立线程用第二个 SQLite 连接执行，`turn.cancel` 可置位取消令牌（terminal `status:"cancelled"`）。
 - M4.1 网关持久化（PG 迁移 `070_v2_node_events.sql`）：直发 `turn.event` 与 `sync.push` 共用 `ingestTurnEvent`，写入 `v2_node_events`（主日志，`event_id` 主键 + `UNIQUE(bot_id,bot_seq)`）与 `v2_node_sessions` / `v2_node_bot_cursor`；`bot_seq` 由 `v2_node_bot_cursor` 行锁串行分配，重复 `eventId` 只返回 duplicate（跨网关重启仍成立）且不消耗 `bot_seq`；同 `(bot_id, run_id)` 的 `seq` 必须大于库内 `MAX(seq)`，否则 `seq_out_of_order` 拒绝。
 - 规范化 `payload_json`：`{eventId,runId,seq,kind,type,sessionId,data}`（`data` 为 runtime `turn.event.data.data` 原样；`botSeq` 为表列，回放 API 输出）；`session_events` 投影 `id="v2:"+eventId`、`session_id` 同网关会话、`event_type=type`、`payload` 额外加 `v2:true`/`botId`/`nodeId`，`ON CONFLICT (id) DO NOTHING`。
@@ -181,7 +182,8 @@
 | `turn_prompt.json` | `turn.prompt` | 信封 `idempotencyKey="bot-1:s-1:0001"` |
 | `turn_event_item.json` | `turn.event` | `seq=1`、`kind="delta"`、`eventId="evt-0001"` |
 | `turn_terminal.json` | `turn.event` | `kind="terminal"`、`type="turn.terminal"` |
-| `permission_request.json` | `permission.request` | `tool="exec"` |
+| `permission_request.json` | `permission.request` | `tool="exec"`、可选 `runId`/`expiresAt` |
+| `permission_response.json` | `permission.response` | `requestId` 对应 request、`decision="allow"`、`by` |
 | `sync_push.json` | `sync.push` | `events` 长度 2 |
 | `sync_ack.json` | `sync.ack` | `cursor=2` |
 

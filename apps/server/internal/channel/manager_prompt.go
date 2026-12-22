@@ -362,6 +362,23 @@ func (m *Manager) handleControlMessage(ctx context.Context, sessionID string, pa
 		m.stopSessionTurn(sessionID, session.UserID, "abort", "aborted by user")
 		return true, nil
 	case "permission.response":
+		// v2 节点会话（M4.4）：命中待决时转交 nodes 并回 permission.response；未命中再走本地 backend。
+		if m.nodeBridge != nil {
+			requestID := strings.TrimSpace(stringValue(msg["requestId"], ""))
+			behavior := strings.ToLower(strings.TrimSpace(stringValue(msg["behavior"], "")))
+			if behavior == "" {
+				behavior = strings.ToLower(strings.TrimSpace(stringValue(msg["decision"], "")))
+			}
+			if requestID != "" {
+				handled, err := m.nodeBridge.RespondNodePermission(ctx, session.UserID, sessionID, requestID, behavior)
+				if err != nil {
+					return true, err
+				}
+				if handled {
+					return true, nil
+				}
+			}
+		}
 		if be == nil || !be.Alive() {
 			return true, errors.New("session backend 未就绪，无法应答 Build/权限")
 		}

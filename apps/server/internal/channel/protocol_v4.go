@@ -45,7 +45,7 @@ func liveOnlyEnvelope(typ string) bool {
 	case TypeTurnProgress, TypeToolProgress, TypePluginCallProgress,
 		TypeSessionEnvChanged, TypeItemDelta, TypeRunLifecycle,
 		TypeCursorExtension, TypeChannelReady, EventFailed,
-		TypeVoiceHandoffProgress, TypeChannelIngress, TypeBotWakeChanged:
+		TypeVoiceHandoffProgress, TypeChannelIngress, TypeBotWakeChanged, TypePermissionRequest:
 		return true
 	default:
 		return false

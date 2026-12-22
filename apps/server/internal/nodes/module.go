@@ -43,6 +43,8 @@ type Module struct {
 	upgrader websocket.Upgrader
 	// eventSink 是实时事件出口（channel.Manager），M4.2 组装期注入；未注入时只入库。
 	eventSink EventSink
+	// permissionSink 是 M4.4 权限请求推浏览器的出口（channel.Manager）；未注入视为无浏览器。
+	permissionSink PermissionSink
 }
 
 // NewModule 构造节点模块；零值选项使用默认值（心跳 20s、握手超时 10s、心跳超时 3×心跳间隔）。
@@ -74,6 +76,14 @@ func NewModule(opts Options) *Module {
 			WriteBufferSize: 4096,
 		},
 	}
+}
+
+// SetPermissionSink 组装期注入权限请求推送出口（channel.Manager）。
+func (m *Module) SetPermissionSink(sink PermissionSink) {
+	if m == nil {
+		return
+	}
+	m.permissionSink = sink
 }
 
 // Store 暴露节点存储（供 M3.3+ 模块与测试使用）。

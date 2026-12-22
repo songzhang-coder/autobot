@@ -21,7 +21,10 @@ pub use client::{
     session_loop, session_loop_with_handler, Backoff, NodeClient, NodeConnector, NodeError,
     NodeRunSummary, NoopSessionHandler, SessionHandler, SessionOptions, SessionReport, WelcomeInfo,
 };
-pub use permission::{handle_permission_request, PermissionOutcome};
+pub use permission::{
+    permission_argv, PermissionGate, PermissionStats, PermissionVerdict, ASK_TOOLS,
+    DEFAULT_ASK_TIMEOUT_SEC, READONLY_TOOLS,
+};
 pub use provider::{apply_provider_frame, ProviderAction, ProviderOutcome};
 pub use state::{
     bot_state_data, derive_state, schedule_report_data, NodeSession, SessionStats, StateReporter,

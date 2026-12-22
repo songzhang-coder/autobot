@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
@@ -17,7 +18,7 @@ use crate::v2bot::{format_ts, V2Error, V2Result};
 
 use super::assign::{apply_bot_frame, AssignAction};
 use super::client::{NodeError, SessionHandler};
-use super::permission::handle_permission_request;
+use super::permission::PermissionGate;
 use super::provider::{apply_provider_frame, ProviderAction};
 use super::sync::{build_sync_pushes, handle_sync_ack, SyncTracker};
 use super::turn_handler::{handle_turn_cancel, handle_turn_prompt, ActiveRuns, PromptAction};
@@ -222,11 +223,14 @@ pub struct NodeSession {
     active_runs: ActiveRuns,
     /// M3.5：`sync.push` 已发未确认跟踪。
     sync_tracker: SyncTracker,
+    /// M4.4：`ask` 权限待决表与出站 `permission.request` 队列（turn 线程与会话循环共享）。
+    gate: Arc<PermissionGate>,
 }
 
 impl NodeSession {
     pub fn new(db: Db, cfg: NodeConfig, node_id: String, tz_offset_minutes: i32) -> Self {
         let reporter = StateReporter::new(cfg.report_schedule);
+        let gate = Arc::new(PermissionGate::from_config(&node_id, &cfg));
         Self {
             db,
             cfg,
@@ -238,7 +242,20 @@ impl NodeSession {
             v2cfg: None,
             active_runs: ActiveRuns::default(),
             sync_tracker: SyncTracker::new(),
+            gate,
         }
+    }
+
+    /// 权限门快照（测试/诊断用）。
+    pub fn permission_gate(&self) -> &PermissionGate {
+        &self.gate
+    }
+
+    fn sync_permission_stats(&mut self) {
+        let stats = self.gate.stats();
+        self.stats.permission_requests = stats.requests as usize;
+        self.stats.permission_allowed = stats.allowed as usize;
+        self.stats.permission_denied = (stats.denied + stats.timeouts + stats.cancelled) as usize;
     }
 
     /// 注入完整 v2bot 配置（M3.5：`turn.prompt` 执行需要）。
@@ -277,16 +294,28 @@ impl NodeSession {
                 }
                 return Ok(Vec::new());
             }
+            MessageType::PermissionResponse => {
+                // M4.4：浏览器答复（经网关转发）路由到等待中的工具执行门；重复/迟到忽略。
+                let request_id = env
+                    .data
+                    .get("requestId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let decision = env
+                    .data
+                    .get("decision")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let by = env.data.get("by").and_then(Value::as_str).unwrap_or("");
+                let _ = self.gate.route_response(&request_id, &decision, by);
+                self.sync_permission_stats();
+                return Ok(Vec::new());
+            }
             MessageType::PermissionRequest => {
-                let outcome =
-                    handle_permission_request(self.cfg.permission_policy, &self.node_id, env, now);
-                self.stats.permission_requests += 1;
-                if outcome.decision == "allow" {
-                    self.stats.permission_allowed += 1;
-                } else {
-                    self.stats.permission_denied += 1;
-                }
-                return Ok(vec![outcome.response]);
+                // L9：permission.request 方向为 runtime→gw；入站帧不再处理（无占位响应）。
+                return Ok(Vec::new());
             }
             MessageType::SyncAck => {
                 let outcome = handle_sync_ack(&self.db, &mut self.sync_tracker, env, now)?;
@@ -371,8 +400,15 @@ impl NodeSession {
             }
             return Ok(Vec::new());
         };
-        let outcome =
-            handle_turn_prompt(&self.db, &v2cfg, &self.token, &self.active_runs, env, now)?;
+        let outcome = handle_turn_prompt(
+            &self.db,
+            &v2cfg,
+            &self.token,
+            &self.active_runs,
+            Some(Arc::clone(&self.gate)),
+            env,
+            now,
+        )?;
         match outcome.action {
             PromptAction::Accepted => self.stats.prompts_accepted += 1,
             PromptAction::Duplicate => self.stats.prompt_duplicates += 1,
@@ -383,13 +419,17 @@ impl NodeSession {
 
     /// 构造本批 `sync.push` 帧（有待上送的 `turn.event` 时）。
     pub fn build_sync_frames(&mut self, now: i64) -> V2Result<Vec<Envelope>> {
-        let frames = build_sync_pushes(&self.db, &self.node_id, &mut self.sync_tracker, now)?;
+        let mut frames = build_sync_pushes(&self.db, &self.node_id, &mut self.sync_tracker, now)?;
         for frame in &frames {
             self.stats.sync_pushes += 1;
             if let Some(items) = frame.data.get("events").and_then(Value::as_array) {
                 self.stats.sync_events_sent += items.len();
             }
         }
+        // M4.4：`ask` 待决的 permission.request 帧随轮询出站（不写 outbox，live-only）。
+        let mut permission_frames = self.gate.drain_outbound();
+        frames.append(&mut permission_frames);
+        self.sync_permission_stats();
         Ok(frames)
     }
 

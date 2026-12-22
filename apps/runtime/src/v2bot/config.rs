@@ -25,13 +25,18 @@ pub const DEFAULT_TZ_OFFSET_MINUTES: i32 = 480;
 pub const DEFAULT_HISTORY_LIMIT: i64 = 40;
 pub const DEFAULT_TOOL_ROUNDS: usize = 2;
 pub const DEFAULT_TIMEOUT_SEC: u64 = 60;
+/// M4.4：`ask` 权限等待默认超时秒数与允许范围。
+pub const DEFAULT_PERMISSION_TIMEOUT_SEC: u64 = 60;
+pub const MIN_PERMISSION_TIMEOUT_SEC: u64 = 5;
+pub const MAX_PERMISSION_TIMEOUT_SEC: u64 = 600;
 pub const DEFAULT_API_KEY_ENV: &str = "OPENAI_API_KEY";
 /// v2-node 默认 token 环境变量名（M3-D1：不提供配置内联 token 字段）。
 pub const DEFAULT_NODE_TOKEN_ENV: &str = "AUTOBOT_NODE_TOKEN";
 /// v2-node 协议版本（M3.1 冻结）。
 pub const NODE_PROTOCOL_VERSION: u8 = 2;
 
-/// M3.5（M3-D6）：runtime 本地权限策略（默认拒绝；只读放行可选；allow 仅供受控调试）。
+/// M3.5（M3-D6）/ M4.4：runtime 本地权限策略（默认拒绝；只读放行可选；allow 仅供受控调试；
+/// ask 对写/执行工具向网关发 permission.request 等浏览器确认）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum PermissionPolicy {
     /// 默认：所有 permission.request 一律 deny。
@@ -41,6 +46,8 @@ pub enum PermissionPolicy {
     ReadOnly,
     /// 全部放行（仅受控调试/测试，生产慎用）。
     Allow,
+    /// M4.4：写/执行工具需网关转浏览器确认；只读工具直接放行。
+    Ask,
 }
 
 impl PermissionPolicy {
@@ -49,6 +56,7 @@ impl PermissionPolicy {
             "deny" => Some(Self::Deny),
             "readonly" | "read_only" | "read-only" => Some(Self::ReadOnly),
             "allow" => Some(Self::Allow),
+            "ask" => Some(Self::Ask),
             _ => None,
         }
     }
@@ -58,6 +66,7 @@ impl PermissionPolicy {
             Self::Deny => "deny",
             Self::ReadOnly => "readonly",
             Self::Allow => "allow",
+            Self::Ask => "ask",
         }
     }
 
@@ -68,7 +77,7 @@ impl PermissionPolicy {
         let allow = match self {
             Self::Deny => false,
             Self::ReadOnly => is_readonly,
-            Self::Allow => true,
+            Self::Allow | Self::Ask => true,
         };
         if allow {
             "allow"
@@ -96,6 +105,8 @@ pub struct NodeConfig {
     pub lease_grace_sec: u64,
     /// M3.5：本地权限策略（`v2bot.node.permissionPolicy`，默认 deny）。
     pub permission_policy: PermissionPolicy,
+    /// M4.4：`ask` 策略等待浏览器确认的超时秒数（默认 60，clamp 5–600）。
+    pub permission_timeout_sec: u64,
 }
 
 impl Default for NodeConfig {
@@ -117,6 +128,7 @@ impl Default for NodeConfig {
             report_schedule: true,
             lease_grace_sec: 15,
             permission_policy: PermissionPolicy::Deny,
+            permission_timeout_sec: DEFAULT_PERMISSION_TIMEOUT_SEC,
         }
     }
 }
@@ -474,8 +486,17 @@ fn parse_node(section: Option<&Value>) -> V2Result<NodeConfig> {
             V2Error::Config("v2bot.node.permissionPolicy must be a string".into())
         })?;
         node.permission_policy = PermissionPolicy::parse(raw).ok_or_else(|| {
-            V2Error::Config("v2bot.node.permissionPolicy must be one of deny|readonly|allow".into())
+            V2Error::Config(
+                "v2bot.node.permissionPolicy must be one of deny|readonly|allow|ask".into(),
+            )
         })?;
+    }
+    if let Some(v) = obj.get("permissionTimeoutSec") {
+        let sec = v.as_u64().ok_or_else(|| {
+            V2Error::Config("v2bot.node.permissionTimeoutSec must be an integer".into())
+        })?;
+        node.permission_timeout_sec =
+            sec.clamp(MIN_PERMISSION_TIMEOUT_SEC, MAX_PERMISSION_TIMEOUT_SEC);
     }
     if node.enabled {
         if node.url.is_empty() {

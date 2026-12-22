@@ -43,6 +43,9 @@ pub struct TurnOpts<'a> {
     pub cancel: Option<&'a AtomicBool>,
     /// 是否写 M2 的 `turn.message` / `turn.terminal` outbox（wake 路径保持；节点 turn 改用 turn.event）。
     pub legacy_outbox: bool,
+    /// M4.4：`ask` 权限的浏览器确认门（仅 v2-node 特性；`None` 时不拦截工具执行）。
+    #[cfg(feature = "v2-node")]
+    pub permission_gate: Option<&'a super::node::permission::PermissionGate>,
 }
 
 impl<'a> TurnOpts<'a> {
@@ -55,6 +58,8 @@ impl<'a> TurnOpts<'a> {
             node_token: None,
             cancel: None,
             legacy_outbox: true,
+            #[cfg(feature = "v2-node")]
+            permission_gate: None,
         }
     }
 }
@@ -300,9 +305,37 @@ pub fn run_turn(
                     "callId": call.id,
                 }),
             );
-            let (result, ok) = match tools::run_tool(&cfg.tools, &call.name, &call.arguments) {
-                Ok(s) => (truncate_chars(&s, cfg.context.tool_result_chars), true),
-                Err(e) => (format!("ERROR: {e}"), false),
+            #[cfg(feature = "v2-node")]
+            let denied: Option<String> = match opts.permission_gate {
+                Some(gate) => {
+                    check_cancel(opts.cancel)?;
+                    match gate.authorize(
+                        &call.name,
+                        &call.arguments,
+                        opts.turn_id,
+                        &bot.bot_id,
+                        &session_id,
+                        opts.cancel,
+                    ) {
+                        super::node::permission::PermissionVerdict::Allow => None,
+                        super::node::permission::PermissionVerdict::Deny(reason) => {
+                            // 等待期间被取消：不执行工具，直接走取消终态。
+                            check_cancel(opts.cancel)?;
+                            Some(reason)
+                        }
+                    }
+                }
+                None => None,
+            };
+            #[cfg(not(feature = "v2-node"))]
+            let denied: Option<String> = None;
+            let (result, ok) = if let Some(reason) = denied {
+                (format!("ERROR: {reason}"), false)
+            } else {
+                match tools::run_tool(&cfg.tools, &call.name, &call.arguments) {
+                    Ok(s) => (truncate_chars(&s, cfg.context.tool_result_chars), true),
+                    Err(e) => (format!("ERROR: {e}"), false),
+                }
             };
             db.insert_message(
                 &session_id,

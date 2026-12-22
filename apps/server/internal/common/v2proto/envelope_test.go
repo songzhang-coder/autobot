@@ -64,8 +64,8 @@ func TestFixturesDecode(t *testing.T) {
 			t.Fatalf("%s: nil data", ent.Name())
 		}
 	}
-	if n != 12 {
-		t.Fatalf("expected 12 fixtures, got %d", n)
+	if n != 13 {
+		t.Fatalf("expected 13 fixtures, got %d", n)
 	}
 }
 
@@ -164,6 +164,18 @@ func TestFixtureDetails(t *testing.T) {
 	}
 	if perm.Type != MsgPermissionRequest || perm.Data["tool"] != "exec" {
 		t.Fatalf("permission type=%q data=%v", perm.Type, perm.Data)
+	}
+	// M4.4：可选 expiresAt / runId 参与解码。
+	if perm.Data["expiresAt"] != "2026-12-21T15:01:00Z" || perm.Data["runId"] != "gw-run-fixture-1" {
+		t.Fatalf("permission expiry/runId data=%v", perm.Data)
+	}
+
+	resp, err := Decode(readFixture(t, "permission_response.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Type != MsgPermissionResponse || resp.Data["requestId"] != "perm-1" || resp.Data["decision"] != "allow" {
+		t.Fatalf("permission response type=%q data=%v", resp.Type, resp.Data)
 	}
 
 	push, err := Decode(readFixture(t, "sync_push.json"))

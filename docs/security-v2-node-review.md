@@ -69,7 +69,8 @@
 - **网关审计** `node_audit.detail` 只写元信息：`provider.push`（`providerId/protocol/keyVersion/mode`）、
   `turn.prompt`（`botId/sessionId/idempotencyKey/mode`）、`turn.prompt.ack`、`turn.event`
   （`eventId/runId/seq/kind/type/botId/sessionId`）、`turn.event.duplicate`/`turn.event.rejected`、
-  `sync.event.rejected`、`permission.request`/`permission.response`（`requestId/tool/decision`）、
+  `sync.event.rejected`、`permission.request`/`permission.denied`/`permission.response`/`permission.expired`/
+  `permission.response.ignored`（M4.4：`requestId/tool/decision/reason/by/sent/expiresAt` 等元信息，**不写 `argv`**）、
   `provider.revoke`、`sync.pull`。**不写** apiKey/authToken 明文、`nv1:` 密文、prompt 正文或模型回复正文。
 - **网关离线队列** `node_outbox`：`turn.prompt` 只存 `botId/text/trigger/sessionId/idempotencyKey`（无凭据）；
   `provider.config` 只存 `providerId/protocol/model/configVersion/keyVersion` 元信息，密文在重连补发时
@@ -95,7 +96,10 @@
 | Go turn/sync | 在线 `turn.prompt`→`turn.event`、离线入队/重连补发、幂等键重复不重发、seq 乱序拒绝、eventId 去重、ack 游标 | `internal/nodes/turn_test.go`、`sync_test.go` |
 | Rust 握手/分配 | 内存双工、拒绝码、退避序列、token 文件 0600/缺 token、bot.assign/config/revoke 与本地 source 保护 | `tests/v2bot_node_handshake.rs`、`v2bot_node_assign.rs` |
 | Rust 凭据 | P1 fixture 解密 + DB 原始字节搜明文 0 命中；P2 错 token/AAD/篡改拒绝；P3 revoke 幂等；P4 重发幂等/版本；P5 用解密 key 调 mock LLM；P6 status/debug 不含明文与 `nv1:` 密文 | `tests/v2bot_node_provider.rs` |
-| Rust turn/sync | T1 fixture；T2 prompt→事件→outbox→sync.push→ack→游标；T3 幂等/未知 bot/非法帧；T4 cancel；T5 permission 三档；T6 会话内 sync/重发/hello 游标 | `tests/v2bot_node_turn.rs` |
+| Rust turn/sync | T1 fixture；T2 prompt→事件→outbox→sync.push→ack→游标；T3 幂等/未知 bot/非法帧；T4 cancel；T5 permission 四档（含 `ask`）；T6 会话内 sync/重发/hello 游标；timeout clamp 5–600 | `tests/v2bot_node_turn.rs` |
+| Rust permission/ask | P1 ask 判定矩阵/非 ask 透传；P2 authorize 发 `permission.request`（argv 只含路径、不含内容与 token、deny/stats）；P3 浏览器 allow/deny 结论；P4 超时/取消一律 deny；P5 未知 response 忽略；P6 会话内 ask allow 执行工具 / ask deny 拦截（`ERROR: permission denied`） | `tests/v2bot_node_permission.rs` |
+| Go permission | 待决落库/查询/owner 隔离/allow/deny/重复答复/超时 deny(`by=timeout`)/无浏览器立即 deny(`by=no_browser`)/入站 response 误发只审计/审计不含 argv | `internal/nodes/permission_test.go` |
+| Go channel 权限转发 | 控制消息 `permission.response` 命中 v2 待决转交 nodes 并回节点；未命中走本地路径；浏览器推送信封字段（不含凭据）；无连接返回 delivered=false | `internal/channel/v2_permission_test.go` |
 | 隔离端到端 | 真实 PG/网关/runtime/mock：注册→分配→provider 解密调 LLM→turn→断线 30s 重连续传→旧 `/ws/device`→反向开关；证据目录扫描 0 命中 token/key 明文与厂商密钥前缀 | `scripts/v2-node-e2e.sh`（M3.6，证据 `/home/autoai/v2-m3-evidence/`） |
 
 以上测试全部使用假密钥/loopback mock，不访问外网、不读真实凭据。
@@ -111,11 +115,12 @@
 | 本地 DB 静止保护范围 | 部分 | SQLite 仅对 `providers.sealed_*` 列做应用层加密；token 文件与 DB 同机可读即可解锁（防的是 DB 备份/拷贝泄漏，不防主机被攻陷）。建议 token 放独立权限目录、磁盘加密 |
 | 本地兜底 `llm.apiKey` | 明文配置 | D2 兜底路径的本地 key 仍在 runtime JSON 配置中（设计如此）；建议用 `apiKeyEnv` 或 0600 配置文件，生产优先走 gateway provider |
 | 未设置 `AUTOBOT_SECRET_KEY` 的网关 | 兼容模式告警 | 未配置主密钥时 `llm_providers` 凭据按明文兼容保存（既有行为）；生产部署必须配置 32 字节主密钥 |
-| 浏览器 v4 ↔ v2 翻译 / Web 管理 UI | M4 | M3 只有 Web 鉴权 API（节点/令牌/分配/调试 prompt），无前端页面；权限答复未转发浏览器（本地策略占位） |
+| 浏览器 v4 ↔ v2 翻译 / Web 管理 UI | M4 部分完成 | M4.2 已接浏览器真实入口 `/ws` 实时桥接；M4.4 已把 `ask` 权限确认经网关推浏览器并接收答复；仍未新增独立的节点/权限管理前端页面（节点/令牌仍为 Web 鉴权 API），确认交互依赖既有 v4 控制消息客户端 |
 | IM/渠道接入 | 未接（M4） | `channel_*`/`bot_im_*` 未改动，D3：IM 入站转投 runtime 属 M4 |
 | `sync.pull` | 占位 | 返回 `supported:false, reason:"sync.pull not implemented in M3"`；重连补发依赖 `resumeCursor` + outbox 重发 |
 | `turn.event` 持久化/回放 | 未做（M4） | 网关只在内存去重 + `node_audit` 元信息，不写 PG `session_events` 副本；重启后去重表清空（eventId 仍由 runtime outbox 唯一保证） |
 | `permissionPolicy=allow` | 受控调试 | 全部放行仅用于受控调试；`exec` 工具本身也不是安全沙箱（M2 已注明），生产默认 `deny`/`readonly` |
+| `permissionPolicy=ask` 的确认面 | 已实现（M4.4） | 只读工具直放，`write_file`/`exec` 需会话 owner 浏览器确认；`argv` 不含写入内容/token/凭据，审计不落 `argv`；超时（默认 60s，clamp 5–600）、无浏览器、断线、取消一律 deny；待决行落 PG `v2_node_permission_requests`（迁移 071，重启不丢，超时扫描置 `expired`）。残余：确认只保证「有人点允许」，不提供命令逐字展示之外的沙箱隔离，`exec` 仍非安全沙箱；未新增独立权限管理前端页 |
 | 审计 detail 容量 | 低 | `detail` 文本无长度截断（当前仅元信息，体积小）；后续若扩展需限制大小并做字段白名单 |
 | 调试端点 CSRF/同源 | 继承现有 | `/api/runtime/nodes/*` 与既有 Web API 同一 Cookie 鉴权；`/ws/v2/node` 为机器对机器无 Cookie，仍受 `SameOrigin` Upgrade 校验（非浏览器客户端无 Origin） |
 
