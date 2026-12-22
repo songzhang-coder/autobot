@@ -118,8 +118,8 @@ fn v8_migrates_v7_database() {
         .expect("old prompt");
     }
     let db = Db::open(path.to_string_lossy().as_ref()).expect("upgrade to v8");
-    assert_eq!(db.schema_version().expect("schema"), 9);
-    assert_eq!(SCHEMA_VERSION, 9);
+    assert_eq!(db.schema_version().expect("schema"), 10);
+    assert_eq!(SCHEMA_VERSION, 10);
     let messages = db.messages_tail("sess-old", 10).expect("messages");
     assert_eq!(messages.len(), 1);
     assert_eq!(messages[0].content, "legacy text");

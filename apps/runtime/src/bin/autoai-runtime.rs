@@ -563,6 +563,7 @@ fn print_usage() {
     eprintln!("  --v2-doctor [--config PATH]  离线自检（配置/DB/workspace/curl/LLM/锁/凭据到期/outbox 积压），全 PASS 退出 0，否则 1");
     eprintln!("  --v2-security-audit [--json] [--config PATH]  分级安全检查（只读；PASS/WARN/FAIL + 中文修法；0=无 FAIL、1=有 FAIL、2=配置错误）");
     eprintln!("  --v2-import --from <jsonl> [--dry-run] [--bot ID] [--config PATH]  从 PG 导出的 JSONL 迁移到本地库（单事务、幂等、失败回滚）");
+    eprintln!("  --v2-memory list|search|add|forget|export [--bot ID] [--layer L] [--limit N] [--json] [--key K --content TEXT --source S --provenance P] --config PATH  本地三层记忆（profile|projects|episodic；只读子命令不建库）");
     eprintln!("  --v2-log-json  把 v2bot 唤醒日志输出为单行 JSON（等价 v2bot.logJson=true；不打印密钥）");
   }
   #[cfg(feature = "v2-node")]
@@ -584,8 +585,23 @@ struct CliOptions {
   force: bool,
   #[cfg(feature = "v2-bot")]
   outbox_action: Option<String>,
+  /// `--limit`：`--v2-outbox dump` 与 `--v2-memory list/search` 共用。
   #[cfg(feature = "v2-bot")]
-  outbox_limit: Option<usize>,
+  limit: Option<usize>,
+  #[cfg(feature = "v2-bot")]
+  memory_action: Option<String>,
+  #[cfg(feature = "v2-bot")]
+  memory_target: Option<String>,
+  #[cfg(feature = "v2-bot")]
+  memory_layer: Option<String>,
+  #[cfg(feature = "v2-bot")]
+  memory_key: Option<String>,
+  #[cfg(feature = "v2-bot")]
+  memory_content: Option<String>,
+  #[cfg(feature = "v2-bot")]
+  memory_source: Option<String>,
+  #[cfg(feature = "v2-bot")]
+  memory_provenance: Option<String>,
   #[cfg(feature = "v2-bot")]
   outbox_status: Option<String>,
   #[cfg(feature = "v2-bot")]
@@ -688,12 +704,62 @@ fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
         }
       }
       #[cfg(feature = "v2-bot")]
+      "--v2-memory" => {
+        out.command = Some(arg.to_string());
+        if let Some(next) = args.get(i + 1) {
+          if !next.starts_with("--") {
+            out.memory_action = Some(next.clone());
+            i += 1;
+          }
+        }
+      }
+      #[cfg(feature = "v2-bot")]
+      "--layer" => {
+        i += 1;
+        let Some(value) = args.get(i).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+          return Err("--layer requires a value".into());
+        };
+        out.memory_layer = Some(value.to_string());
+      }
+      #[cfg(feature = "v2-bot")]
+      "--key" => {
+        i += 1;
+        let Some(value) = args.get(i) else {
+          return Err("--key requires a value".into());
+        };
+        out.memory_key = Some(value.trim().to_string());
+      }
+      #[cfg(feature = "v2-bot")]
+      "--content" => {
+        i += 1;
+        let Some(value) = args.get(i) else {
+          return Err("--content requires text".into());
+        };
+        out.memory_content = Some(value.clone());
+      }
+      #[cfg(feature = "v2-bot")]
+      "--source" => {
+        i += 1;
+        let Some(value) = args.get(i).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+          return Err("--source requires a value".into());
+        };
+        out.memory_source = Some(value.to_string());
+      }
+      #[cfg(feature = "v2-bot")]
+      "--provenance" => {
+        i += 1;
+        let Some(value) = args.get(i).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+          return Err("--provenance requires a value".into());
+        };
+        out.memory_provenance = Some(value.to_string());
+      }
+      #[cfg(feature = "v2-bot")]
       "--limit" => {
         i += 1;
         let Some(value) = args.get(i).and_then(|s| s.trim().parse::<usize>().ok()) else {
           return Err("--limit requires a non-negative integer".into());
         };
-        out.outbox_limit = Some(value);
+        out.limit = Some(value);
       }
       #[cfg(feature = "v2-bot")]
       "--status" => {
@@ -725,6 +791,14 @@ fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
           return Err(format!("unexpected argument after {arg}"));
         }
         out.command = Some(arg.to_string());
+      }
+      #[cfg(feature = "v2-bot")]
+      other
+        if !other.starts_with("--")
+          && out.memory_target.is_none()
+          && matches!(out.memory_action.as_deref(), Some("search") | Some("forget")) =>
+      {
+        out.memory_target = Some(other.to_string());
       }
       other => return Err(format!("unknown argument {other}")),
     }
@@ -1031,7 +1105,7 @@ fn dispatch_outbox(cli: &CliOptions) -> ! {
     }
     "dump" => {
       let limit = cli
-        .outbox_limit
+        .limit
         .unwrap_or(cfg.outbox.batch_size)
         .clamp(1, 10_000);
       match outbox::export_jsonl(&db, cli.outbox_status.as_deref(), limit) {
@@ -1073,6 +1147,231 @@ fn dispatch_outbox(cli: &CliOptions) -> ! {
     },
     other => {
       eprintln!("autoai-runtime: --v2-outbox 动作词非法: {other}（支持 status|dump|ack|prune）");
+      std::process::exit(2);
+    }
+  }
+}
+
+#[cfg(feature = "v2-bot")]
+fn dispatch_memory(cli: &CliOptions) -> ! {
+  use autoai_runtime::v2bot::config::V2BotConfig;
+  use autoai_runtime::v2bot::db::{Db, SCHEMA_VERSION};
+  use autoai_runtime::v2bot::memory::{self, MemoryFilter, MemoryRow, NewMemory};
+
+  let Some(action) = cli.memory_action.as_deref() else {
+    eprintln!(
+      "autoai-runtime: --v2-memory 缺少动作词（支持 list|search|add|forget|export）"
+    );
+    std::process::exit(2);
+  };
+  if !matches!(action, "list" | "search" | "add" | "forget" | "export") {
+    eprintln!(
+      "autoai-runtime: --v2-memory 动作词非法: {action}（支持 list|search|add|forget|export）"
+    );
+    std::process::exit(2);
+  }
+  let path = config_path(cli);
+  let cfg = match V2BotConfig::load_from_file_lenient(&path, false) {
+    Ok(Some(cfg)) => cfg,
+    Ok(None) => {
+      eprintln!("autoai-runtime: --v2-memory 配置缺少 v2bot 段: {}", path.display());
+      std::process::exit(2);
+    }
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-memory 读取配置失败: {err}");
+      std::process::exit(2);
+    }
+  };
+  let filter = MemoryFilter::new(cli.sessions_bot.as_deref(), cli.memory_layer.as_deref());
+  let limit = cli.limit.unwrap_or(50).clamp(1, memory::MAX_LIMIT);
+  let print_json = |rows: &[MemoryRow]| {
+    let items: Vec<serde_json::Value> = rows.iter().map(|r| r.to_json()).collect();
+    match serde_json::to_string_pretty(&serde_json::Value::Array(items)) {
+      Ok(text) => println!("{text}"),
+      Err(err) => {
+        eprintln!("autoai-runtime: --v2-memory JSON 输出失败: {err}");
+        std::process::exit(1);
+      }
+    }
+  };
+  let print_rows = |rows: &[MemoryRow], needle: &str| {
+    for r in rows {
+      let key = if r.key.is_empty() { "-" } else { r.key.as_str() };
+      let body = if needle.is_empty() {
+        memory::snippet(&r.content, "", 80)
+      } else {
+        memory::snippet(&r.content, needle, 40)
+      };
+      println!(
+        "{} bot={} layer={} key={} updatedAt={} ({}) content={}",
+        r.id,
+        r.bot_id,
+        r.layer,
+        key,
+        r.updated_at,
+        autoai_runtime::v2bot::format_ts(r.updated_at),
+        body
+      );
+    }
+  };
+
+  let read_only = matches!(action, "list" | "search" | "export");
+  if read_only {
+    // 只读语义：库不存在时不建库/不迁移，直接输出空结果并退出 0。
+    let db_exists = cfg.db_path == ":memory:" || std::path::Path::new(&cfg.db_path).exists();
+    let rows: Vec<MemoryRow> = if !db_exists {
+      Vec::new()
+    } else {
+      let db = match Db::open_readonly(&cfg.db_path) {
+        Ok(db) => db,
+        Err(err) => {
+          eprintln!("autoai-runtime: --v2-memory 只读打开本地库失败: {err}");
+          std::process::exit(1);
+        }
+      };
+      let ver = match db.schema_version() {
+        Ok(v) => v,
+        Err(err) => {
+          eprintln!("autoai-runtime: --v2-memory 读取 schema 版本失败: {err}");
+          std::process::exit(1);
+        }
+      };
+      if ver < SCHEMA_VERSION {
+        eprintln!(
+          "autoai-runtime: --v2-memory 本地库 schema 版本 {ver} 低于 {SCHEMA_VERSION}（只读子命令不迁移；先运行 `--v2-memory add` 或 `--v2-daemon` 完成升级）"
+        );
+        std::process::exit(1);
+      }
+      match action {
+        "list" => match memory::list(&db, &filter, limit) {
+          Ok(rows) => rows,
+          Err(err) => {
+            eprintln!("autoai-runtime: --v2-memory list 失败: {err}");
+            std::process::exit(2);
+          }
+        },
+        "search" => {
+          let Some(query) = cli.memory_target.as_deref().map(str::trim).filter(|q| !q.is_empty()) else {
+            eprintln!("autoai-runtime: --v2-memory search 需要检索词（如 `--v2-memory search 记忆`）");
+            std::process::exit(2);
+          };
+          match memory::search(&db, &filter, query, limit) {
+            Ok(rows) => rows,
+            Err(err) => {
+              eprintln!("autoai-runtime: --v2-memory search 失败: {err}");
+              std::process::exit(2);
+            }
+          }
+        }
+        _ => match memory::export(&db, &filter) {
+          Ok(rows) => rows,
+          Err(err) => {
+            eprintln!("autoai-runtime: --v2-memory export 失败: {err}");
+            std::process::exit(2);
+          }
+        },
+      }
+    };
+    match action {
+      "list" => {
+        if cli.sessions_json {
+          print_json(&rows);
+        } else {
+          println!("memories: {}", rows.len());
+          print_rows(&rows, "");
+        }
+      }
+      "search" => {
+        let query = cli.memory_target.as_deref().unwrap_or("").trim();
+        if cli.sessions_json {
+          print_json(&rows);
+        } else {
+          println!("matches: {}", rows.len());
+          print_rows(&rows, query);
+        }
+      }
+      _ => {
+        if cli.sessions_json {
+          print_json(&rows);
+        } else {
+          for r in &rows {
+            println!("{}", r.to_json());
+          }
+        }
+      }
+    }
+    std::process::exit(0);
+  }
+
+  // 写子命令（add / forget）：走 Db::open，会自动把旧 schema 迁移到最新版。
+  if action == "add" {
+    let Some(content) = cli.memory_content.as_deref() else {
+      eprintln!("autoai-runtime: --v2-memory add 需要 --content 文本");
+      std::process::exit(2);
+    };
+    let Some(layer) = cli.memory_layer.as_deref() else {
+      eprintln!(
+        "autoai-runtime: --v2-memory add 需要 --layer profile|projects|episodic"
+      );
+      std::process::exit(2);
+    };
+    if let Err(err) = memory::normalize_layer(layer) {
+      eprintln!("autoai-runtime: --v2-memory add 失败: {err}");
+      std::process::exit(2);
+    }
+    let Some(bot) = cli.sessions_bot.as_deref() else {
+      eprintln!("autoai-runtime: --v2-memory add 需要 --bot ID");
+      std::process::exit(2);
+    };
+    let db = match Db::open(&cfg.db_path) {
+      Ok(db) => db,
+      Err(err) => {
+        eprintln!("autoai-runtime: --v2-memory 打开本地库失败: {err}");
+        std::process::exit(1);
+      }
+    };
+    let input = NewMemory::new(bot, layer, cli.memory_key.as_deref().unwrap_or(""), content)
+      .with_source(cli.memory_source.as_deref().unwrap_or("cli"))
+      .with_provenance(cli.memory_provenance.as_deref().unwrap_or(""));
+    match memory::add(&db, &input, autoai_runtime::v2bot::now_secs()) {
+      Ok(row) => {
+        let key = if row.key.is_empty() { "-" } else { row.key.as_str() };
+        println!(
+          "added {} bot={} layer={} key={}",
+          row.id, row.bot_id, row.layer, key
+        );
+        std::process::exit(0);
+      }
+      Err(err) => {
+        eprintln!("autoai-runtime: --v2-memory add 失败: {err}");
+        std::process::exit(2);
+      }
+    }
+  }
+
+  // forget <id>
+  let Some(target) = cli.memory_target.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+    eprintln!("autoai-runtime: --v2-memory forget 需要记忆 id（先用 list/search 查 id）");
+    std::process::exit(2);
+  };
+  let db = match Db::open(&cfg.db_path) {
+    Ok(db) => db,
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-memory 打开本地库失败: {err}");
+      std::process::exit(1);
+    }
+  };
+  match memory::forget(&db, target, autoai_runtime::v2bot::now_secs()) {
+    Ok(true) => {
+      println!("forgotten {target}");
+      std::process::exit(0);
+    }
+    Ok(false) => {
+      eprintln!("autoai-runtime: --v2-memory forget 未找到未删除的记忆: {target}");
+      std::process::exit(1);
+    }
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-memory forget 失败: {err}");
       std::process::exit(2);
     }
   }
@@ -1222,6 +1521,10 @@ fn dispatch_cli(command: &str, cli: &CliOptions) -> ! {
     #[cfg(feature = "v2-bot")]
     "--v2-outbox" => {
       dispatch_outbox(cli);
+    }
+    #[cfg(feature = "v2-bot")]
+    "--v2-memory" => {
+      dispatch_memory(cli);
     }
     #[cfg(feature = "v2-bot")]
     "--v2-sessions" => {
@@ -1576,7 +1879,7 @@ mod tests {
     .unwrap();
     assert_eq!(cli.command.as_deref(), Some("--v2-outbox"));
     assert_eq!(cli.outbox_action.as_deref(), Some("dump"));
-    assert_eq!(cli.outbox_limit, Some(2));
+    assert_eq!(cli.limit, Some(2));
     assert_eq!(cli.outbox_status.as_deref(), Some("pending"));
     assert_eq!(cli.outbox_ids.as_deref(), Some(&[1, 2][..]));
     // 非法/缺失动作词不在 parse 阶段吞掉，交由 dispatch 以退出码 2 + 中文错误处理。
@@ -1629,6 +1932,46 @@ mod tests {
     assert_eq!(cli.import_from, None);
     assert!(!cli.import_dry_run);
     assert!(parse_cli(&args(&["--v2-import", "--from"])).is_err());
+
+    let cli = parse_cli(&args(&[
+      "--v2-memory",
+      "add",
+      "--bot",
+      "bot-a",
+      "--layer",
+      "profile",
+      "--key",
+      "identity",
+      "--content",
+      "记住 Alice",
+      "--source",
+      "cli",
+      "--provenance",
+      "r6",
+      "--config",
+      "/tmp/c.json",
+    ]))
+    .unwrap();
+    assert_eq!(cli.command.as_deref(), Some("--v2-memory"));
+    assert_eq!(cli.memory_action.as_deref(), Some("add"));
+    assert_eq!(cli.sessions_bot.as_deref(), Some("bot-a"));
+    assert_eq!(cli.memory_layer.as_deref(), Some("profile"));
+    assert_eq!(cli.memory_key.as_deref(), Some("identity"));
+    assert_eq!(cli.memory_content.as_deref(), Some("记住 Alice"));
+    assert_eq!(cli.memory_source.as_deref(), Some("cli"));
+    assert_eq!(cli.memory_provenance.as_deref(), Some("r6"));
+    let cli = parse_cli(&args(&["--v2-memory", "search", "记忆", "--json", "--config", "/tmp/c.json"]))
+      .unwrap();
+    assert_eq!(cli.memory_action.as_deref(), Some("search"));
+    assert_eq!(cli.memory_target.as_deref(), Some("记忆"));
+    assert!(cli.sessions_json);
+    let cli = parse_cli(&args(&["--v2-memory", "forget", "mem-1", "--config", "/tmp/c.json"]))
+      .unwrap();
+    assert_eq!(cli.memory_action.as_deref(), Some("forget"));
+    assert_eq!(cli.memory_target.as_deref(), Some("mem-1"));
+    let cli = parse_cli(&args(&["--v2-memory", "--config", "/tmp/c.json"])).unwrap();
+    assert_eq!(cli.memory_action, None);
+    assert!(parse_cli(&args(&["--v2-memory", "list", "--layer"])).is_err());
   }
 
   #[cfg(feature = "v2-node")]
@@ -1662,6 +2005,11 @@ mod tests {
       "--v2-import",
       "--from",
       "--dry-run",
+      "--v2-memory",
+      "--layer",
+      "--key",
+      "--content",
+      "--provenance",
     ] {
       let err = parse_cli(&args(&[flag])).unwrap_err();
       assert!(err.contains("unknown argument"), "{flag}: {err}");
