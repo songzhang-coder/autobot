@@ -28,7 +28,7 @@
 - [ ] 等待 CI 三个 workflow 全绿：`ci`、`flutter`、`cargo`（记录 run id；若失败先修复再重跑；外部限流可用 GitHub UI 重跑失败 jobs）
 - [ ] v2 分支相关改动：`v2-ci` 新增的 `redteam` job 必须绿（17 条 prompt-injection 用例 + 负对照 rc=101 断言；详见 [v2-redteam.md](v2-redteam.md) §1.1）
 - [ ] 涉及 v2 签名 webhook 入口（R10 / O4a）：默认 `WS_V2_WEBHOOK=0` 不注册路由；启用前设 `WS_V2_WEBHOOK=1`，用 `POST /api/v2/webhook-hooks` 为每个 bot 生成 secret（明文只返回一次），核对 `X-Autobot-Timestamp/-Signature/-Idempotency-Key` 验签、±300s 窗口、重放 409、幂等与每 bot 429 限流，以及 `POST /api/v2/wake-controls` 的 `wake.control` 暂停/恢复/重跑语义（见 [v2.md §30](v2.md#30-签名-webhook-入口与唤醒控制o4a--r10)）
-- [ ] 涉及 v2 任务历史/失败通知（R11 / O4b）：节点在线时 `GET /api/runtime/nodes/<ref>/wake-history?botId=…` 返回 `runs/queue/counts`（未登录 401、非本人或助手不属于节点 403、离线 503、超时 504）；Web 侧栏「任务历史」可筛选/刷新/展开、暂停恢复与按 `wakeId` 重跑（`POST /api/v2/wake-controls`）；失败 Toast 同一 run 只弹一次且点击定位 `/tasks?run=…`（见 [v2.md §31](v2.md#31-web-任务历史页与失败通知o4b--r11)）
+- [ ] 涉及 v2 任务历史/失败通知（R11 / O4b）：节点在线时 `GET /api/runtime/nodes/<ref>/wake-history?botId=…` 返回 `runs/queue/counts`（未登录 401、他人节点 404、助手未分配给该节点 409、runtime `forbidden` 403、离线 503、超时 504）；Web 侧栏「任务历史」可筛选/刷新/展开、暂停恢复与按 `wakeId` 重跑（`POST /api/v2/wake-controls`）；失败 Toast 同一 run 只弹一次且点击定位 `/tasks?run=…`（见 [v2.md §31](v2.md#31-web-任务历史页与失败通知o4b--r11)）
 - [ ] 预编译产物：tag push 会自动触发 `release-assets` 工作流（`workflow_dispatch` 可指定 tag，内置 `GITHUB_TOKEN`），两个 job 依次运行：
   - `assets`：构建并幂等上传 `autobot-server-linux-x64`、`autobot-web-X.Y.Z.tar.gz`、`SHA256SUMS.txt`
   - `runtime`：在 **ubuntu-22.04** 上安装 Rust 1.96.0 + `pkg-config`/`libasound2-dev`，构建 Linux x64 runtime（glibc 2.35 兼容，避免 24.04 产物的 GLIBC_2.38/2.39 依赖）并上传 `autoai-runtime-linux-x64`(+`.json`)，将其合并进 `SHA256SUMS.txt`
