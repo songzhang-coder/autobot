@@ -112,6 +112,24 @@ fn wait_for_terminal(db: &Db, timeout: Duration) -> Vec<OutboxRow> {
     }
 }
 
+/// 轮询等待活跃表释放（`handle_turn_cancel` 返回 `None`，最多等 `timeout`）。
+///
+/// 后台 turn 线程的顺序是「先 `persist_events` 写 terminal，再 `set_prompt_status`，
+/// 最后才从 `active` 表移除」——terminal 落库与活跃表释放之间没有原子性保证，CI 高负载
+/// 时可能在两者之间观察到终态，因此对"已结束 run 再取消不命中"必须轮询等待而不是立刻断言。
+fn wait_until_active_released(active: &ActiveRuns, cancel: &Envelope, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if handle_turn_cancel(active, cancel).is_none() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn ack_env(ids: &[i64], cursor: i64) -> Envelope {
     Envelope {
         v: PROTOCOL_VERSION,
@@ -442,7 +460,12 @@ fn t4_turn_cancel_marks_active_run_cancelled() {
     assert_eq!(last["runId"], run_id);
     assert_eq!(last["data"]["status"], "cancelled");
     assert_eq!(last["data"]["reason"], "cancelled");
-    // 取消后活跃表清空；对已结束 run 再取消不命中。
+    // 取消后活跃表清空；对已结束 run 再取消不命中（terminal 落库早于活跃表移除，轮询等待释放）。
+    assert!(
+        wait_until_active_released(&active, &cancel, Duration::from_secs(2)),
+        "active run 应在 turn.terminal 落库后释放"
+    );
+    // 释放后再次取消稳定返回 None。
     assert_eq!(handle_turn_cancel(&active, &cancel), None);
     assert!(mock.request_count() <= 1);
     cleanup(&db_path);
