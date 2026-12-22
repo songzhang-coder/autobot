@@ -149,3 +149,26 @@ jobs:
       #（完整跑 30 分钟，本机人工执行，证据落 /home/autoai/v2-m4-evidence/chaos-<mode>-<run>/）。
       - name: bash -n (v2-node chaos script)
         run: bash -n scripts/v2-node-chaos.sh
+
+  # M5.1 起：版本钉 + workflow YAML 校验（v2 分支自己的门禁；main 的 ci.yml 只对 main PR 生效）。
+  # fetch-depth: 0 让第 8 条能读到 v2.* tag 列表做旧版本号扫描。
+  pins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check version pins
+        run: bash scripts/check-version-pins.sh
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      # run: | 块内不要写列 0 heredoc（会提前结束 YAML 块标量）。
+      - name: Validate workflow YAML
+        run: |
+          set -euo pipefail
+          for f in .github/workflows/*.yml; do
+            bun x js-yaml "$f" > /dev/null
+            echo "ok $f"
+          done

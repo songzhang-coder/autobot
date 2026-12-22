@@ -1,0 +1,382 @@
+name: v2-release
+
+# v2 预发布流水线（只服务 v2 分支的 `v2.0.0-alpha.N`）：
+#   - push tag `v2.*` → 构建 server（linux-amd64）+ web tar + 5 平台 runtime + SHA256SUMS，
+#     创建 GitHub **pre-release**（prerelease: true）并上传资产；
+#   - 容器镜像只推 `ghcr.io/<repo>:v2.0.0-alpha.N`（**不推 latest、不推 0.2.x 类标签**）；
+#   - `workflow_dispatch` 为干跑：只构建与打包（`--dry-run`），**不建 Release、不推镜像**。
+# 与 v0.2.x 发布链（release-assets / docker-image / arm64-verify）完全独立：
+# 那三个 workflow 的 tag 过滤已收紧为 `v0.*`，`v2.*` 不会命中。
+#
+# 注意：YAML 里 `run: |` 块内不要出现列 0 的 heredoc（会把块标量提前结束）。
+
+on:
+  push:
+    tags:
+      - 'v2.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'v2 预发布 tag（如 v2.0.0-alpha.2）；干跑不建 Release、不推镜像'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: v2-release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # 干跑：true 时只构建与打包，不建 Release、不推镜像
+  DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
+
+jobs:
+  meta:
+    name: meta (tag/version)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - name: Determine tag and version
+        id: meta
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          if [ -z "$TAG" ]; then
+            echo "tag is required" >&2
+            exit 1
+          fi
+          case "$TAG" in
+            v2.*) : ;;
+            *) echo "tag must match v2.* (got '$TAG')" >&2; exit 1 ;;
+          esac
+          VERSION="${TAG#v}"
+          if ! printf '%s' "$VERSION" | grep -qE '^2\.[0-9]+\.[0-9]+-alpha\.[0-9]+$'; then
+            echo "version must look like 2.0.0-alpha.N (got '$VERSION')" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          {
+            echo "### v2 release $TAG"
+            echo ""
+            echo "- version: \`$VERSION\`"
+            echo "- dry run: \`${DRY_RUN}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # 创建 pre-release（幂等；干跑跳过）。资产上传需要 Release 先存在。
+  create-release:
+    name: create pre-release
+    needs: meta
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+      - name: Create pre-release (idempotent)
+        # 干跑（workflow_dispatch）不建 Release：job 级拿不到 env 上下文，这里用 event_name 判定。
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG='${{ needs.meta.outputs.tag }}'
+          VERSION='${{ needs.meta.outputs.version }}'
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already exists - skip creation"
+            exit 0
+          fi
+          NOTES="$(mktemp)"
+          {
+            echo "# autobot $TAG"
+            echo ""
+            echo "v2 预发布版本（pre-release）。v2 的目标：bot 能力迁到 runtime、runtime 可脱机独立运行，"
+            echo "网关只做调度面与 Web 入口面。"
+            echo ""
+            echo "> 稳定线仍是 \`v0.2.x\`（main）；**本版本不适用于生产**。"
+            echo ""
+            echo "## 本版变更"
+            echo ""
+            awk -v ver="$VERSION" 'index($0, "## [" ver "]") == 1 { f = 1; print; next } f && /^## \[/ { exit } f { print }' CHANGELOG-v2.md || true
+            echo ""
+            echo "## 资产"
+            echo ""
+            echo '- `autobot-server-linux-x64`、`autobot-web-<version>.tar.gz`、`SHA256SUMS.txt`'
+            echo '- `autoai-runtime-linux-x64`、`autoai-runtime-linux-arm64`、`autoai-runtime-darwin-x64`、'
+            echo '  `autoai-runtime-darwin-arm64`、`autoai-runtime-windows-x64.exe`（各带同名 `.json` 清单）'
+            echo "- 容器镜像：\`ghcr.io/${{ github.repository }}:$TAG\`（linux/amd64 + linux/arm64；**不含 latest**）"
+            echo ""
+            echo "## 校验"
+            echo ""
+            echo '```bash'
+            echo "sha256sum -c SHA256SUMS.txt"
+            echo '```'
+          } > "$NOTES"
+          cat "$NOTES" >> "$GITHUB_STEP_SUMMARY"
+          gh release create "$TAG" --prerelease --title "$TAG" --notes-file "$NOTES" --verify-tag
+
+  # server（linux-amd64）+ web tar + SHA256SUMS（不含 runtime，由下面的 runtime 任务合并）。
+  assets:
+    name: build server + web
+    needs: [meta, create-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+      - uses: actions/setup-go@v7
+        with:
+          go-version: '1.26.12'
+          cache-dependency-path: apps/server/go.sum
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - name: Install workspace
+        run: bun install
+      - name: Build server and web
+        run: |
+          bun run build:server
+          bun run build:web
+      - name: Package and upload assets
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          EXTRA=()
+          if [ "${DRY_RUN}" = "1" ]; then
+            EXTRA+=(--dry-run)
+            echo "dry run: package only, no upload"
+          fi
+          bash scripts/upload-release-assets.sh \
+            --version "${{ needs.meta.outputs.version }}" \
+            --tag "${{ needs.meta.outputs.tag }}" \
+            --no-runtime \
+            --token-env GITHUB_TOKEN \
+            --wait-release-seconds 600 \
+            "${EXTRA[@]}"
+
+  # 多平台 runtime：linux-x64 / linux-arm64 / darwin-x64 / darwin-arm64 / windows-x64。
+  runtime:
+    name: runtime (${{ matrix.platform }})
+    needs: [meta, create-release]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runs-on: ubuntu-22.04
+            platform: linux-x64
+          - runs-on: ubuntu-22.04-arm
+            platform: linux-arm64
+          - runs-on: macos-26-intel
+            platform: darwin-x64
+          - runs-on: macos-latest
+            platform: darwin-arm64
+          - runs-on: windows-latest
+            platform: windows-x64
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+      - name: Install Linux runtime build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.96.0
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/runtime
+      - name: Build runtime artifact
+        shell: bash
+        env:
+          AUTOAI_RUNTIME_ARTIFACTS: ${{ github.workspace }}/dist/runtime-artifacts
+        run: bash scripts/publish-runtime-artifact.sh
+      - name: Show artifact
+        shell: bash
+        run: ls -l dist/runtime-artifacts
+      # 真实 macOS / Windows runner 上直接运行刚构建的 runtime，确认版本号正确。
+      - name: Verify runtime artifact --version
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="$(ls dist/runtime-artifacts/autoai-runtime-* | grep -v '\.json$' | head -1)"
+          echo "artifact: $BIN"
+          OUT="$("$BIN" --version)"
+          echo "version output: $OUT"
+          case "$OUT" in
+            *"${{ needs.meta.outputs.version }}"*) echo "version ok: $OUT" ;;
+            *) echo "runtime version mismatch: got '$OUT', want '${{ needs.meta.outputs.version }}'" >&2; exit 1 ;;
+          esac
+          {
+            echo "### runtime --version (${{ matrix.platform }} / ${{ runner.os }})"
+            echo ""
+            echo '```'
+            echo "$OUT"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-${{ matrix.platform }}
+          path: dist/runtime-artifacts/*
+          if-no-files-found: error
+
+  # 汇总所有平台 runtime 资产，合并进同一份 SHA256SUMS.txt。
+  runtime-upload:
+    name: upload runtime assets
+    needs: [meta, create-release, runtime]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist/runtime-artifacts
+          pattern: runtime-*
+          merge-multiple: true
+      - name: Show downloaded artifacts
+        run: ls -l dist/runtime-artifacts
+      - name: Upload runtime assets
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          ARGS=()
+          for f in dist/runtime-artifacts/autoai-runtime-*; do
+            case "$f" in
+              *.json) continue ;;
+            esac
+            ARGS+=(--runtime-file "$f")
+          done
+          if [ "${#ARGS[@]}" -eq 0 ]; then
+            echo "no runtime artifacts found" >&2
+            exit 1
+          fi
+          printf 'runtime files: %s\n' "${ARGS[*]}"
+          EXTRA=()
+          if [ "${DRY_RUN}" = "1" ]; then
+            EXTRA+=(--dry-run)
+            echo "dry run: package only, no upload"
+          fi
+          bash scripts/upload-release-assets.sh \
+            --version "${{ needs.meta.outputs.version }}" \
+            --tag "${{ needs.meta.outputs.tag }}" \
+            --runtime-only \
+            --token-env GITHUB_TOKEN \
+            --wait-release-seconds 600 \
+            "${EXTRA[@]}" \
+            "${ARGS[@]}"
+
+  # 容器镜像：只推 `ghcr.io/<repo>:v2.0.0-alpha.N`（不推 latest / 不推 0.2.x 类标签）；干跑不推。
+  image:
+    name: image (multi-arch, no latest)
+    needs: [meta, create-release, runtime]
+    # 干跑不推镜像：job 级 if 不能用 env 上下文（会恒真），用 event_name 判定。
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
+      # 把两个平台的 runtime 二进制 + .json 放进 Docker 构建上下文（Dockerfile 的离线/可复现路径）。
+      - uses: actions/download-artifact@v4
+        with:
+          path: docker/runtime
+          pattern: runtime-*
+          merge-multiple: true
+      - name: Arrange runtime artifacts for Dockerfile
+        run: |
+          set -eux
+          for platform in linux-x64 linux-arm64; do
+            mkdir -p "docker/runtime/${platform}"
+            mv "docker/runtime/autoai-runtime-${platform}" "docker/runtime/${platform}/"
+            mv "docker/runtime/autoai-runtime-${platform}.json" "docker/runtime/${platform}/"
+          done
+          find docker/runtime -maxdepth 2 -type f -printf '%p %s bytes\n' | sort
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push v2 image (no latest)
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ./Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          build-args: |
+            RUNTIME_VERSION=${{ needs.meta.outputs.version }}
+            RUNTIME_REQUIRED=1
+          tags: |
+            ghcr.io/${{ github.repository }}:${{ needs.meta.outputs.tag }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.meta.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Record image digest and platforms
+        run: |
+          {
+            echo "### v2 container image"
+            echo ""
+            echo "- \`ghcr.io/${{ github.repository }}:${{ needs.meta.outputs.tag }}\`（no \`latest\`）"
+            echo "- index digest: \`${{ steps.build.outputs.digest }}\`"
+            echo ""
+            echo '```'
+            docker buildx imagetools inspect "ghcr.io/${{ github.repository }}:${{ needs.meta.outputs.tag }}" || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "image digest: ${{ steps.build.outputs.digest }}"
+
+  # 收尾校验：干跑不建 Release；真实运行时确认 Release 为 prerelease 且资产齐全。
+  verify:
+    name: verify release
+    needs: [meta, create-release, assets, runtime-upload]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Verify pre-release state
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG='${{ needs.meta.outputs.tag }}'
+          if [ "${DRY_RUN}" = "1" ]; then
+            echo "dry run: skip release verification"
+            exit 0
+          fi
+          gh api "repos/${{ github.repository }}/releases/tags/$TAG" > /tmp/release.json
+          jq -e '.prerelease == true and .draft == false' /tmp/release.json
+          COUNT="$(jq '.assets | length' /tmp/release.json)"
+          echo "release $TAG assets=$COUNT"
+          if [ "$COUNT" -lt 15 ]; then
+            echo "expected >= 15 assets, got $COUNT" >&2
+            jq -r '.assets[].name' /tmp/release.json >&2
+            exit 1
+          fi
+          jq -r '.assets[].name' /tmp/release.json | sort | sed -n '1,40p'
