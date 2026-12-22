@@ -61,3 +61,13 @@ curl -sS -X POST http://127.0.0.1:8765/api/llm/providers/<id>/test -b "ws_auth=$
 - 连通性测试错误只返回状态码/截断后的消息，并对可能出现的 key/token 文本做 `[redacted]` 替换。
 - 建议在对外部署时通过 HTTPS、限制 `/api/llm/*` 的访问来源（平台已按 Web 登录鉴权），并定期轮换 Key。
 - 默认服务商删除被拒绝，避免无默认模型导致会话失败；如需清空默认，请先切换默认或直接维护数据库（运维操作）。
+
+## v2 runtime 的 token 用量与费用估算（O6a）
+
+v2 分支的 runtime 在本地 SQLite 记录模型响应中的 `usage.prompt_tokens` / `completion_tokens` /
+`prompt_tokens_details.cached_tokens`，并按 `v2bot.pricing` 可选价格表估算费用：默认价格表为空，
+只统计 token 且 `est_cost_micro` 为 NULL（标记「未配置价格」），不会内置或猜测任何服务商价格；
+配置价格后仅对新产生的调用估算。价格单位 USD / 1M tokens，cached token 单独计价，费用存 micro-USD。
+预算超限时 runtime 在调用模型前暂停唤醒（`wake_runs.status=paused`，中文原因写入 `last_error`），
+下一日/月窗口自动恢复。查询用 `autoai-runtime --v2-usage`；完整字段与配置示例见
+[v2-ops.md §14](v2-ops.md#14-用量统计费用估算与预算暂停o6a--r14)。

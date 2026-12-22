@@ -500,9 +500,19 @@ pub fn resolve_llm_config_by_model(
     model: &str,
     fallback: &LlmConfig,
 ) -> Result<LlmConfig, String> {
+    resolve_llm_config_by_model_with_id(db, token, model, fallback).map(|(cfg, _)| cfg)
+}
+
+/// 同 `resolve_llm_config_by_model`，并返回命中的 `provider_id`（未命中回退本地时为空串）。
+pub fn resolve_llm_config_by_model_with_id(
+    db: &Db,
+    token: &str,
+    model: &str,
+    fallback: &LlmConfig,
+) -> Result<(LlmConfig, String), String> {
     let model = model.trim();
     if model.is_empty() {
-        return Ok(fallback.clone());
+        return Ok((fallback.clone(), String::new()));
     }
     let now = now_secs();
     let ids = db.provider_ids(true).map_err(|e| e.to_string())?;
@@ -526,7 +536,7 @@ pub fn resolve_llm_config_by_model(
                 row.prev_valid_until,
                 now,
             )?;
-            return Ok(LlmConfig {
+            let cfg = LlmConfig {
                 base_url: if row.base_url.is_empty() {
                     fallback.base_url.clone()
                 } else {
@@ -539,10 +549,11 @@ pub fn resolve_llm_config_by_model(
                     row.model.clone()
                 },
                 timeout_sec: fallback.timeout_sec,
-            });
+            };
+            return Ok((cfg, row.provider_id));
         }
     }
-    Ok(fallback.clone())
+    Ok((fallback.clone(), String::new()))
 }
 
 /// M5.4 / S6：列出已启用 provider 的 key 到期状态（`--v2-doctor` 用）。

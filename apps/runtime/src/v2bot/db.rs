@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::{V2Error, V2Result};
 
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -249,6 +249,26 @@ CREATE TRIGGER IF NOT EXISTS memories_fts_ad AFTER DELETE ON memories BEGIN
 END;
 "#;
 
+/// O6a / R14：schema v10 → v11，新增本地 `llm_usage` 表（每次模型调用一行 token 用量与估算费用）。
+///
+/// - `est_cost_micro` 为 NULL 表示该行未配置价格（只统计 token，不估算费用）；
+/// - 单位为 micro-USD（1e-6 USD）；索引支持按 bot + 时间窗口与全量时间窗口汇总。
+pub const MIGRATION_V11_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS llm_usage (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  bot_id         TEXT NOT NULL,
+  provider_id    TEXT NOT NULL DEFAULT '',
+  model          TEXT NOT NULL DEFAULT '',
+  in_tokens      INTEGER NOT NULL DEFAULT 0,
+  out_tokens     INTEGER NOT NULL DEFAULT 0,
+  cached_tokens  INTEGER NOT NULL DEFAULT 0,
+  est_cost_micro INTEGER,
+  created_at     INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_bot_time ON llm_usage(bot_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_llm_usage_time ON llm_usage(created_at);
+"#;
+
 pub const MIGRATIONS: &[(i64, &str)] = &[
     (1, SCHEMA_SQL),
     (2, MIGRATION_V2_SQL),
@@ -260,6 +280,7 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
     (8, MIGRATION_V8_SQL),
     (9, MIGRATION_V9_SQL),
     (10, MIGRATION_V10_SQL),
+    (11, MIGRATION_V11_SQL),
 ];
 
 const BOT_COLUMNS: &str = "bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source, sleep_until, sleep_text, next_retry_at, retry_count, last_wake_at, owner_node_id, lease_expires_at, lease_sec";
@@ -1356,6 +1377,136 @@ impl Db {
             sessions: count("SELECT COUNT(*) FROM sessions")?,
         })
     }
+
+    /// O6a / R14：写入一条模型用量，返回自增 id。
+    pub fn insert_llm_usage(&self, row: &NewLlmUsage) -> V2Result<i64> {
+        self.conn.execute(
+            "INSERT INTO llm_usage (bot_id, provider_id, model, in_tokens, out_tokens, cached_tokens, est_cost_micro, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                row.bot_id,
+                row.provider_id,
+                row.model,
+                row.in_tokens,
+                row.out_tokens,
+                row.cached_tokens,
+                row.est_cost_micro,
+                row.created_at,
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// O6a / R14：按 bot/时间窗口（`[from, to)`，epoch 秒）列出用量行。
+    pub fn llm_usage_rows(
+        &self,
+        bot: Option<&str>,
+        from: i64,
+        to: i64,
+    ) -> V2Result<Vec<LlmUsageRow>> {
+        let mut sql = String::from(
+            "SELECT id, bot_id, provider_id, model, in_tokens, out_tokens, cached_tokens, est_cost_micro, created_at
+             FROM llm_usage WHERE created_at >= ? AND created_at < ?",
+        );
+        let mut vals: Vec<rusqlite::types::Value> = vec![from.into(), to.into()];
+        if let Some(bot_id) = bot.map(str::trim).filter(|s| !s.is_empty()) {
+            sql.push_str(" AND bot_id = ?");
+            vals.push(bot_id.to_string().into());
+        }
+        sql.push_str(" ORDER BY created_at ASC, id ASC");
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(vals), |r| {
+            Ok(LlmUsageRow {
+                id: r.get(0)?,
+                bot_id: r.get(1)?,
+                provider_id: r.get(2)?,
+                model: r.get(3)?,
+                in_tokens: r.get(4)?,
+                out_tokens: r.get(5)?,
+                cached_tokens: r.get(6)?,
+                est_cost_micro: r.get(7)?,
+                created_at: r.get(8)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// O6a / R14：窗口内已配置价格行的估算费用合计（micro-USD；未配置价格的行不计入）。
+    pub fn llm_usage_cost_micro_sum(&self, bot: Option<&str>, from: i64, to: i64) -> V2Result<i64> {
+        let mut sql = String::from(
+            "SELECT COALESCE(SUM(est_cost_micro), 0) FROM llm_usage WHERE created_at >= ? AND created_at < ?",
+        );
+        let mut vals: Vec<rusqlite::types::Value> = vec![from.into(), to.into()];
+        if let Some(bot_id) = bot.map(str::trim).filter(|s| !s.is_empty()) {
+            sql.push_str(" AND bot_id = ?");
+            vals.push(bot_id.to_string().into());
+        }
+        let sum: i64 = self
+            .conn
+            .query_row(&sql, rusqlite::params_from_iter(vals), |r| r.get(0))?;
+        Ok(sum)
+    }
+
+    /// O6a / R14：按 bot/模型/时间窗口汇总 tokens 与估算费用。
+    pub fn llm_usage_totals(
+        &self,
+        bot: Option<&str>,
+        model: Option<&str>,
+        from: i64,
+        to: i64,
+    ) -> V2Result<LlmUsageTotals> {
+        let mut sql = String::from(
+            "SELECT COUNT(*), COALESCE(SUM(in_tokens), 0), COALESCE(SUM(out_tokens), 0),
+                    COALESCE(SUM(cached_tokens), 0),
+                    COALESCE(SUM(CASE WHEN est_cost_micro IS NULL THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(est_cost_micro), 0)
+             FROM llm_usage WHERE created_at >= ? AND created_at < ?",
+        );
+        let mut vals: Vec<rusqlite::types::Value> = vec![from.into(), to.into()];
+        if let Some(bot_id) = bot.map(str::trim).filter(|s| !s.is_empty()) {
+            sql.push_str(" AND bot_id = ?");
+            vals.push(bot_id.to_string().into());
+        }
+        if let Some(model_name) = model.map(str::trim).filter(|s| !s.is_empty()) {
+            sql.push_str(" AND model = ?");
+            vals.push(model_name.to_string().into());
+        }
+        let (rows, in_tokens, out_tokens, cached_tokens, unpriced_rows, cost_sum): (
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+        ) = self
+            .conn
+            .query_row(&sql, rusqlite::params_from_iter(vals), |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            })?;
+        Ok(LlmUsageTotals {
+            rows,
+            in_tokens,
+            out_tokens,
+            cached_tokens,
+            est_cost_micro: if unpriced_rows > 0 {
+                None
+            } else {
+                Some(cost_sum)
+            },
+            unpriced_rows,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1420,6 +1571,50 @@ pub struct OutboxCounts {
     pub pending: i64,
     pub sent: i64,
     pub failed: i64,
+}
+
+/// O6a / R14：一次模型调用的用量输入（写 `llm_usage`）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewLlmUsage {
+    pub bot_id: String,
+    pub provider_id: String,
+    pub model: String,
+    pub in_tokens: i64,
+    pub out_tokens: i64,
+    pub cached_tokens: i64,
+    pub est_cost_micro: Option<i64>,
+    pub created_at: i64,
+}
+
+/// O6a / R14：`llm_usage` 一行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LlmUsageRow {
+    pub id: i64,
+    pub bot_id: String,
+    pub provider_id: String,
+    pub model: String,
+    pub in_tokens: i64,
+    pub out_tokens: i64,
+    pub cached_tokens: i64,
+    pub est_cost_micro: Option<i64>,
+    pub created_at: i64,
+}
+
+/// O6a / R14：时间窗口内的用量汇总；`est_cost_micro=None` 表示窗口内存在未配置价格的行。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LlmUsageTotals {
+    pub rows: i64,
+    pub in_tokens: i64,
+    pub out_tokens: i64,
+    pub cached_tokens: i64,
+    pub est_cost_micro: Option<i64>,
+    pub unpriced_rows: i64,
+}
+
+impl LlmUsageTotals {
+    pub fn total_tokens(&self) -> i64 {
+        self.in_tokens + self.out_tokens
+    }
 }
 
 /// 读取 `PRAGMA user_version`，按顺序执行缺失迁移；失败回滚且不写新版本号。
@@ -1634,7 +1829,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 10);
+        assert_eq!(SCHEMA_VERSION, 11);
         let bot = db.get_bot("gw-bot").unwrap().unwrap();
         assert_eq!(bot.source, "gateway");
         assert_eq!(bot.name, "gw");
@@ -2008,7 +2203,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 10);
+        assert_eq!(SCHEMA_VERSION, 11);
         let bot = db.get_bot("legacy").unwrap().unwrap();
         assert_eq!(bot.name, "old");
         assert_eq!(bot.config_version, 2);
@@ -2068,7 +2263,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 10);
+        assert_eq!(SCHEMA_VERSION, 11);
         // 旧数据保留。
         let bot = db.get_bot("legacy").unwrap().unwrap();
         assert_eq!(bot.owner_node_id, "rt-legacy");
@@ -2131,7 +2326,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 10);
+        assert_eq!(SCHEMA_VERSION, 11);
         let cols: Vec<String> = db
             .conn
             .prepare("SELECT name FROM pragma_table_info('providers') ORDER BY cid")
@@ -2171,9 +2366,9 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
-    /// R6 / O3a：v9 → v10 只加记忆表/FTS5 虚表/索引/触发器，旧数据原样可读写。
+    /// R6 / O3a + O6a / R14：v9 旧库升级到当前 schema（含记忆表/FTS5 与 llm_usage），旧数据原样可读写。
     #[test]
-    fn v9_database_migrates_to_v10_with_memories_and_fts() {
+    fn v9_database_migrates_with_memories_and_fts() {
         use crate::v2bot::memory;
 
         let path = temp_db_path("migrate-v9-v10");
@@ -2202,7 +2397,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 10);
+        assert_eq!(SCHEMA_VERSION, 11);
         // 旧数据在。
         let bot = db.get_bot("legacy-v9").unwrap().unwrap();
         assert_eq!(bot.name, "v9 老 bot");
