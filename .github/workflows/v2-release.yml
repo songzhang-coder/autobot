@@ -176,14 +176,19 @@ jobs:
         include:
           - runs-on: ubuntu-22.04
             platform: linux-x64
+            features: headless,x11,linux-audio,v2-bot,v2-node
           - runs-on: ubuntu-22.04-arm
             platform: linux-arm64
+            features: headless,x11,linux-audio,v2-bot,v2-node
           - runs-on: macos-26-intel
             platform: darwin-x64
+            features: headless,audio,v2-bot,v2-node
           - runs-on: macos-latest
             platform: darwin-arm64
+            features: headless,audio,v2-bot,v2-node
           - runs-on: windows-latest
             platform: windows-x64
+            features: headless,audio,v2-bot,v2-node
     runs-on: ${{ matrix.runs-on }}
     timeout-minutes: 60
     steps:
@@ -206,6 +211,7 @@ jobs:
         shell: bash
         env:
           AUTOAI_RUNTIME_ARTIFACTS: ${{ github.workspace }}/dist/runtime-artifacts
+          AUTOAI_RUNTIME_FEATURES: ${{ matrix.features }}
         run: bash scripts/publish-runtime-artifact.sh
       - name: Show artifact
         shell: bash
@@ -397,3 +403,47 @@ jobs:
           done
           echo "all expected assets present (13)"
           jq -r '.assets[].name' /tmp/release.json | sort | sed -n '1,40p'
+      # R21：不只数资产，还下载 linux-x64 runtime 断言 v2 能力（--version + --v2-status）。
+      # 干跑（DRY_RUN=1）不建 Release，跳过。
+      - name: Verify runtime artifact v2 capabilities (linux-x64)
+        if: env.DRY_RUN != '1'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG='${{ needs.meta.outputs.tag }}'
+          VERSION='${{ needs.meta.outputs.version }}'
+          DIR="$(mktemp -d)"
+          gh release download "$TAG" --repo "${{ github.repository }}" --pattern autoai-runtime-linux-x64 --dir "$DIR"
+          BIN="$DIR/autoai-runtime-linux-x64"
+          chmod +x "$BIN"
+          OUT="$("$BIN" --version)"
+          echo "runtime version output: $OUT"
+          case "$OUT" in
+            *"$VERSION"*) echo "runtime --version ok: $OUT" ;;
+            *) echo "runtime version mismatch: got '$OUT', want '$VERSION'" >&2; exit 1 ;;
+          esac
+          CFG="$DIR/empty-config.json"
+          printf '{"v2bot":{"dbPath":"%s/missing/empty.db","llm":{"baseUrl":"http://127.0.0.1:9","model":"mock-model"}}}\n' "$DIR" > "$CFG"
+          set +e
+          STATUS_OUT="$("$BIN" --v2-status --json --config "$CFG" 2>&1)"
+          STATUS_RC=$?
+          set -e
+          echo "$STATUS_OUT"
+          if [ "$STATUS_RC" -ne 0 ]; then
+            echo "runtime --v2-status failed rc=$STATUS_RC (v2-bot feature missing?)" >&2
+            exit 1
+          fi
+          if ! printf '%s' "$STATUS_OUT" | grep -q '"schemaVersion": 0'; then
+            echo "runtime --v2-status output missing \"schemaVersion\": 0" >&2
+            exit 1
+          fi
+          echo "runtime v2 capabilities ok (--version + --v2-status schemaVersion=0)"
+          {
+            echo "### runtime v2 capability verification (linux-x64)"
+            echo ""
+            echo '```'
+            echo "$OUT"
+            printf '%s\n' "$STATUS_OUT" | head -n 8
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
