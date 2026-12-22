@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::{V2Error, V2Result};
 
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -204,6 +204,51 @@ ALTER TABLE providers ADD COLUMN key_rotated_at INTEGER;
 ALTER TABLE providers ADD COLUMN key_expires_at INTEGER;
 "#;
 
+/// R6 / O3a：schema v9 → v10，新增三层记忆表与 FTS5 全文索引（含同步触发器）。
+///
+/// - `memories`：`layer` 只允许 `profile|projects|episodic`（CHECK 约束）；
+///   `deleted_at` 非空表示已「忘记」（软删除，保留历史，不进检索/导出）；
+/// - `idx_memories_live_key`：同一 `(bot_id, layer, key)` 只允许一条活记忆（`key=''` 不参与）；
+/// - `memories_fts`：FTS5 虚表 `fts5(content, key, mem_id UNINDEXED, tokenize='trigram')`；
+///   trigram 让 ≥3 字符的子串（含中文）可 `MATCH` 命中，1–2 字中文由 `memory::search` 的 LIKE 兜底；
+/// - 触发器 `memories_fts_ai/_au/_ad` 保持索引同步：软删除（`deleted_at` 由 NULL 变非空）时从 FTS 移除；
+/// - 只新增表/索引/触发器，不改既有表与数据；旧库迁移后原有 bots/sessions/messages 原样可读写。
+pub const MIGRATION_V10_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS memories (
+  id          TEXT PRIMARY KEY,
+  bot_id      TEXT NOT NULL,
+  layer       TEXT NOT NULL CHECK (layer IN ('profile', 'projects', 'episodic')),
+  key         TEXT NOT NULL DEFAULT '',
+  content     TEXT NOT NULL,
+  source      TEXT NOT NULL DEFAULT 'api',
+  provenance  TEXT NOT NULL DEFAULT '',
+  created_at  INTEGER NOT NULL,
+  updated_at  INTEGER NOT NULL,
+  deleted_at  INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_memories_bot_layer ON memories(bot_id, layer, updated_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_memories_live_key ON memories(bot_id, layer, key)
+  WHERE deleted_at IS NULL AND key <> '';
+CREATE VIRTUAL TABLE IF NOT EXISTS memories_fts USING fts5(
+  content,
+  key,
+  mem_id UNINDEXED,
+  tokenize = 'trigram'
+);
+CREATE TRIGGER IF NOT EXISTS memories_fts_ai AFTER INSERT ON memories BEGIN
+  INSERT INTO memories_fts(rowid, content, key, mem_id)
+  VALUES (new.rowid, new.content, new.key, new.id);
+END;
+CREATE TRIGGER IF NOT EXISTS memories_fts_au AFTER UPDATE ON memories BEGIN
+  DELETE FROM memories_fts WHERE rowid = old.rowid;
+  INSERT INTO memories_fts(rowid, content, key, mem_id)
+  SELECT new.rowid, new.content, new.key, new.id WHERE new.deleted_at IS NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS memories_fts_ad AFTER DELETE ON memories BEGIN
+  DELETE FROM memories_fts WHERE rowid = old.rowid;
+END;
+"#;
+
 pub const MIGRATIONS: &[(i64, &str)] = &[
     (1, SCHEMA_SQL),
     (2, MIGRATION_V2_SQL),
@@ -214,6 +259,7 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
     (7, MIGRATION_V7_SQL),
     (8, MIGRATION_V8_SQL),
     (9, MIGRATION_V9_SQL),
+    (10, MIGRATION_V10_SQL),
 ];
 
 const BOT_COLUMNS: &str = "bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source, sleep_until, sleep_text, next_retry_at, retry_count, last_wake_at, owner_node_id, lease_expires_at, lease_sec";
@@ -1588,7 +1634,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 9);
+        assert_eq!(SCHEMA_VERSION, 10);
         let bot = db.get_bot("gw-bot").unwrap().unwrap();
         assert_eq!(bot.source, "gateway");
         assert_eq!(bot.name, "gw");
@@ -1962,7 +2008,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 9);
+        assert_eq!(SCHEMA_VERSION, 10);
         let bot = db.get_bot("legacy").unwrap().unwrap();
         assert_eq!(bot.name, "old");
         assert_eq!(bot.config_version, 2);
@@ -2022,7 +2068,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 9);
+        assert_eq!(SCHEMA_VERSION, 10);
         // 旧数据保留。
         let bot = db.get_bot("legacy").unwrap().unwrap();
         assert_eq!(bot.owner_node_id, "rt-legacy");
@@ -2085,7 +2131,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 9);
+        assert_eq!(SCHEMA_VERSION, 10);
         let cols: Vec<String> = db
             .conn
             .prepare("SELECT name FROM pragma_table_info('providers') ORDER BY cid")
@@ -2121,6 +2167,142 @@ mod tests {
         drop(db);
         let again = Db::open(&path).unwrap();
         assert_eq!(again.schema_version().unwrap(), SCHEMA_VERSION);
+        drop(again);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// R6 / O3a：v9 → v10 只加记忆表/FTS5 虚表/索引/触发器，旧数据原样可读写。
+    #[test]
+    fn v9_database_migrates_to_v10_with_memories_and_fts() {
+        use crate::v2bot::memory;
+
+        let path = temp_db_path("migrate-v9-v10");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA_SQL).unwrap();
+            for sql in [
+                MIGRATION_V2_SQL,
+                MIGRATION_V3_SQL,
+                MIGRATION_V4_SQL,
+                MIGRATION_V5_SQL,
+                MIGRATION_V6_SQL,
+                MIGRATION_V7_SQL,
+                MIGRATION_V8_SQL,
+                MIGRATION_V9_SQL,
+            ] {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.pragma_update(None, "user_version", 9).unwrap();
+            conn.execute(
+                "INSERT INTO bots (bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source)
+                 VALUES ('legacy-v9', 'v9 老 bot', 1, 'w', '', 10, 'm', 2, 1700000000, 'local')",
+                [],
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
+        assert_eq!(SCHEMA_VERSION, 10);
+        // 旧数据在。
+        let bot = db.get_bot("legacy-v9").unwrap().unwrap();
+        assert_eq!(bot.name, "v9 老 bot");
+        assert_eq!(bot.source, "local");
+        // 新对象就位：表 + FTS5 虚表 + 两个索引 + 三个触发器。
+        let objs: Vec<String> = db
+            .conn
+            .prepare(
+                "SELECT name FROM sqlite_master
+                 WHERE name IN ('memories','memories_fts','idx_memories_bot_layer','idx_memories_live_key',
+                                'memories_fts_ai','memories_fts_au','memories_fts_ad')
+                 ORDER BY name",
+            )
+            .unwrap()
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            objs,
+            vec![
+                "idx_memories_bot_layer",
+                "idx_memories_live_key",
+                "memories",
+                "memories_fts",
+                "memories_fts_ad",
+                "memories_fts_ai",
+                "memories_fts_au",
+            ]
+        );
+        let fts_sql: String = db
+            .conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name = 'memories_fts'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(fts_sql.contains("USING fts5"), "{fts_sql}");
+        assert!(fts_sql.contains("trigram"), "{fts_sql}");
+
+        // 新表可写、触发器同步到 FTS、软删除后从 FTS 移除。
+        let row = memory::add(
+            &db,
+            &memory::NewMemory::new("legacy-v9", "projects", "k", "迁移后写入的记忆 alpha"),
+            1_700_000_100,
+        )
+        .unwrap();
+        let diag = memory::diagnose(&db).unwrap();
+        assert!(diag.fts_present);
+        assert_eq!(diag.fts_rows, 1);
+        assert_eq!(diag.live_rows, 1);
+        assert!(diag.integrity_ok);
+        assert_eq!(
+            memory::fts_match_ids(&db, "alpha").unwrap(),
+            vec![row.id.clone()]
+        );
+        assert!(memory::forget(&db, &row.id, 1_700_000_200).unwrap());
+        let diag = memory::diagnose(&db).unwrap();
+        assert_eq!(diag.fts_rows, 0);
+        assert_eq!(diag.deleted_rows, 1);
+        assert!(memory::fts_match_ids(&db, "alpha").unwrap().is_empty());
+
+        // CHECK 约束拒绝非法层；活 key 唯一索引拒绝重复。
+        let bad_layer = db.conn.execute(
+            "INSERT INTO memories (id, bot_id, layer, key, content, source, provenance, created_at, updated_at)
+             VALUES ('m-bad', 'legacy-v9', 'facts', '', 'x', 'api', '', 1, 1)",
+            [],
+        );
+        assert!(bad_layer.is_err(), "layer CHECK 应拒绝 facts");
+        db.conn
+            .execute(
+                "INSERT INTO memories (id, bot_id, layer, key, content, source, provenance, created_at, updated_at)
+                 VALUES ('m-1', 'legacy-v9', 'profile', 'dup', 'x', 'api', '', 2, 2)",
+                [],
+            )
+            .unwrap();
+        // 第二条同名活 key 被唯一索引拦住。
+        let dup_err = db.conn.execute(
+            "INSERT INTO memories (id, bot_id, layer, key, content, source, provenance, created_at, updated_at)
+             VALUES ('m-2', 'legacy-v9', 'profile', 'dup', 'x', 'api', '', 3, 3)",
+            [],
+        );
+        assert!(dup_err.is_err(), "idx_memories_live_key 应拒绝重复活 key");
+        // 软删后可复用同 key。
+        db.conn
+            .execute("UPDATE memories SET deleted_at = 9 WHERE id = 'm-1'", [])
+            .unwrap();
+        db.conn
+            .execute(
+                "INSERT INTO memories (id, bot_id, layer, key, content, source, provenance, created_at, updated_at)
+                 VALUES ('m-4', 'legacy-v9', 'profile', 'dup', 'y', 'api', '', 4, 4)",
+                [],
+            )
+            .unwrap();
+
+        drop(db);
+        let again = Db::open(&path).unwrap();
+        assert_eq!(again.schema_version().unwrap(), SCHEMA_VERSION);
+        assert!(memory::diagnose(&again).unwrap().integrity_ok);
         drop(again);
         let _ = std::fs::remove_file(&path);
     }

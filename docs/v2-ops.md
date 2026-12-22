@@ -15,6 +15,7 @@
 | `autoai-runtime --v2-daemon --config PATH` | 前台常驻：同步 bots → 单进程锁 → 孤儿恢复 → 定时调度 | 0 正常；2 锁被占用 |
 | `autoai-runtime --v2-outbox status\|dump\|ack\|prune --config PATH` | 离线发件箱运维 | 0/1/2 |
 | `autoai-runtime --v2-sessions [--bot ID] [--json] [--config PATH]` | 会话列表（只读 DB，不建库） | 0/1/2 |
+| `autoai-runtime --v2-memory list\|search\|add\|forget\|export [--bot ID] [--layer L] [--limit N] [--json] [--key K --content TEXT --source S --provenance P] --config PATH` | 三层记忆（profile / projects / episodic）的列出/检索/写入/忘记/导出；只读子命令不建库 | 0/1/2 |
 | `--v2-log-json`（可与其他 v2 命令同用） | 唤醒日志输出单行 JSON（等价 `v2bot.logJson=true`） | — |
 
 ## 2. `--v2-status`
@@ -491,3 +492,70 @@ bash scripts/doctor.sh --config ~/.autoai/config.json \
 - 演练记录（R18，2026-12-23，隔离 PG/网关 + 合成数据）：备份 `pass=15 fail=0`、迁移 `pass=27 fail=0`
   （200 bots / 1000 sessions / 20000 events：导出 1,407 ms、导入 4,563 ms、导出→回连 12,723 ms）、
   一键回滚 `RTO=1s` 8 项 PASS、`WS_V2_NODE=0` 回滚 `pass=6 fail=0`；未演练项与证据见 runbook §7。
+
+## 12. 记忆存储（O3a / R6）
+
+> 适用于 schema v10 的 `v2` 分支；本轮只做存储层（写/查/删/导出 + CLI），**不改变**
+> `context.rs` 的 `MEMORY.md` 注入，也不接 agent 工具或 Web 页面（留给 O3b）。
+
+### 12.1 CLI 用法
+
+```bash
+# 写入（同 bot + 同 layer + 同非空 key 的活记忆会被覆盖，created_at 保持不变）
+autoai-runtime --v2-memory add --bot bot-a --layer profile --key identity \
+  --content "Alice 负责合成数据验收" --source cli --provenance r6 --config ~/.autoai/v2.json
+
+# 列出（只读：DB 不存在输出 memories: 0 且不建库；支持 --bot / --layer / --limit / --json）
+autoai-runtime --v2-memory list --bot bot-a --config ~/.autoai/v2.json
+autoai-runtime --v2-memory list --layer episodic --json --config ~/.autoai/v2.json
+
+# 检索（FTS5 + LIKE 混合；空检索词退出码 2）
+autoai-runtime --v2-memory search 记忆 --config ~/.autoai/v2.json
+autoai-runtime --v2-memory search "长期记忆" --json --config ~/.autoai/v2.json
+
+# 忘记（软删：置 deleted_at 并从 FTS 索引移除；返回未找到时退出码 1）
+autoai-runtime --v2-memory forget <id> --config ~/.autoai/v2.json
+
+# 导出（默认 JSONL，一行一条；--json 输出数组；不含已忘记行）
+autoai-runtime --v2-memory export --bot bot-a --config ~/.autoai/v2.json
+autoai-runtime --v2-memory export --json --config ~/.autoai/v2.json
+```
+
+退出码：`0` 成功（只读子命令在库不存在时也返回 0 + 空结果）；`1` 运行失败（库 schema 低于 v10
+且只读子命令拒绝自动迁移、`forget` 未命中）；`2` 参数/配置错误（非法动作、非法层、缺 `--content`
+/`--bot`、检索词为空、配置缺少 `v2bot` 段）。
+
+### 12.2 表结构与索引（schema v10）
+
+`MIGRATION_V10_SQL`（见 `apps/runtime/src/v2bot/db.rs`）只新增对象、不改旧表：
+
+- `memories(id TEXT PK, bot_id, layer CHECK(layer IN ('profile','projects','episodic')), key,
+  content, source, provenance, created_at, updated_at, deleted_at)`：
+  - `idx_memories_bot_layer (bot_id, layer, updated_at DESC)` 用于列表/检索排序；
+  - 部分唯一索引 `idx_memories_live_key (bot_id, layer, key) WHERE deleted_at IS NULL AND key <> ''`
+    保证「同 key 只有一条活记忆」，软删后的历史行保留且不阻塞新写入。
+- `memories_fts`：FTS5 虚表（`content`, `key`, `mem_id UNINDEXED`, `tokenize='trigram'`）；
+- 触发器 `memories_fts_ai` / `memories_fts_au` / `memories_fts_ad` 随 `memories` 的增/改/删同步
+  FTS 行；软删（UPDATE `deleted_at`）会从 FTS 移除该行，`fts_rows` 与活记忆数保持一致。
+
+### 12.3 中文检索策略
+
+- 检索词长度 **≥ 3 字符**：FTS5 `MATCH` 短语字面量（trigram 分词支持中英文子串）+ `LIKE '%q%'`
+  兜底在同一 SQL 里用 `rowid IN (...)` 合并去重（FTS 对 1–2 字中文无法切 trigram）。
+- 检索词长度 **1–2 字符**（如「记忆」）：自动退化为 `LIKE '%q%'`（`%`、`_`、`\` 转义，
+  `ESCAPE '\'`）。
+- 检索词按 FTS5 短语字面量引用（`"` 双写），不会被当成 FTS 查询语法；`--json` 与导出均为
+  camelCase 字段，文本输出带命中片段（两端截断加 `…`）。
+- `memories_fts` 是普通 FTS5 表（非 external content）：`PRAGMA integrity_check` 为 `ok`，
+  `--v2-memory add` 与只读子命令均不触碰旧表。
+
+### 12.4 迁移与回滚口径
+
+- 迁移只向前：`Db::open`（`add`/`forget`/`--v2-daemon`）会把 v9 升到 v10 并保留旧数据；
+  只读子命令（`list`/`search`/`export`）走 `Db::open_readonly`，**不迁移也不建库**，
+  遇到 v9 库时返回中文提示（含当前版本与目标版本）退出码 1。
+- 回滚：升级前备份 SQLite 文件（`cp v2.sqlite v2.sqlite.bak-v9` 或备份脚本
+  `scripts/v2-backup-restore-drill.sh`），需要回退旧版本时用备份文件重放覆盖即可
+  （v9→v10 只新增 `memories`/`memories_fts`/索引/触发器，不改旧表；备份重放后旧库无记忆表、
+  旧功能可读写）。集成测试 `tests/v2bot_memory.rs` 的 `m6_schema_v9_migrates_to_v10_and_backup_replay_keeps_data`
+  覆盖「备份 → 迁移读旧数据 → 备份重放恢复 v9 且记忆表为空」。
