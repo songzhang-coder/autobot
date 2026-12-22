@@ -27,13 +27,23 @@ fi
 if [ "$OS_NAME" = "android" ]; then
   FEATURES=headless
 fi
-cargo build --release --features "$FEATURES" --manifest-path "$ROOT/apps/runtime/Cargo.toml"
+# R21：CI（v2 预发布）可整体覆盖特性；未设置或为空时保持上面的平台默认（main 线零影响）。
+if [ -n "${AUTOAI_RUNTIME_FEATURES:-}" ]; then
+  FEATURES="$AUTOAI_RUNTIME_FEATURES"
+fi
 SRC="$ROOT/apps/runtime/target/release/autoai-runtime"
 NAME="autoai-runtime-${OS_NAME}-${ARCH_NAME}"
 if [ "$OS_NAME" = "windows" ]; then
   SRC="${SRC}.exe"
   NAME="${NAME}.exe"
 fi
+# 干跑：只打印构建命令与发布参数，不编译、不写制品（供本机/CI 断言特性口径）。
+if [ "${PUBLISH_DRY_RUN:-0}" = "1" ]; then
+  echo "[dry-run] cargo build --release --features $FEATURES --manifest-path $ROOT/apps/runtime/Cargo.toml"
+  echo "[dry-run] published $ART/$NAME (features=$FEATURES)"
+  exit 0
+fi
+cargo build --release --features "$FEATURES" --manifest-path "$ROOT/apps/runtime/Cargo.toml"
 mkdir -p "$ART"
 cp -f "$SRC" "$ART/$NAME"
 chmod +x "$ART/$NAME" 2>/dev/null || true
