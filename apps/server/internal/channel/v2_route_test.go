@@ -110,6 +110,11 @@ type v2RouteEnv struct {
 
 func newV2RouteEnv(t *testing.T, online bool) *v2RouteEnv {
 	t.Helper()
+	// M5.6 / S8：默认 WS_BOT_HOST=gateway 不再自动路由；本文件验证既有 v2 路由能力，显式打开 runtime + 100%。
+	t.Setenv("WS_BOT_HOST", "runtime")
+	t.Setenv("WS_V2_GRAY_PERCENT", "100")
+	t.Setenv("WS_V2_GRAY_BOTS", "")
+	t.Setenv("WS_V2_GRAY_USERS", "")
 	db := testdb.OpenDB(t)
 	for _, q := range []string{
 		`DELETE FROM node_outbox`, `DELETE FROM node_audit`,
@@ -253,6 +258,127 @@ func TestV2RouteLocalBotUnaffected(t *testing.T) {
 	}
 	if !foundError {
 		t.Fatalf("local prompt error envelope not pushed; got %+v", envs)
+	}
+}
+
+// TestV2HostGatewayFallsBackToLocal 验证 S8 默认值翻转：WS_BOT_HOST=gateway 时，
+// 即使 WS_V2_GRAY_PERCENT=100，v2 助手也回落既有本地 backend（不发 turn.prompt、不写 node_outbox）。
+func TestV2HostGatewayFallsBackToLocal(t *testing.T) {
+	e := newV2RouteEnv(t, true)
+	t.Setenv("WS_BOT_HOST", "gateway")
+	ctx := context.Background()
+	stub := &stubLife{allowTurnErr: errors.New("local-enqueue-called")}
+	e.mgr.SetAssistantLife(stub)
+
+	if err := e.mgr.HandleSessionMessage(ctx, e.sid, "web", e.promptPayload("hello gateway", "cm-gw-1")); err == nil || !strings.Contains(err.Error(), "local-enqueue-called") {
+		t.Fatalf("HandleSessionMessage err = %v, want local EnqueuePrompt path", err)
+	}
+	if stub.allowTurnCalls != 1 {
+		t.Fatalf("local EnqueuePrompt calls = %d, want 1", stub.allowTurnCalls)
+	}
+	if frames := e.nodeConn.drain(); len(frames) != 0 {
+		t.Fatalf("host=gateway 仍向节点下发帧: %+v", frames)
+	}
+	var outboxRows int
+	if err := e.db.QueryRow(`SELECT COUNT(*) FROM node_outbox`).Scan(&outboxRows); err != nil || outboxRows != 0 {
+		t.Fatalf("node_outbox rows = %d err=%v, want 0", outboxRows, err)
+	}
+	var bindings int
+	if err := e.db.QueryRow(`SELECT COUNT(*) FROM v2_node_sessions WHERE session_id = $1`, e.sid).Scan(&bindings); err != nil || bindings != 0 {
+		t.Fatalf("v2_node_sessions rows = %d err=%v, want 0", bindings, err)
+	}
+}
+
+// TestV2HostGrayPercentZeroFallsBackToLocal 验证 host=runtime 但灰度 0% 时不路由。
+func TestV2HostGrayPercentZeroFallsBackToLocal(t *testing.T) {
+	e := newV2RouteEnv(t, true)
+	t.Setenv("WS_V2_GRAY_PERCENT", "0")
+	ctx := context.Background()
+	stub := &stubLife{allowTurnErr: errors.New("local-enqueue-called")}
+	e.mgr.SetAssistantLife(stub)
+
+	if err := e.mgr.HandleSessionMessage(ctx, e.sid, "web", e.promptPayload("hello 0%", "cm-p0-1")); err == nil || !strings.Contains(err.Error(), "local-enqueue-called") {
+		t.Fatalf("HandleSessionMessage err = %v, want local EnqueuePrompt path", err)
+	}
+	if frames := e.nodeConn.drain(); len(frames) != 0 {
+		t.Fatalf("0%% 灰度仍向节点下发帧: %+v", frames)
+	}
+}
+
+// TestV2HostGrayBotWhitelistRoutesToRuntime 验证 bot 白名单在 0% 时仍能把单个 bot 切到 runtime。
+func TestV2HostGrayBotWhitelistRoutesToRuntime(t *testing.T) {
+	e := newV2RouteEnv(t, true)
+	t.Setenv("WS_V2_GRAY_PERCENT", "0")
+	t.Setenv("WS_V2_GRAY_BOTS", "bot-other, "+e.botID)
+	ctx := context.Background()
+	stub := &stubLife{allowTurnErr: errors.New("must not enqueue locally")}
+	e.mgr.SetAssistantLife(stub)
+
+	if err := e.mgr.HandleSessionMessage(ctx, e.sid, "web", e.promptPayload("hello gray", "cm-wl-1")); err != nil {
+		t.Fatalf("whitelisted prompt: %v", err)
+	}
+	frames := e.nodeConn.drain()
+	if len(frames) != 1 || frames[0].Type != v2proto.MsgTurnPrompt {
+		t.Fatalf("node frames = %+v, want 1 turn.prompt", frames)
+	}
+	if stub.allowTurnCalls != 0 {
+		t.Fatalf("whitelisted bot 走了本地 EnqueuePrompt: calls=%d", stub.allowTurnCalls)
+	}
+}
+
+// TestExecutePromptWakeRoutesToRuntime 验证不走通道消息的 wake 入口同样受 host+灰度约束。
+func TestExecutePromptWakeRoutesToRuntime(t *testing.T) {
+	e := newV2RouteEnv(t, true)
+	ctx := context.Background()
+	stub := &stubLife{allowTurnErr: errors.New("must not enqueue locally")}
+	e.mgr.SetAssistantLife(stub)
+
+	job := PromptJob{Source: "wake", UserID: e.user, SessionID: e.sid, QueueID: "q-wake-1", Text: "wake tick", Beat: "wake"}
+	if err := e.mgr.ExecutePrompt(ctx, job, nil); err != nil {
+		t.Fatalf("ExecutePrompt: %v", err)
+	}
+	frames := e.nodeConn.drain()
+	if len(frames) != 1 || frames[0].Type != v2proto.MsgTurnPrompt {
+		t.Fatalf("node frames = %+v, want 1 turn.prompt", frames)
+	}
+	if got := frames[0].Data["trigger"]; got != "wake" {
+		t.Fatalf("trigger = %v, want wake", got)
+	}
+	if stub.allowTurnCalls != 0 {
+		t.Fatalf("wake 走了本地 EnqueuePrompt: calls=%d", stub.allowTurnCalls)
+	}
+
+	// 同一 wake 再执行一次：幂等键稳定，不产生第二条 outbox。
+	if err := e.mgr.ExecutePrompt(ctx, job, nil); err != nil {
+		t.Fatalf("ExecutePrompt dup: %v", err)
+	}
+	var rows int
+	wantKey := e.botID + ":" + e.sid + ":q-wake-1"
+	if err := e.db.QueryRow(`SELECT COUNT(*) FROM node_outbox WHERE node_id = $1 AND idempotency_key = $2`, e.nodeID, wantKey).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("outbox rows = %d err=%v, want 1", rows, err)
+	}
+}
+
+// TestExecutePromptWakeGatewayHostKeepsLocalPath 验证 host=gateway 时 wake 仍走本地 backend。
+func TestExecutePromptWakeGatewayHostKeepsLocalPath(t *testing.T) {
+	e := newV2RouteEnv(t, true)
+	t.Setenv("WS_BOT_HOST", "gateway")
+	ctx := context.Background()
+	stub := &stubLife{allowTurnErr: errors.New("local-enqueue-called")}
+	e.mgr.SetAssistantLife(stub)
+
+	job := PromptJob{Source: "wake", UserID: e.user, SessionID: e.sid, QueueID: "q-wake-gw", Text: "wake tick", Beat: "wake"}
+	// 本地 backend 会继续走工作区/runner 装配（本机无 Docker 会在装配阶段报错），
+	// 关键断言是「没有一条帧下发到 v2 节点、也没有写 node_outbox」。
+	if err := e.mgr.ExecutePrompt(ctx, job, nil); err == nil {
+		t.Fatalf("ExecutePrompt err = nil, want local backend error (workspace unavailable in unit env)")
+	}
+	if frames := e.nodeConn.drain(); len(frames) != 0 {
+		t.Fatalf("host=gateway 的 wake 仍下发帧: %+v", frames)
+	}
+	var rows int
+	if err := e.db.QueryRow(`SELECT COUNT(*) FROM node_outbox`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("node_outbox rows = %d err=%v, want 0", rows, err)
 	}
 }
 
