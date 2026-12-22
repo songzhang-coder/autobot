@@ -789,3 +789,43 @@ secret，明文只返回一次）、`GET/PATCH /api/v2/webhook-hooks/{botId}`、
 [`docs/v2.md`(v2.md) §30。runtime 本地 schema v12 新增 `wake_runs.event_id/rerun_of/trigger_text`、
 `wake_queue` 与 `bot_pauses`，CLI 见上方命令速查；暂停中的 bot 收到事件只入队，`--v2-resume` 后由
 `--v2-wake-once` 或 daemon 的队列 drain 执行，重跑通过 `--v2-rerun --wake-id` 入队。
+
+## 17. 任务历史与失败通知（O4b / R11）
+
+- **用途**：Web 侧栏「任务历史」查看某个助手的唤醒记录、事件队列与暂停状态，并在失败时弹 Toast；
+  查询走网关 live-only 代理（`docs/v2.md` §31），不改 PG 表，也不需要新环境变量/开关（复用 `WS_V2_NODE=1`）。
+- **入口**：`/tasks`（`/tasks?run=<wakeId>` 直接定位）；页面按「节点 + 助手」查询。
+- **接口自检**（登录态 Cookie）：
+  ```bash
+  curl -sS -b cookie.txt \
+    'http://127.0.0.1:18080/api/runtime/nodes/<nodeRef>/wake-history?botId=<botId>&status=failed&limit=50' \
+    | python3 -m json.tool
+  ```
+  期望 `ok=true`，`data.runs/queue/counts` 为数组/对象；`paused` 反映 `bot_pauses`。
+- **失败对照表**：
+
+  | 状态码 | 含义 | 处理 |
+  |---|---|---|
+  | 401 | 未登录 | 重新登录后重试 |
+  | 403 | 节点/助手不属于当前用户，或 runtime 判定 `owner_node_id` 不匹配 | 核对账号与节点改派；在节点页重新分配助手 |
+  | 404 | 助手未分配给该节点 / 不存在 | 在节点页改派后刷新 |
+  | 503 | 节点离线 | 确认设备上的 AutoAI runtime 已启动并在线 |
+  | 504 | runtime 未在 8 秒内回帧（含旧 runtime 不识别新帧） | 升级 runtime 后重试；持续超时查该机 runtime 日志 |
+  | 400 | `status`/`queueStatus`/`limit` 非法 | 按 `running\|ok\|failed\|cancelled`、`pending\|paused\|consumed\|done\|failed`、1–200 传参 |
+  | 502 | runtime 内部错误 | 查 runtime 日志 `wake.history` 相关行后重试 |
+
+- **暂停 / 恢复 / 重跑**：页面按钮经 `POST /api/v2/wake-controls` 下发 `wake.control`；重跑使用
+  `{botId, action:"rerun", wakeId}`，runtime 按原 `trigger_text` 入队（`rerun_of=原 wakeId`），可在「事件队列」
+  看到 `trigger=rerun` 的记录。暂停中的助手重跑只排队，恢复后 drain 执行。
+- **失败通知**：Web 登录后每 60 秒轮询在线节点（首轮 15 秒），同一 run 只弹一次；已见集合存在浏览器
+  `localStorage` 的 `autobot.taskFailures.seen`（保留 200 条）。排障时可清空：
+  ```js
+  localStorage.removeItem('autobot.taskFailures.seen')
+  ```
+  IM 通知依赖 R12 / O2，本切片未实现。
+- **验证命令**：
+  ```bash
+  cd apps/server && go test ./internal/nodes -run 'WakeHistory' -count=1
+  cd apps/runtime && cargo test --features headless,v2-bot --test v2bot_wake_history
+  bun test apps/web/src/features/tasks
+  ```

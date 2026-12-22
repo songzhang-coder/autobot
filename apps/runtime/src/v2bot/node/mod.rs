@@ -13,6 +13,7 @@ pub mod sync;
 pub mod tls;
 pub mod transport;
 pub mod turn_handler;
+pub mod wake_history;
 
 pub use assign::{
     apply_bot_assign, apply_bot_config, apply_bot_frame, apply_bot_revoke, ApplyOutcome,

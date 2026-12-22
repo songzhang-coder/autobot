@@ -413,6 +413,7 @@ func (m *Module) handleWakeControls(w http.ResponseWriter, r *http.Request) {
 		Action  string `json:"action"`
 		RunID   string `json:"runId"`
 		EventID string `json:"eventId"`
+		WakeID  string `json:"wakeId"`
 		Reason  string `json:"reason"`
 	}
 	if err := httpx.DecodeJSON(r, &input); err != nil {
@@ -444,6 +445,21 @@ func (m *Module) handleWakeControls(w http.ResponseWriter, r *http.Request) {
 			"ok": true, "action": strings.TrimSpace(input.Action), "botId": botID,
 		})
 	case "rerun":
+		// R11：带 wakeId 时按任务历史里的 run 重跑（下发 wake.control{action:"rerun",wakeId}）；
+		// 不带 wakeId 保持 R10 行为：重发排队中的事件投递。
+		if wakeID := strings.TrimSpace(input.WakeID); wakeID != "" {
+			frame, err := buildWakeRerunFrame(nodeID, botID, wakeID, input.Reason)
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "构造重跑帧失败")
+				return
+			}
+			if err := m.hub.Send(nodeID, frame); err != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "节点不在线，无法重跑")
+				return
+			}
+			httpx.JSON(w, http.StatusOK, map[string]any{"ok": true, "action": "rerun", "botId": botID, "wakeId": wakeID})
+			return
+		}
 		eventID := strings.TrimSpace(input.EventID)
 		pending, err := m.store.ListPendingBotEventDeliveries(r.Context(), botID, 50)
 		if err != nil {
@@ -511,6 +527,29 @@ func buildWakeControlFrame(nodeID, botID, action, reason string) ([]byte, error)
 			"botId":  botID,
 			"action": action,
 			"reason": strings.TrimSpace(reason),
+		},
+	}
+	return v2proto.Encode(env)
+}
+
+// buildWakeRerunFrame 构造 R11 `wake.control`（按 wakeId 重跑）帧：runtime 把原 run 的 trigger_text 入队。
+func buildWakeRerunFrame(nodeID, botID, wakeID, reason string) ([]byte, error) {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		reason = "用户按任务历史重跑"
+	}
+	env := &v2proto.Envelope{
+		V:      v2proto.ProtocolVersion,
+		Type:   v2proto.MsgWakeControl,
+		ID:     "ctl-" + uuid.NewString(),
+		TS:     time.Now().UTC().Format(time.RFC3339),
+		NodeID: nodeID,
+		BotID:  botID,
+		Data: map[string]any{
+			"botId":  botID,
+			"action": "rerun",
+			"wakeId": wakeID,
+			"reason": reason,
 		},
 	}
 	return v2proto.Encode(env)

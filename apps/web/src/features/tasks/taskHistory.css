@@ -1,0 +1,230 @@
+/* R11 / O4b：任务历史页样式（沿用现有 DS 变量与弹层版式）。 */
+
+.task-history-body {
+  padding: 0;
+  min-height: 420px;
+}
+
+.task-page {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px 24px;
+}
+
+.task-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.task-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--vscode-descriptionForeground, #8b949e);
+}
+
+.task-field select {
+  min-width: 200px;
+  padding: 4px 8px;
+  border: 1px solid var(--vscode-input-border, #3c3c3c);
+  border-radius: 4px;
+  background: var(--vscode-input-background, #1e1e1e);
+  color: var(--vscode-input-foreground, #ccc);
+}
+
+.task-actions {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.task-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: 4px;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.task-banner.is-error {
+  background: rgba(241, 76, 76, 0.12);
+  border: 1px solid rgba(241, 76, 76, 0.45);
+}
+
+.task-banner.is-warn {
+  background: rgba(204, 167, 0, 0.12);
+  border: 1px solid rgba(204, 167, 0, 0.4);
+}
+
+.task-banner.is-success {
+  background: rgba(35, 165, 89, 0.12);
+  border: 1px solid rgba(35, 165, 89, 0.4);
+}
+
+.task-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--vscode-descriptionForeground, #8b949e);
+}
+
+.task-pause-badge {
+  padding: 1px 8px;
+  border-radius: 10px;
+  background: rgba(204, 167, 0, 0.16);
+  border: 1px solid rgba(204, 167, 0, 0.4);
+}
+
+.task-run-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.task-run-card {
+  border: 1px solid var(--vscode-widget-border, #3c3c3c);
+  border-radius: 6px;
+  padding: 8px 10px;
+  background: var(--vscode-editorWidget-background, rgba(255, 255, 255, 0.02));
+}
+
+.task-run-card.is-highlight {
+  border-color: var(--vscode-focusBorder, #007fd4);
+  box-shadow: 0 0 0 1px var(--vscode-focusBorder, #007fd4) inset;
+}
+
+.task-run-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.task-badge {
+  padding: 1px 8px;
+  border-radius: 10px;
+  font-size: 11px;
+  border: 1px solid transparent;
+}
+
+.task-badge.is-ok {
+  color: #3fb950;
+  background: rgba(63, 185, 80, 0.14);
+  border-color: rgba(63, 185, 80, 0.4);
+}
+
+.task-badge.is-warn {
+  color: #d29922;
+  background: rgba(210, 153, 34, 0.14);
+  border-color: rgba(210, 153, 34, 0.4);
+}
+
+.task-badge.is-error {
+  color: #f85149;
+  background: rgba(248, 81, 73, 0.14);
+  border-color: rgba(248, 81, 73, 0.4);
+}
+
+.task-badge.is-muted {
+  color: var(--vscode-descriptionForeground, #8b949e);
+  background: rgba(139, 148, 158, 0.12);
+  border-color: rgba(139, 148, 158, 0.35);
+}
+
+.task-trigger,
+.task-time,
+.task-attempt,
+.task-event {
+  font-size: 12px;
+  color: var(--vscode-descriptionForeground, #8b949e);
+}
+
+.task-event {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-run-head > button {
+  margin-left: auto;
+}
+
+.task-run-error {
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--vscode-errorForeground, #f85149);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.task-run-detail {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  border-top: 1px dashed var(--vscode-widget-border, #3c3c3c);
+  padding-top: 8px;
+  word-break: break-word;
+}
+
+.task-run-detail code {
+  font-family: var(--vscode-editor-font-family, monospace);
+  font-size: 12px;
+}
+
+.task-run-ops {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.task-queue h4 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 6px;
+  font-size: 13px;
+}
+
+.task-queue ul {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.task-queue li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.task-queue-text {
+  color: var(--vscode-descriptionForeground, #8b949e);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

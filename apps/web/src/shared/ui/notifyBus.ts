@@ -9,6 +9,8 @@ export type NotifyItem = {
   id: string
   message: string
   level: NotifyLevel
+  /** 可选点击动作（如跳任务历史并定位）；不改变既有通知的自动消失。 */
+  onClick?: () => void
 }
 
 type Listener = (items: NotifyItem[]) => void
@@ -27,11 +29,11 @@ function emit(): void {
 }
 
 /** 将业务消息入队，并在 TTL 后自动移除。 */
-function push(message: string, level: NotifyLevel = 'info'): void {
+function push(message: string, level: NotifyLevel = 'info', opts?: { onClick?: () => void }): void {
   const text = message.trim()
   if (!text) return
   const id = `n${++revision}`
-  items = [...items, { id, message: text, level }]
+  items = [...items, { id, message: text, level, ...(opts?.onClick ? { onClick: opts.onClick } : {}) }]
   if (items.length > NOTIFY_MAX) {
     items = items.slice(items.length - NOTIFY_MAX)
   }

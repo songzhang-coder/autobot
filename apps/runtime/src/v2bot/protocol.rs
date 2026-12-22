@@ -79,10 +79,14 @@ pub enum MessageType {
     MemoryRequest,
     #[serde(rename = "memory.response")]
     MemoryResponse,
+    #[serde(rename = "wake.history.request")]
+    WakeHistoryRequest,
+    #[serde(rename = "wake.history.response")]
+    WakeHistoryResponse,
 }
 
 /// 全部已知消息类型（规范顺序）。
-pub const ALL_MESSAGE_TYPES: [MessageType; 25] = [
+pub const ALL_MESSAGE_TYPES: [MessageType; 27] = [
     MessageType::NodeHello,
     MessageType::NodeHeartbeat,
     MessageType::NodeWelcome,
@@ -108,6 +112,8 @@ pub const ALL_MESSAGE_TYPES: [MessageType; 25] = [
     MessageType::Pong,
     MessageType::MemoryRequest,
     MessageType::MemoryResponse,
+    MessageType::WakeHistoryRequest,
+    MessageType::WakeHistoryResponse,
 ];
 
 impl MessageType {
@@ -139,6 +145,8 @@ impl MessageType {
             MessageType::Pong => "pong",
             MessageType::MemoryRequest => "memory.request",
             MessageType::MemoryResponse => "memory.response",
+            MessageType::WakeHistoryRequest => "wake.history.request",
+            MessageType::WakeHistoryResponse => "wake.history.response",
         }
     }
 

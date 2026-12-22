@@ -42,7 +42,17 @@ export function ToastProvider({ children }: ToastProviderProps) {
             className={'ds-toast-item ds-toast-item--' + item.level}
             role="status"
           >
-            {item.message}
+            {item.onClick ? (
+              <button
+                type="button"
+                className="ds-toast-action"
+                onClick={() => item.onClick?.()}
+              >
+                {item.message}
+              </button>
+            ) : (
+              item.message
+            )}
           </div>
         ))}
       </div>

@@ -37,7 +37,7 @@ fn fixture_names() -> Vec<String> {
 #[test]
 fn p1_all_fixtures_decode_on_both_sides() {
     let names = fixture_names();
-    assert_eq!(names.len(), 16, "expected 16 shared fixtures: {names:?}");
+    assert_eq!(names.len(), 18, "expected 18 shared fixtures: {names:?}");
     for name in &names {
         let raw = read_fixture(name);
         let env = Envelope::parse(&raw).unwrap_or_else(|e| panic!("{name}: {e}"));

@@ -97,6 +97,9 @@ type Module struct {
 	// R9：等待 runtime 响应的 memory.request 待决表（只在内存，live-only）。
 	memoryMu      sync.Mutex
 	memoryPending map[string]chan *v2proto.Envelope
+	// R11：等待 runtime 响应的 wake.history.request 待决表（只在内存，live-only）。
+	wakeMu      sync.Mutex
+	wakePending map[string]chan *v2proto.Envelope
 }
 
 // NewModule 构造节点模块；零值选项使用默认值（心跳 20s、握手超时 10s、心跳超时 3×心跳间隔）。
@@ -408,6 +411,11 @@ func (m *Module) Init(ctx *app.AppContext) error {
 		m.memoryPending = map[string]chan *v2proto.Envelope{}
 	}
 	m.memoryMu.Unlock()
+	m.wakeMu.Lock()
+	if m.wakePending == nil {
+		m.wakePending = map[string]chan *v2proto.Envelope{}
+	}
+	m.wakeMu.Unlock()
 	return nil
 }
 
@@ -648,6 +656,10 @@ func (m *Module) handleNodeItem(w http.ResponseWriter, r *http.Request) {
 		}
 		if parts[1] == "memories" {
 			m.handleNodeMemories(w, r, user, ref)
+			return
+		}
+		if parts[1] == "wake-history" {
+			m.handleNodeWakeHistory(w, r, user, ref)
 			return
 		}
 		if parts[1] == "cancel" {

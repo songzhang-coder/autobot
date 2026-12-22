@@ -223,6 +223,9 @@ pub struct SessionStats {
     /// R9：收到的 `memory.request` 次数与回发的 `memory.response` 帧数。
     pub memory_requests: usize,
     pub memory_responses: usize,
+    /// R11：收到的 `wake.history.request` 次数与回发的 `wake.history.response` 帧数。
+    pub wake_history_requests: usize,
+    pub wake_history_responses: usize,
 }
 
 /// M4.5：单个 bot 的 `sync.pull` 分页任务状态（每 bot 单飞）。
@@ -379,6 +382,18 @@ impl NodeSession {
             MessageType::WakeControl => {
                 self.handle_wake_control(env, now)?;
                 return Ok(Vec::new());
+            }
+            MessageType::WakeHistoryRequest => {
+                // R11：Web 任务历史页的只读查询（只接受已分配 gateway bot）。
+                self.stats.wake_history_requests += 1;
+                let frames = super::wake_history::handle_wake_history_request(
+                    &self.db,
+                    &self.node_id,
+                    env,
+                    now,
+                )?;
+                self.stats.wake_history_responses += frames.len();
+                return Ok(frames);
             }
             MessageType::PermissionResponse => {
                 // M4.4：浏览器答复（经网关转发）路由到等待中的工具执行门；重复/迟到忽略。

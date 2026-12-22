@@ -5920,3 +5920,21 @@ a.host-login-primary:focus-visible {
   opacity: 0.55;
   cursor: not-allowed;
 }
+
+/* R11：可点击通知（失败通知点击跳任务历史并定位）。 */
+.ds-toast-action {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ds-toast-action:hover,
+.ds-toast-action:focus-visible {
+  text-decoration: underline;
+}

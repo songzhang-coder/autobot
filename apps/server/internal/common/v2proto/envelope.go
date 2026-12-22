@@ -28,59 +28,63 @@ const (
 type MessageType string
 
 const (
-	MsgNodeHello          MessageType = "node.hello"
-	MsgNodeHeartbeat      MessageType = "node.heartbeat"
-	MsgNodeWelcome        MessageType = "node.welcome"
-	MsgNodeReject         MessageType = "node.reject"
-	MsgBotAssign          MessageType = "bot.assign"
-	MsgBotRevoke          MessageType = "bot.revoke"
-	MsgBotConfig          MessageType = "bot.config"
-	MsgProviderConfig     MessageType = "provider.config"
-	MsgProviderRevoke     MessageType = "provider.revoke"
-	MsgTurnPrompt         MessageType = "turn.prompt"
-	MsgTurnCancel         MessageType = "turn.cancel"
-	MsgWakeControl        MessageType = "wake.control"
-	MsgPermissionResponse MessageType = "permission.response"
-	MsgTurnEvent          MessageType = "turn.event"
-	MsgPermissionRequest  MessageType = "permission.request"
-	MsgBotState           MessageType = "bot.state"
-	MsgScheduleReport     MessageType = "schedule.report"
-	MsgSyncPush           MessageType = "sync.push"
-	MsgSyncPull           MessageType = "sync.pull"
-	MsgSyncPullResult     MessageType = "sync.pull.result"
-	MsgSyncAck            MessageType = "sync.ack"
-	MsgPing               MessageType = "ping"
-	MsgPong               MessageType = "pong"
-	MsgMemoryRequest      MessageType = "memory.request"
-	MsgMemoryResponse     MessageType = "memory.response"
+	MsgNodeHello           MessageType = "node.hello"
+	MsgNodeHeartbeat       MessageType = "node.heartbeat"
+	MsgNodeWelcome         MessageType = "node.welcome"
+	MsgNodeReject          MessageType = "node.reject"
+	MsgBotAssign           MessageType = "bot.assign"
+	MsgBotRevoke           MessageType = "bot.revoke"
+	MsgBotConfig           MessageType = "bot.config"
+	MsgProviderConfig      MessageType = "provider.config"
+	MsgProviderRevoke      MessageType = "provider.revoke"
+	MsgTurnPrompt          MessageType = "turn.prompt"
+	MsgTurnCancel          MessageType = "turn.cancel"
+	MsgWakeControl         MessageType = "wake.control"
+	MsgPermissionResponse  MessageType = "permission.response"
+	MsgTurnEvent           MessageType = "turn.event"
+	MsgPermissionRequest   MessageType = "permission.request"
+	MsgBotState            MessageType = "bot.state"
+	MsgScheduleReport      MessageType = "schedule.report"
+	MsgSyncPush            MessageType = "sync.push"
+	MsgSyncPull            MessageType = "sync.pull"
+	MsgSyncPullResult      MessageType = "sync.pull.result"
+	MsgSyncAck             MessageType = "sync.ack"
+	MsgPing                MessageType = "ping"
+	MsgPong                MessageType = "pong"
+	MsgMemoryRequest       MessageType = "memory.request"
+	MsgMemoryResponse      MessageType = "memory.response"
+	MsgWakeHistoryRequest  MessageType = "wake.history.request"
+	MsgWakeHistoryResponse MessageType = "wake.history.response"
 )
 
 var knownTypes = map[MessageType]bool{
-	MsgNodeHello:          true,
-	MsgNodeHeartbeat:      true,
-	MsgNodeWelcome:        true,
-	MsgNodeReject:         true,
-	MsgBotAssign:          true,
-	MsgBotRevoke:          true,
-	MsgBotConfig:          true,
-	MsgProviderConfig:     true,
-	MsgProviderRevoke:     true,
-	MsgTurnPrompt:         true,
-	MsgTurnCancel:         true,
-	MsgWakeControl:        true,
-	MsgPermissionResponse: true,
-	MsgTurnEvent:          true,
-	MsgPermissionRequest:  true,
-	MsgBotState:           true,
-	MsgScheduleReport:     true,
-	MsgSyncPush:           true,
-	MsgSyncPull:           true,
-	MsgSyncPullResult:     true,
-	MsgSyncAck:            true,
-	MsgPing:               true,
-	MsgPong:               true,
-	MsgMemoryRequest:      true,
-	MsgMemoryResponse:     true,
+	MsgNodeHello:           true,
+	MsgNodeHeartbeat:       true,
+	MsgNodeWelcome:         true,
+	MsgNodeReject:          true,
+	MsgBotAssign:           true,
+	MsgBotRevoke:           true,
+	MsgBotConfig:           true,
+	MsgProviderConfig:      true,
+	MsgProviderRevoke:      true,
+	MsgTurnPrompt:          true,
+	MsgTurnCancel:          true,
+	MsgWakeControl:         true,
+	MsgPermissionResponse:  true,
+	MsgTurnEvent:           true,
+	MsgPermissionRequest:   true,
+	MsgBotState:            true,
+	MsgScheduleReport:      true,
+	MsgSyncPush:            true,
+	MsgSyncPull:            true,
+	MsgSyncPullResult:      true,
+	MsgSyncAck:             true,
+	MsgPing:                true,
+	MsgPong:                true,
+	MsgMemoryRequest:       true,
+	MsgMemoryResponse:      true,
+	MsgWakeHistoryRequest:  true,
+	MsgWakeHistoryResponse: true,
 }
 
 // IsKnownType 判断消息类型是否在协议白名单内。

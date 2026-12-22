@@ -17,6 +17,9 @@ import { isModelSettingsPath } from '@/features/llm-config/modelSettings'
 import { NodesSettingsDialog } from '@/features/v2-nodes/NodesSettingsDialog'
 import { MemorySettingsDialog } from '@/features/memory/MemorySettingsDialog'
 import { isMemorySettingsPath } from '@/features/memory/memoryModel'
+import { TaskHistoryDialog } from '@/features/tasks/TaskHistoryDialog'
+import { isTasksPath, tasksPathForRun, tasksRunIdFromSearch } from '@/features/tasks/taskHistoryModel'
+import { useTaskFailureWatcher } from '@/features/tasks/useTaskFailureWatcher'
 import { isNodesSettingsPath } from '@/features/v2-nodes/nodeModel'
 import { setOpenPluginViewHandler } from './openPluginView'
 import { redirectToLogin } from '@/shared/loginRedirect'
@@ -197,6 +200,20 @@ export function AutoAIHostApp() {
     if (isMemorySettingsPath(window.location.pathname)) window.history.replaceState(null, '', '/')
   }, [])
   const openMemorySettings = useCallback(() => setMemorySettingsOpen(true), [])
+  const [taskHistoryOpen, setTaskHistoryOpen] = useState(() => isTasksPath(window.location.pathname))
+  const [taskHighlightRun, setTaskHighlightRun] = useState(() =>
+    isTasksPath(window.location.pathname) ? tasksRunIdFromSearch(window.location.search) : '',
+  )
+  const closeTaskHistory = useCallback(() => {
+    setTaskHistoryOpen(false)
+    if (isTasksPath(window.location.pathname)) window.history.replaceState(null, '', '/')
+  }, [])
+  const openTaskHistory = useCallback((runId?: string) => {
+    setTaskHighlightRun(String(runId || '').trim())
+    setTaskHistoryOpen(true)
+    window.history.replaceState(null, '', tasksPathForRun(runId))
+  }, [])
+  useTaskFailureWatcher(Boolean(chat.loggedIn), openTaskHistory)
   const [onboardingDismissed, dismissOnboarding] = useDismissibleFlag('autobot.onboarding.dismissed')
   const [localLoginNoticeDismissed, dismissLocalLoginNotice] = useDismissibleFlag(
     LOCAL_LOGIN_NOTICE_DISMISS_KEY,
@@ -988,6 +1005,7 @@ export function AutoAIHostApp() {
         onOpenModelSettings={openModelSettings}
         onOpenNodesSettings={openNodesSettings}
         onOpenMemorySettings={openMemorySettings}
+        onOpenTaskHistory={() => openTaskHistory()}
         onOpenHelp={openHelp}
       />
       </div>
@@ -1155,6 +1173,11 @@ export function AutoAIHostApp() {
       <ModelSettingsDialog open={modelSettingsOpen} onClose={closeModelSettings} />
       <NodesSettingsDialog open={nodesSettingsOpen} onClose={closeNodesSettings} />
       <MemorySettingsDialog open={memorySettingsOpen} onClose={closeMemorySettings} />
+      <TaskHistoryDialog
+        open={taskHistoryOpen}
+        onClose={closeTaskHistory}
+        highlightRunId={taskHighlightRun}
+      />
     </div>
   )
 }

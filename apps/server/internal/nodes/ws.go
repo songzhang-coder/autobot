@@ -504,6 +504,9 @@ func (m *Module) readLoop(wc *wsConn, nodeID string) {
 			ctx, cancel := dbCtx()
 			m.handlePermissionResponseFrame(ctx, nodeID, env)
 			cancel()
+		case v2proto.MsgWakeHistoryResponse:
+			// R11：runtime 对网关任务历史查询的响应（live-only，按 requestId 唤醒等待者）。
+			m.deliverWakeHistoryResponse(nodeID, env)
 		case v2proto.MsgMemoryResponse:
 			// R9：runtime 对网关代理记忆请求的响应（live-only，按 requestId 唤醒等待者）。
 			m.deliverMemoryResponse(nodeID, env)
