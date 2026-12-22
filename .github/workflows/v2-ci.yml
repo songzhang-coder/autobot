@@ -172,9 +172,12 @@ jobs:
       - name: Build CLI binary
         working-directory: apps/runtime
         run: cargo build --bin autoai-runtime --features headless,v2-bot,v2-node
-      # 已知断言：--v2-init 生成模板；--v2-check-config exit 0；--v2-status --json schemaVersion=0。
+      # 已知断言：--v2-init 生成模板；--v2-check-config exit 0（需 apiKey 已配置，故 smoke 内注入测试用
+      # OPENAI_API_KEY，与真实 key 无关）；--v2-status --json schemaVersion=0（未初始化库）。
       - name: CLI smoke (--v2-init / --v2-check-config / --v2-status)
         working-directory: apps/runtime
+        env:
+          OPENAI_API_KEY: ci-test-key-not-a-secret
         run: |
           set -euo pipefail
           bin="./target/debug/autoai-runtime.exe"
