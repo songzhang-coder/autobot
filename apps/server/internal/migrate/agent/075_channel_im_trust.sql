@@ -3,8 +3,10 @@ SET search_path TO agent;
 -- v2 / R12（O2a）：第一方 IM 通道信任链（配对码 + 白名单 + 入站幂等 + 审计）。
 -- 只新增表/索引，可重复执行；不改任何既有表，旧代码不读新表，回滚无害。
 --
--- 隐私口径：sender 与外部 messageId **只存哈希**（sha256 前 32 hex），不存原值；
--- 审计表只记 channel / bot / 哈希 / outcome / 原因码，**不存正文**。
+-- 隐私口径（逐表）：
+--   * channel_im_senders：只存 sender 哈希（sha256 前 32 hex），不存 senderId 原文；
+--   * channel_im_messages：message_id 保存外部 messageId 原文，仅作内部去重键，不对外展示、不进审计；
+--   * channel_im_audit：只存 sender/message 哈希、outcome 与原因码，不存正文或原始 id。
 
 -- 每个 bot 的发送者状态机：pending（已发配对码）→ allowed（owner 批准）→ blocked（撤销）。
 CREATE TABLE IF NOT EXISTS channel_im_senders (
@@ -33,7 +35,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_channel_im_senders_pairing
 CREATE TABLE IF NOT EXISTS channel_im_messages (
 	channel     TEXT NOT NULL,
 	bot_id      TEXT NOT NULL,
-	message_id  TEXT NOT NULL,                                          -- 外部 messageId（内部去重键；不对外展示）
+	message_id  TEXT NOT NULL,                                          -- 外部 messageId 原文（仅内部去重键；不对外展示、不进审计）
 	sender_hash TEXT NOT NULL,
 	status      TEXT NOT NULL DEFAULT 'accepted',                        -- accepted | dispatched | rate_limited | failed
 	run_id      TEXT NOT NULL DEFAULT '',
