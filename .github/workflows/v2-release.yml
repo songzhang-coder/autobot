@@ -372,11 +372,28 @@ jobs:
           fi
           gh api "repos/${{ github.repository }}/releases/tags/$TAG" > /tmp/release.json
           jq -e '.prerelease == true and .draft == false' /tmp/release.json
+          VERSION='${{ needs.meta.outputs.version }}'
           COUNT="$(jq '.assets | length' /tmp/release.json)"
           echo "release $TAG assets=$COUNT"
-          if [ "$COUNT" -lt 15 ]; then
-            echo "expected >= 15 assets, got $COUNT" >&2
+          # v2 Release 资产 = 13 件：server 1 + web 1 + SHA256SUMS 1 + 5 平台 runtime + 5 份 .json。
+          # 与 main 的 15 件差 2：v2 不产出 image tar.gz 与 .sha256（镜像只推 GHCR）。
+          if [ "$COUNT" -lt 13 ]; then
+            echo "expected >= 13 assets, got $COUNT" >&2
             jq -r '.assets[].name' /tmp/release.json >&2
             exit 1
           fi
+          # 逐个断言必需资产名（含 5 平台 runtime 与各自 .json 清单），避免「数量够但缺件」。
+          for want in \
+            autobot-server-linux-x64 \
+            "autobot-web-${VERSION}.tar.gz" \
+            SHA256SUMS.txt \
+            autoai-runtime-linux-x64 autoai-runtime-linux-x64.json \
+            autoai-runtime-linux-arm64 autoai-runtime-linux-arm64.json \
+            autoai-runtime-darwin-x64 autoai-runtime-darwin-x64.json \
+            autoai-runtime-darwin-arm64 autoai-runtime-darwin-arm64.json \
+            autoai-runtime-windows-x64.exe autoai-runtime-windows-x64.exe.json; do
+            jq -e --arg n "$want" '.assets | map(.name) | index($n) != null' /tmp/release.json >/dev/null \
+              || { echo "missing release asset: $want" >&2; jq -r '.assets[].name' /tmp/release.json >&2; exit 1; }
+          done
+          echo "all expected assets present (13)"
           jq -r '.assets[].name' /tmp/release.json | sort | sed -n '1,40p'
