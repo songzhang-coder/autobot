@@ -259,8 +259,8 @@ fn c4_migrates_v1_database_to_v2() {
         .expect("insert legacy bot");
     }
     let db = Db::open(db_path.to_string_lossy().as_ref()).expect("open and migrate");
-    assert_eq!(SCHEMA_VERSION, 11);
-    assert_eq!(db.schema_version().expect("schema version"), 11);
+    assert_eq!(SCHEMA_VERSION, 12);
+    assert_eq!(db.schema_version().expect("schema version"), 12);
     let legacy = db.get_bot("legacy").expect("get bot").expect("legacy row");
     assert_eq!(legacy.name, "old bot");
     assert_eq!(legacy.source, "local");
@@ -272,7 +272,7 @@ fn c4_migrates_v1_database_to_v2() {
     drop(db);
     // 再次打开不应重复执行迁移。
     let again = Db::open(db_path.to_string_lossy().as_ref()).expect("reopen");
-    assert_eq!(again.schema_version().expect("schema version"), 11);
+    assert_eq!(again.schema_version().expect("schema version"), 12);
     drop(again);
     cleanup(&db_path);
 }

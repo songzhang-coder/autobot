@@ -17,6 +17,12 @@
 | `autoai-runtime --v2-sessions [--bot ID] [--json] [--config PATH]` | 会话列表（只读 DB，不建库） | 0/1/2 |
 | `autoai-runtime --v2-memory list\|search\|add\|forget\|export [--bot ID] [--layer L] [--limit N] [--json] [--key K --content TEXT --source S --provenance P] --config PATH` | 三层记忆（profile / projects / episodic）的列出/检索/写入/忘记/导出；只读子命令不建库 | 0/1/2 |
 | `autoai-runtime --v2-usage [--bot ID] [--json] [--day N\|--month N] [--config PATH]` | token 用量 / 估算费用 / 预算使用率（只读 DB，不建库；N=向前偏移，0=今天/本月） | 0/1/2 |
+| `autoai-runtime --v2-runs [--bot ID] [--json] [--limit N] --config PATH` | 列出 `wake_runs`（含 trigger/eventId/rerunOf） | 0/1/2 |
+| `autoai-runtime --v2-events [--bot ID] [--status S] [--json] [--limit N] --config PATH` | 查看事件/重跑队列 `wake_queue` | 0/1/2 |
+| `autoai-runtime --v2-pause --bot ID [--reason TEXT] --config PATH` | 暂停 bot（新事件入队、定时唤醒跳过） | 0/1/2 |
+| `autoai-runtime --v2-resume --bot ID --config PATH` | 恢复 bot | 0/1/2 |
+| `autoai-runtime --v2-rerun --wake-id ID --config PATH` | 按原 `trigger_text` 入队重跑 | 0/1/2 |
+| `autoai-runtime --v2-wake-once --config PATH` | 单次执行到期唤醒 + 队列 drain | 0/1 |
 | `--v2-log-json`（可与其他 v2 命令同用） | 唤醒日志输出单行 JSON（等价 `v2bot.logJson=true`） | — |
 
 ## 2. `--v2-status`
@@ -774,3 +780,12 @@ v2 runtime 在每次模型调用完成后，把响应里的 `usage` 记录到本
 
 - runtime 集成测试 `apps/runtime/tests/v2bot_sandbox.rs`：s1 探测矩阵/优先级、s2 auto 降级/拒绝、s3 显式模式、s4 argv 构造、s5 仅 Landlock 降级计划、s6 配置解析、s7 宿主只读稳定探测、s8 真实 Landlock 子进程（tmp 内外写对比）、s9 exec_tool 拒绝/降级端到端、s10 三命令 CLI 输出。
 - 回滚：把 `tools.exec.sandbox.mode` 设回 `off`（默认）即恢复旧行为；`permissionPolicy` 默认值未被修改；schema 仍为 v11，未升版本号、未打 tag。
+## 16. 签名 webhook 与唤醒控制（O4a / R10）
+
+网关侧 `WS_V2_WEBHOOK=1` 开启签名 webhook（`POST /api/v2/webhooks/{botId}`，HMAC-SHA256 +
+±300s 时间戳窗口 + 幂等键 + 重放拒绝 + 每 bot 限流），以及 `POST /api/v2/webhook-hooks`（建/轮换
+secret，明文只返回一次）、`GET/PATCH /api/v2/webhook-hooks/{botId}`、`POST /api/v2/webhook-deliveries/flush`、
+`POST /api/v2/wake-controls`；完整签名算法、请求头、错误码与 `wake.control` 帧见
+[`docs/v2.md`(v2.md) §30。runtime 本地 schema v12 新增 `wake_runs.event_id/rerun_of/trigger_text`、
+`wake_queue` 与 `bot_pauses`，CLI 见上方命令速查；暂停中的 bot 收到事件只入队，`--v2-resume` 后由
+`--v2-wake-once` 或 daemon 的队列 drain 执行，重跑通过 `--v2-rerun --wake-id` 入队。

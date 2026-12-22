@@ -118,7 +118,7 @@ fn s1_status_empty_db_json_and_text() {
     );
     assert_no_secrets(&stdout);
     let report: Value = serde_json::from_str(stdout.trim()).expect("json status");
-    assert_eq!(report["schemaVersion"], 11, "{report}");
+    assert_eq!(report["schemaVersion"], 12, "{report}");
     assert_eq!(report["dbPath"], db_path.to_string_lossy().as_ref());
     assert_eq!(report["configSource"], cfg_path.to_string_lossy().as_ref());
     assert_eq!(report["counts"]["sessions"], 0);
@@ -154,7 +154,7 @@ fn s1_status_empty_db_json_and_text() {
     );
     assert_no_secrets(&text);
     for want in [
-        "schemaVersion=11",
+        "schemaVersion=12",
         "counts: sessions=0 messages=0 outbox=0 wakeRuns=0",
         "bots: 0",
         "outbox: pending=0 sent=0 failed=0",
@@ -216,7 +216,9 @@ fn s2_status_counts_next_wake_and_recent_wake_runs() {
             let started = now - (12 - i);
             let wake_id = format!("w-{i:02}");
             assert!(db
-                .claim_wake_attempt(&wake_id, "b1", &session, "cron", started, 1, started)
+                .claim_wake_attempt(
+                    &wake_id, "b1", &session, "cron", started, 1, started, None, None, None
+                )
                 .expect("claim"));
             if i == 11 {
                 db.finish_wake_with_error(&wake_id, "failed", Some("boom"), started + 1)
@@ -245,7 +247,7 @@ fn s2_status_counts_next_wake_and_recent_wake_runs() {
     );
     assert_no_secrets(&stdout);
     let report: Value = serde_json::from_str(stdout.trim()).expect("json status");
-    assert_eq!(report["schemaVersion"], 11, "{report}");
+    assert_eq!(report["schemaVersion"], 12, "{report}");
     assert_eq!(report["counts"]["sessions"], 1);
     assert_eq!(report["counts"]["messages"], 2);
     assert_eq!(report["counts"]["outbox"], 4);
@@ -719,7 +721,7 @@ fn s7_metrics_text_contains_expected_metrics() {
         );
     }
     assert!(
-        stdout.contains("autobot_v2_runtime_schema_version 11"),
+        stdout.contains("autobot_v2_runtime_schema_version 12"),
         "{stdout}"
     );
     assert!(

@@ -30,6 +30,7 @@ import (
 	"autoai/agent/internal/runtimepkg"
 	"autoai/agent/internal/secretbox"
 	"autoai/agent/internal/session"
+	"autoai/agent/internal/webhook"
 
 	"github.com/gorilla/websocket"
 )
@@ -120,8 +121,15 @@ func main() {
 	deskMod.SetFleetHost(runtimeManager.LinuxHost())
 	deskMod.SetBuildVersion(version)
 	authMod.SetOnUserReady(deskMod.OnUserReady)
+	webhookMod := webhook.NewModule(webhook.Options{
+		Enabled:    cfg.V2Webhook,
+		WindowSec:  cfg.V2WebhookWindowSec,
+		RatePerMin: cfg.V2WebhookRatePerMin,
+	})
+	webhookMod.SetHub(nodesMod.Hub())
 	modules := []app.AppModule{
 		authMod,
+		webhookMod,
 		llmConfigMod,
 		nodesMod,
 		botsMod,

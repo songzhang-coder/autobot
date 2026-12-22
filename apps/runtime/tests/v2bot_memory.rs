@@ -119,8 +119,8 @@ fn stderr_of(out: &Output) -> String {
 #[test]
 fn m1_three_layers_write_read_and_fts_present() {
     let db = Db::open_in_memory().expect("open db");
-    assert_eq!(SCHEMA_VERSION, 11);
-    assert_eq!(db.schema_version().unwrap(), 11);
+    assert_eq!(SCHEMA_VERSION, 12);
+    assert_eq!(db.schema_version().unwrap(), 12);
 
     let profile = memory::add(
         &db,
@@ -427,7 +427,7 @@ fn m5_integrity_check_and_wal_on_file_db() {
         assert_eq!(diag.fts_rows, 3);
     }
     let reopened = Db::open(&path_str).expect("reopen");
-    assert_eq!(reopened.schema_version().unwrap(), 11);
+    assert_eq!(reopened.schema_version().unwrap(), 12);
     assert!(memory::diagnose(&reopened).unwrap().integrity_ok);
     drop(reopened);
     let _ = std::fs::remove_file(&path);
@@ -446,7 +446,7 @@ fn m6_schema_v9_migrates_to_v10_and_backup_replay_keeps_data() {
     let path_str = path.to_string_lossy().to_string();
     {
         let db = Db::open(&path_str).expect("open & migrate");
-        assert_eq!(db.schema_version().unwrap(), 11);
+        assert_eq!(db.schema_version().unwrap(), 12);
         // 旧数据完整可读。
         let bot = db.get_bot("bot-legacy").expect("get bot").expect("bot row");
         assert_eq!(bot.name, "旧 bot");
@@ -481,7 +481,7 @@ fn m6_schema_v9_migrates_to_v10_and_backup_replay_keeps_data() {
     let replay_str = replay.to_string_lossy().to_string();
     {
         let db = Db::open(&replay_str).expect("reopen backup");
-        assert_eq!(db.schema_version().unwrap(), 11);
+        assert_eq!(db.schema_version().unwrap(), 12);
         assert_eq!(db.get_bot("bot-legacy").unwrap().unwrap().name, "旧 bot");
         assert_eq!(db.list_sessions(None, 10).unwrap().len(), 1);
         assert!(memory::list(&db, &MemoryFilter::default(), 10)
@@ -730,9 +730,9 @@ fn m9_readonly_subcommand_on_v9_db_hints_migration_and_keeps_schema() {
     assert_eq!(out.status.code(), Some(1), "stderr={}", stderr_of(&out));
     let err = stderr_of(&out);
     assert!(err.contains("schema"), "{err}");
-    assert!(err.contains("9") && err.contains("11"), "{err}");
+    assert!(err.contains("9") && err.contains("12"), "{err}");
 
-    // 只读子命令不应把库迁移到当前版本（v11）。
+    // 只读子命令不应把库迁移到当前版本（v12）。
     let conn = rusqlite::Connection::open(&db_s).expect("raw reopen");
     let ver: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
@@ -740,7 +740,7 @@ fn m9_readonly_subcommand_on_v9_db_hints_migration_and_keeps_schema() {
     assert_eq!(ver, 9, "只读子命令不应改写 schema 版本");
     drop(conn);
 
-    // 写子命令会迁移：add 之后版本变 11 且旧数据仍在。
+    // 写子命令会迁移：add 之后版本变 12 且旧数据仍在。
     let out = run_cli(&[
         "--v2-memory",
         "add",
@@ -757,7 +757,7 @@ fn m9_readonly_subcommand_on_v9_db_hints_migration_and_keeps_schema() {
     ]);
     assert_eq!(out.status.code(), Some(0), "stderr={}", stderr_of(&out));
     let db = Db::open(&db_s).expect("open migrated");
-    assert_eq!(db.schema_version().unwrap(), 11);
+    assert_eq!(db.schema_version().unwrap(), 12);
     assert_eq!(db.get_bot("bot-legacy").unwrap().unwrap().name, "旧 bot");
     assert_eq!(
         memory::list(&db, &MemoryFilter::default(), 10)
