@@ -40,6 +40,8 @@ Each bot has its own duty, primary and subtask models, workspace and session own
 - **Open and hackable**: MIT licensed; server, web, runtime and Flutter client in one repo with CI for Go, web, Rust and Flutter.
 
 > New here? Start with the **[5-minute quickstart](docs/quickstart.en.md)**: start the service → configure a model → add your machine → create an assistant → send the first message.
+>
+> Want to prefill an assistant from the left-rail **从模板开始 (Start from template)** dialog (daily briefing / web price watch / GitHub watch)? See **[docs/templates.md](docs/templates.md)** (中文) for template fields, required tool permissions and capability boundaries.
 
 ---
 
