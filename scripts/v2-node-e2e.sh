@@ -58,6 +58,8 @@ FAIL=0
 GW_PID=""
 GW_OFF_PID=""
 M46_GW_PID=""
+M47_GW_PID=""
+M47_LISTEN_PID=""
 NODE_PID=""
 LEGACY_PID=""
 LEGACY2_PID=""
@@ -98,6 +100,8 @@ cleanup() {
   kill_pid "$GW_PID"
   kill_pid "$GW_OFF_PID"
   kill_pid "$M46_GW_PID"
+  kill_pid "$M47_GW_PID"
+  kill_pid "$M47_LISTEN_PID"
   kill_pid "$MOCK_PID"
   # 兜底：任何 cmdline 仍引用本次临时工作目录的进程（含被杀子 shell 的孤儿）一并清理。
   for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -339,6 +343,7 @@ class Handler(BaseHTTPRequestHandler):
             ("perm_deny", "perm-deny-marker"),
             ("perm_timeout", "perm-timeout-marker"),
             ("perm_nobrowser", "perm-nobrowser-marker"),
+            ("relayfail", "relay-fail-marker"),
         ):
             if needle in text:
                 markers.append(name)
@@ -391,6 +396,17 @@ class Handler(BaseHTTPRequestHandler):
             while not os.path.exists(RELEASE) and time.time() < deadline:
                 time.sleep(0.2)
             record({"event": "slow_released", "n": n, "released": os.path.exists(RELEASE)})
+        if "relayfail" in markers:
+            # M4.7：渠道 relay 失败场景（mock 上游 500 → runtime terminal failed）。
+            err_body = json.dumps(
+                {"error": {"message": "mock upstream failure", "type": "server_error"}}
+            ).encode()
+            self.send_response(500)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(err_body)))
+            self.end_headers()
+            self.wfile.write(err_body)
+            return
         reply = {
             "id": f"chatcmpl-e2e-{n}",
             "object": "chat.completion",
@@ -2471,6 +2487,530 @@ check "M4.6 token 清扫不影响其它节点连接（正向节点仍 online）"
 check "M4.6 网关无 panic/FATAL 日志" bash -c '! grep -Eqi "panic|FATAL" "$0"' "$M46_GW_LOG"
 kill_pid "$M46_GW_PID"; M46_GW_PID=""
 if wait_for 15 port_closed "$GW_OFF_PORT"; then ok "M4.6 网关已停止并释放端口 $GW_OFF_PORT（供 §12 反向开关复用）"; else bad "M4.6 网关未释放端口 $GW_OFF_PORT"; fi
+
+# ---------- 11.7 M4.7 IM / 渠道 ingress 经网关转 v2 节点（PG 073） ----------
+# 入口为真实路由 POST /api/channel/ingress（单数 channel）：channel=web 属于用户 UI 通道（不校验插件、不包装）。
+# 覆盖：在线完整链路（turn.prompt{trigger:"channel"} → mock LLM → channel.reply + 会话事件 + bot_im）、
+#       同 attrs.messageId 重复入站幂等（不重复调 mock）、节点离线入队重连补发、
+#       terminal 失败推 error 回复（安全短码、无内部错误串）、WS_V2_CHANNEL_TIMEOUT_SEC=2 超时 sweeper。
+M47_CHECKS="$EVIDENCE_DIR/checks"
+M47_WS_JSON="$M47_CHECKS/m47-browser-ws.jsonl"
+M47_WS_READY="$WORK/m47-ws.ready"
+M47_WS_STOP="$WORK/m47-ws.stop"
+M47_WS_STDERR="$M47_CHECKS/m47-browser-ws-stderr.txt"
+: > "$M47_WS_JSON"; : > "$M47_WS_STDERR"; rm -f "$M47_WS_READY" "$M47_WS_STOP"
+
+M47_IDX="$(pg_sql "SELECT count(*) FROM pg_indexes WHERE schemaname='agent' AND tablename='v2_channel_messages' AND indexname='idx_v2_channel_messages_session'")"
+check "M4.7 迁移 073 建表 v2_channel_messages 与索引 idx_v2_channel_messages_session" test "$M47_IDX" = "1"
+M47_COLS="$(pg_sql "SELECT count(*) FROM information_schema.columns WHERE table_schema='agent' AND table_name='v2_channel_messages'")"
+check "M4.7 v2_channel_messages 列数=11（PG 073 DDL）" test "$M47_COLS" = "11"
+
+# 浏览器等价 WS 监听者：附着 sess-e2e-1 并把每一帧追加到 JSONL（只用于断言 channel.reply，不打印凭据）。
+cat > "$WORK/m47_ws_listen.py" <<'PY'
+#!/usr/bin/env python3
+"""M4.7 浏览器等价 WS 监听者：listen 会话并把收到的帧追加到 JSONL，直到 stop 文件出现。"""
+import base64
+import json
+import os
+import socket
+import struct
+import sys
+import time
+
+port = int(sys.argv[1])
+jar = sys.argv[2]
+session = sys.argv[3]
+out_path = sys.argv[4]
+ready_path = sys.argv[5]
+stop_path = sys.argv[6]
+CRLF = "\r\n"
+
+
+def record(env):
+    with open(out_path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(env, ensure_ascii=False) + "\n")
+
+
+cookies = []
+for raw in open(jar, encoding="utf-8"):
+    line = raw.rstrip("\r\n")
+    if line.startswith("#HttpOnly_"):
+        line = line[len("#HttpOnly_"):]
+    elif line.startswith("#") or not line.strip():
+        continue
+    parts = line.split("\t")
+    if len(parts) >= 7:
+        cookies.append(parts[5] + "=" + parts[6])
+assert cookies, "login cookie jar empty"
+
+
+class WS:
+    def __init__(self):
+        self.pending = bytearray()
+        self.sock = socket.create_connection(("127.0.0.1", port), timeout=10)
+        key = base64.b64encode(os.urandom(16)).decode()
+        req = CRLF.join([
+            "GET /ws?userId=local&channel=web HTTP/1.1",
+            "Host: 127.0.0.1:%d" % port,
+            "Origin: http://127.0.0.1:%d" % port,
+            "Upgrade: websocket",
+            "Connection: Upgrade",
+            "Sec-WebSocket-Key: " + key,
+            "Sec-WebSocket-Version: 13",
+            "Cookie: " + "; ".join(cookies),
+            "",
+            "",
+        ])
+        self.sock.sendall(req.encode())
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise AssertionError("ws handshake closed")
+            buf += chunk
+        head, rest = buf.split(b"\r\n\r\n", 1)
+        assert head.startswith(b"HTTP/1.1 101"), head[:160]
+        self.pending.extend(rest)
+
+    def _read(self, n, deadline):
+        while len(self.pending) < n:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                raise socket.timeout("deadline")
+            self.sock.settimeout(remaining)
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise EOFError("ws closed")
+            self.pending.extend(chunk)
+        out = bytes(self.pending[:n])
+        del self.pending[:n]
+        return out
+
+    def _send_frame(self, opcode, data):
+        header = bytearray([0x80 | opcode])
+        if len(data) < 126:
+            header.append(0x80 | len(data))
+        elif len(data) < 65536:
+            header.append(0x80 | 126)
+            header.extend(struct.pack("!H", len(data)))
+        else:
+            header.append(0x80 | 127)
+            header.extend(struct.pack("!Q", len(data)))
+        mask = os.urandom(4)
+        header.extend(mask)
+        self.sock.sendall(bytes(header) + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+    def send_json(self, obj):
+        self._send_frame(0x1, json.dumps(obj, separators=(",", ":")).encode())
+
+    def recv(self, timeout):
+        deadline = time.time() + timeout
+        while True:
+            b1, b2 = self._read(2, deadline)
+            opcode = b1 & 0x0F
+            n = b2 & 0x7F
+            masked = bool(b2 & 0x80)
+            if n == 126:
+                n = struct.unpack("!H", self._read(2, deadline))[0]
+            elif n == 127:
+                n = struct.unpack("!Q", self._read(8, deadline))[0]
+            mask = self._read(4, deadline) if masked else b""
+            data = self._read(n, deadline)
+            if masked:
+                data = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+            if opcode == 1:
+                return json.loads(data.decode())
+            if opcode == 8:
+                raise EOFError("server closed ws")
+            if opcode == 9:
+                self._send_frame(0xA, data)
+                continue
+            if opcode == 0xA:
+                continue
+
+
+ws = WS()
+ws.send_json({"type": "listen", "sessionId": session})
+deadline = time.time() + 20
+while time.time() < deadline:
+    try:
+        env = ws.recv(min(0.5, max(0.05, deadline - time.time())))
+    except socket.timeout:
+        continue
+    record(env)
+    if env.get("type") == "session.ready" and env.get("sessionId") == session:
+        break
+else:
+    sys.exit(1)
+with open(ready_path, "w", encoding="utf-8") as f:
+    f.write("ready\n")
+deadline = time.time() + 300
+while time.time() < deadline and not os.path.exists(stop_path):
+    try:
+        env = ws.recv(0.5)
+    except socket.timeout:
+        continue
+    except EOFError:
+        break
+    record(env)
+try:
+    ws.sock.close()
+except OSError:
+    pass
+PY
+python3 "$WORK/m47_ws_listen.py" "$GW_PORT" "$WORK/cookie-$GW_PORT.jar" "sess-e2e-1" \
+  "$M47_WS_JSON" "$M47_WS_READY" "$M47_WS_STOP" > /dev/null 2>>"$M47_WS_STDERR" &
+M47_LISTEN_PID=$!
+if wait_for 25 test -f "$M47_WS_READY"; then
+  ok "M4.7 浏览器等价 WS 监听者附着会话 sess-e2e-1（listen → session.ready）"
+else
+  bad "M4.7 WS 监听者未就绪（见 checks/m47-browser-ws-stderr.txt）"
+fi
+
+m47_wait_status() { # m47_wait_status <channel_message_id> <status> [timeout_sec]
+  local id="$1" want="$2" sec="${3:-40}"
+  local deadline=$(( $(date +%s) + sec ))
+  while [ "$(date +%s)" -le "$deadline" ]; do
+    [ "$(pg_sql "SELECT status FROM agent.v2_channel_messages WHERE channel_message_id='$id'")" = "$want" ] && return 0
+    sleep 0.3
+  done
+  return 1
+}
+m47_ws_has_reply() { # m47_ws_has_reply <kind> <text>
+  python3 - "$M47_WS_JSON" "$1" "$2" <<'PY'
+import json, sys
+path, kind, text = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    lines = open(path, encoding="utf-8").read().splitlines()
+except OSError:
+    sys.exit(1)
+for line in lines:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        e = json.loads(line)
+    except Exception:
+        continue
+    if e.get("type") == "channel.reply":
+        d = e.get("data") or {}
+        if d.get("kind") == kind and d.get("text") == text:
+            sys.exit(0)
+sys.exit(1)
+PY
+}
+m47_ws_reply_count() { # m47_ws_reply_count <kind> <text>
+  python3 - "$M47_WS_JSON" "$1" "$2" <<'PY'
+import json, sys
+path, kind, text = sys.argv[1], sys.argv[2], sys.argv[3]
+n = 0
+try:
+    lines = open(path, encoding="utf-8").read().splitlines()
+except OSError:
+    lines = []
+for line in lines:
+    line = line.strip()
+    if not line:
+        continue
+    try:
+        e = json.loads(line)
+    except Exception:
+        continue
+    if e.get("type") == "channel.reply":
+        d = e.get("data") or {}
+        if d.get("kind") == kind and d.get("text") == text:
+            n += 1
+print(n)
+PY
+}
+node_offline() {
+  gw_api "$GW_PORT" GET "/api/runtime/nodes/$NODE_UUID" \
+    | jq -e '.ok == true and .data.online == false' >/dev/null 2>&1
+}
+
+# --- A. 在线完整链路 ---
+M47_MSG1="m47-relay-1"
+M47_IN_ID1="web:$M47_MSG1"
+M47_KEY1="im:web:bot-e2e:$M47_MSG1"
+M47_MOCK1_BEFORE="$(jq -s 'map(select(.event=="request")) | length' "$MOCK_LOG")"
+printf '{"channel":"web","botId":"bot-e2e","sessionId":"sess-e2e-1","text":"hello e2e marker m47 relay","attrs":{"messageId":"%s"}}' "$M47_MSG1" > "$WORK/req-m47-ingress1.json"
+gw_api "$GW_PORT" POST /api/channel/ingress "$WORK/req-m47-ingress1.json" > "$WORK/resp-m47-ingress1.json"
+check "M4.7 POST /api/channel/ingress 命中 relay 返回 ok + runId=$M47_KEY1" jq -e --arg k "$M47_KEY1" '.ok == true and .data.runId == $k' "$WORK/resp-m47-ingress1.json"
+if wait_for 40 m47_wait_status "$M47_IN_ID1" replied; then
+  ok "M4.7 在线入站经 v2 节点完成：in 行 status=replied"
+else
+  bad "M4.7 在线入站未在 40s 内 replied"
+fi
+if wait_for 15 prompt_acked "$M47_KEY1"; then
+  ok "M4.7 turn.prompt（idempotencyKey=$M47_KEY1）已 ack node_outbox"
+else
+  bad "M4.7 turn.prompt 未被 ack"
+fi
+M47_IN1_ROW="$(pg_sql "SELECT channel_type || '|' || bot_id || '|' || session_id || '|' || node_id || '|' || direction || '|' || status || '|' || idempotency_key || '|' || text FROM agent.v2_channel_messages WHERE channel_message_id='$M47_IN_ID1'")"
+check "M4.7 in 行字段/状态/idempotency_key 正确（web|bot-e2e|sess-e2e-1|$NODE_ID|in|replied|$M47_KEY1）" test "$M47_IN1_ROW" = "web|bot-e2e|sess-e2e-1|$NODE_ID|in|replied|$M47_KEY1|hello e2e marker m47 relay"
+M47_MOCK1_AFTER="$(jq -s 'map(select(.event=="request")) | length' "$MOCK_LOG")"
+M47_REPLY1="e2e-mock-reply-$((M47_MOCK1_BEFORE + 1))"
+check "M4.7 在线入站 relay 恰好触发 1 次 mock LLM 调用（$M47_MOCK1_BEFORE→$M47_MOCK1_AFTER）" test "$M47_MOCK1_AFTER" -eq "$((M47_MOCK1_BEFORE + 1))"
+check "M4.7 最新 mock 请求带 hello 标记（入站 text 送达 runtime）" jq -s -e 'map(select(.event=="request")) | last | (.markers | index("hello")) != null' "$MOCK_LOG"
+M47_OUT1_ROW="$(pg_sql "SELECT direction || '|' || status || '|' || idempotency_key || '|' || text FROM agent.v2_channel_messages WHERE channel_message_id='out:$M47_IN_ID1'")"
+check "M4.7 out 行 direction=out/status=replied/idempotency_key=...:out/text=最后 assistant 文本（$M47_REPLY1）" test "$M47_OUT1_ROW" = "out|replied|$M47_KEY1:out|$M47_REPLY1"
+M47_OUTBOX1="$(pg_sql "SELECT status || '|' || (payload_json::jsonb ->> 'trigger') FROM agent.node_outbox WHERE idempotency_key='$M47_KEY1'")"
+check "M4.7 node_outbox turn.prompt status=acked 且 payload.trigger=channel" test "$M47_OUTBOX1" = "acked|channel"
+M47_AUDIT1="$(pg_sql "SELECT (detail::jsonb->>'trigger') || '|' || (detail::jsonb->>'mode') FROM agent.node_audit WHERE event_type='turn.prompt' AND detail::jsonb->>'idempotencyKey'='$M47_KEY1' ORDER BY id ASC LIMIT 1")"
+check "M4.7 审计 turn.prompt trigger=channel mode=online" test "$M47_AUDIT1" = "channel|online"
+M47_RT_USER="$(rt_sql "SELECT content FROM messages WHERE session_id='sess-e2e-1' AND role='user' ORDER BY id DESC LIMIT 1" | jq -r '.[0].content // ""')"
+check "M4.7 channel=web 入站正文按原文进 turn.prompt（未被 <channel> 包装）" test "$M47_RT_USER" = "hello e2e marker m47 relay"
+if wait_for 15 m47_ws_has_reply text "$M47_REPLY1"; then
+  ok "M4.7 WS 监听者收到 channel.reply{kind:text,text=$M47_REPLY1}"
+else
+  bad "M4.7 WS 监听者未收到 channel.reply 文本回复"
+fi
+if python3 - "$M47_WS_JSON" "$M47_REPLY1" "$M47_CHECKS/m47-ws-reply-text.json" <<'PY'
+import json, sys
+path, want, out = sys.argv[1], sys.argv[2], sys.argv[3]
+frames = []
+for line in open(path, encoding="utf-8"):
+    line = line.strip()
+    if not line:
+        continue
+    e = json.loads(line)
+    if e.get("type") == "channel.reply":
+        d = e.get("data") or {}
+        if d.get("text") == want:
+            frames.append(e)
+assert len(frames) == 1, len(frames)
+e = frames[0]
+d = e["data"]
+assert d.get("kind") == "text", d
+assert d.get("sessionId") == "sess-e2e-1", d
+assert d.get("botId") == "bot-e2e", d
+assert d.get("channelType") == "web", d
+assert str(d.get("runId", "")).startswith("gw-"), d
+assert e.get("sessionId") == "sess-e2e-1", e
+json.dump(e, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+PY
+then
+  ok "M4.7 channel.reply 字段完整（kind=text/sessionId/botId/channelType/runId=gw-*）"
+else
+  bad "M4.7 channel.reply 字段不完整"
+fi
+gw_api "$GW_PORT" GET "/api/sessions/replay?sessionId=sess-e2e-1&compact=0" > "$M47_CHECKS/m47-session-replay-text.json"
+if python3 - "$M47_CHECKS/m47-session-replay-text.json" "$M47_REPLY1" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+want = sys.argv[2]
+assert doc.get("ok") is True, doc
+envs = doc["data"].get("envelopes") or []
+hits = [e for e in envs if e.get("type") == "channel.reply" and (e.get("data") or {}).get("kind") == "text" and (e.get("data") or {}).get("text") == want]
+assert len(hits) == 1, len(hits)
+assert hits[0].get("sessionId") == "sess-e2e-1", hits[0]
+PY
+then
+  ok "M4.7 GET /api/sessions/replay 会话事件可见 channel.reply 文本回复（1 条）"
+else
+  bad "M4.7 会话事件未见到 channel.reply 文本回复"
+fi
+gw_api "$GW_PORT" GET "/api/sessions/replay?sessionId=sess-e2e-1&compact=1&botIm=1&limit=200" > "$M47_CHECKS/m47-bot-im.json"
+if python3 - "$M47_CHECKS/m47-bot-im.json" "$M47_REPLY1" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+want = sys.argv[2]
+assert doc.get("ok") is True, doc
+data = doc["data"]
+assert data.get("source") == "bot_im" and data.get("botIm") is True, data
+msgs = data.get("messages") or []
+hits = [m for m in msgs if m.get("role") == "assistant" and m.get("type") == "text" and m.get("text") == want]
+assert len(hits) >= 1, [m.get("text") for m in msgs[-5:]]
+PY
+then
+  ok "M4.7 GET /api/sessions/replay?botIm=1 可见 bot_im_messages 物化的助手回复"
+else
+  bad "M4.7 bot_im 接口未见到助手回复"
+fi
+check "M4.7 bot_im_messages 表物化 1 条对应回复（channel.reply 经既有 MaterializeBotImFromEnvelope）" test "$(pg_sql "SELECT count(*) FROM agent.bot_im_messages WHERE session_id='sess-e2e-1' AND role='assistant' AND msg_type='text' AND text='$M47_REPLY1' AND id LIKE 'reply-text:%'")" = "1"
+
+# --- B. 重复入站幂等 ---
+M47_MOCK_DUP_BEFORE="$(jq -s 'map(select(.event=="request")) | length' "$MOCK_LOG")"
+gw_api "$GW_PORT" POST /api/channel/ingress "$WORK/req-m47-ingress1.json" > "$WORK/resp-m47-ingress1-dup.json"
+check "M4.7 重复 POST 同 attrs.messageId 返回既有 runId=$M47_KEY1" jq -e --arg k "$M47_KEY1" '.ok == true and .data.runId == $k' "$WORK/resp-m47-ingress1-dup.json"
+sleep 2
+M47_MOCK_DUP_AFTER="$(jq -s 'map(select(.event=="request")) | length' "$MOCK_LOG")"
+check "M4.7 重复入站未再次调用 mock LLM（$M47_MOCK_DUP_BEFORE→$M47_MOCK_DUP_AFTER）" test "$M47_MOCK_DUP_BEFORE" = "$M47_MOCK_DUP_AFTER"
+check "M4.7 重复入站未新增 v2_channel_messages 行（仍 2 行 in/out）" test "$(pg_sql "SELECT count(*) FROM agent.v2_channel_messages WHERE channel_message_id IN ('$M47_IN_ID1','out:$M47_IN_ID1')")" = "2"
+check "M4.7 重复入站未新增 node_outbox turn.prompt 行（仍 1 行）" test "$(pg_sql "SELECT count(*) FROM agent.node_outbox WHERE idempotency_key='$M47_KEY1'")" = "1"
+check "M4.7 重复入站未新增 turn.prompt 审计（仍 1 条）" test "$(pg_sql "SELECT count(*) FROM agent.node_audit WHERE event_type='turn.prompt' AND detail::jsonb->>'idempotencyKey'='$M47_KEY1'")" = "1"
+check "M4.7 重复入站未重复推送 channel.reply（WS text 帧仍 1 条）" test "$(m47_ws_reply_count text "$M47_REPLY1")" = "1"
+
+# --- C. 节点离线入队 + 重连补发 ---
+kill_pid "$NODE_PID"; NODE_PID=""
+if wait_for 15 node_offline; then
+  ok "M4.7 节点进程已停止且网关在线态 false（离线入队前置）"
+else
+  bad "M4.7 节点停止后仍显示 online"
+fi
+M47_MSG2="m47-relay-offline-1"
+M47_IN_ID2="web:$M47_MSG2"
+M47_KEY2="im:web:bot-e2e:$M47_MSG2"
+M47_MOCK2_BEFORE="$(jq -s 'map(select(.event=="request")) | length' "$MOCK_LOG")"
+printf '{"channel":"web","botId":"bot-e2e","sessionId":"sess-e2e-1","text":"offline queued e2e m47 relay","attrs":{"messageId":"%s"}}' "$M47_MSG2" > "$WORK/req-m47-ingress2.json"
+gw_api "$GW_PORT" POST /api/channel/ingress "$WORK/req-m47-ingress2.json" > "$WORK/resp-m47-ingress2.json"
+check "M4.7 节点离线时 POST ingress 仍返回 ok + runId=$M47_KEY2" jq -e --arg k "$M47_KEY2" '.ok == true and .data.runId == $k' "$WORK/resp-m47-ingress2.json"
+check "M4.7 离线入站 in 行 status=accepted（待节点重连）" test "$(pg_sql "SELECT status FROM agent.v2_channel_messages WHERE channel_message_id='$M47_IN_ID2'")" = "accepted"
+M47_OUTBOX2="$(pg_sql "SELECT status || '|' || (payload_json::jsonb ->> 'trigger') FROM agent.node_outbox WHERE idempotency_key='$M47_KEY2'")"
+check "M4.7 离线入站写入 node_outbox pending 且 payload.trigger=channel" test "$M47_OUTBOX2" = "pending|channel"
+check "M4.7 离线入站暂无 out 行" test "$(pg_sql "SELECT count(*) FROM agent.v2_channel_messages WHERE channel_message_id='out:$M47_IN_ID2'")" = "0"
+M47_AUDIT2="$(pg_sql "SELECT (detail::jsonb->>'mode') || '|' || (detail::jsonb->>'trigger') FROM agent.node_audit WHERE event_type='turn.prompt' AND detail::jsonb->>'idempotencyKey'='$M47_KEY2' ORDER BY id DESC LIMIT 1")"
+check "M4.7 离线入队审计 mode=queued trigger=channel" test "$M47_AUDIT2" = "queued|channel"
+runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-node --config "$WORK/runtime-config.json" >> "$NODE_LOG" 2>&1 &
+NODE_PID=$!
+if wait_for 30 node_online; then ok "M4.7 节点重启后重新 online（客户端重连）"; else bad "M4.7 节点重启后未 online"; fi
+if wait_for 45 m47_wait_status "$M47_IN_ID2" replied; then
+  ok "M4.7 重连补发 turn.prompt 后 in 行置 replied"
+else
+  bad "M4.7 离线入站重连后未 replied"
+fi
+if wait_for 15 prompt_acked "$M47_KEY2"; then
+  ok "M4.7 重连后 node_outbox turn.prompt 置 acked"
+else
+  bad "M4.7 重连后 prompt 未 ack"
+fi
+M47_MOCK2_AFTER="$(jq -s 'map(select(.event=="request")) | length' "$MOCK_LOG")"
+M47_REPLY2="e2e-mock-reply-$((M47_MOCK2_BEFORE + 1))"
+check "M4.7 重连后离线入站恰好补跑 1 次 mock（$M47_MOCK2_BEFORE→$M47_MOCK2_AFTER）" test "$M47_MOCK2_AFTER" -eq "$((M47_MOCK2_BEFORE + 1))"
+check "M4.7 重连后 out 行 replied 且文本=最后 assistant 回复（$M47_REPLY2）" test "$(pg_sql "SELECT direction || '|' || status || '|' || text FROM agent.v2_channel_messages WHERE channel_message_id='out:$M47_IN_ID2'")" = "out|replied|$M47_REPLY2"
+if wait_for 15 m47_ws_has_reply text "$M47_REPLY2"; then
+  ok "M4.7 重连补发完成后 WS 监听者收到 channel.reply{kind:text,text=$M47_REPLY2}"
+else
+  bad "M4.7 重连补发后 WS 未收到 channel.reply"
+fi
+check "M4.7 重连补发回复物化 bot_im_messages 1 条" test "$(pg_sql "SELECT count(*) FROM agent.bot_im_messages WHERE session_id='sess-e2e-1' AND role='assistant' AND text='$M47_REPLY2'")" = "1"
+
+# --- D. terminal 失败 → error 回复（安全短码、无内部串/密钥） ---
+M47_MSG3="m47-relay-fail-1"
+M47_IN_ID3="web:$M47_MSG3"
+M47_KEY3="im:web:bot-e2e:$M47_MSG3"
+M47_MOCK3_BEFORE="$(jq -s 'map(select(.event=="request")) | length' "$MOCK_LOG")"
+printf '{"channel":"web","botId":"bot-e2e","sessionId":"sess-e2e-1","text":"relay-fail-marker m47 mock failure","attrs":{"messageId":"%s"}}' "$M47_MSG3" > "$WORK/req-m47-ingress3.json"
+gw_api "$GW_PORT" POST /api/channel/ingress "$WORK/req-m47-ingress3.json" > "$WORK/resp-m47-ingress3.json"
+check "M4.7 失败场景 POST ingress 返回 ok + runId=$M47_KEY3" jq -e --arg k "$M47_KEY3" '.ok == true and .data.runId == $k' "$WORK/resp-m47-ingress3.json"
+if wait_for 40 m47_wait_status "$M47_IN_ID3" failed; then
+  ok "M4.7 mock LLM 失败 → turn.terminal failed → in 行置 failed"
+else
+  bad "M4.7 失败入站未在 40s 内 failed"
+fi
+check "M4.7 失败 out 行 status=failed 且 text=执行失败" test "$(pg_sql "SELECT direction || '|' || status || '|' || text FROM agent.v2_channel_messages WHERE channel_message_id='out:$M47_IN_ID3'")" = "out|failed|执行失败"
+if wait_for 15 m47_ws_has_reply error "执行失败"; then
+  ok "M4.7 失败时 WS 监听者收到 channel.reply{kind:error,text:执行失败}"
+else
+  bad "M4.7 失败时 WS 未收到 error 回复"
+fi
+if python3 - "$M47_WS_JSON" "$M47_CHECKS/m47-ws-reply-error.json" <<'PY'
+import json, re, sys
+path, out = sys.argv[1], sys.argv[2]
+hits = []
+for line in open(path, encoding="utf-8"):
+    line = line.strip()
+    if not line:
+        continue
+    e = json.loads(line)
+    if e.get("type") == "channel.reply":
+        d = e.get("data") or {}
+        if d.get("kind") == "error":
+            hits.append(e)
+assert len(hits) == 1, len(hits)
+e = hits[0]
+d = e["data"]
+assert d.get("text") == "执行失败", d
+assert d.get("code") == "failed", d
+assert re.fullmatch(r"[a-z0-9_-]{1,40}", d.get("code") or ""), d.get("code")
+for k in ("sessionId", "botId", "channelType", "runId"):
+    assert d.get(k), (k, d)
+raw = json.dumps(e, ensure_ascii=False)
+for bad in ("llm:", "curl", "e2e-fake", "fallback", "sk-", "nv1:", "nt_", "goroutine", "panic", "stack", "/tmp/", "/home/"):
+    assert bad not in raw, (bad, raw[:400])
+json.dump(e, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
+PY
+then
+  ok "M4.7 error 回复 code=failed（安全短码），无内部错误串/栈/密钥字段"
+else
+  bad "M4.7 error 回复字段或脱敏不合规"
+fi
+check "M4.7 失败场景触发 mock 1 次且最新请求带 relayfail 标记" jq -s -e --argjson n "$((M47_MOCK3_BEFORE + 1))" 'map(select(.event=="request")) as $r | (($r | length) == $n) and (($r[-1].markers | index("relayfail")) != null)' "$MOCK_LOG"
+gw_api "$GW_PORT" GET "/api/sessions/replay?sessionId=sess-e2e-1&compact=0" > "$M47_CHECKS/m47-session-replay-error.json"
+if python3 - "$M47_CHECKS/m47-session-replay-error.json" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+assert doc.get("ok") is True, doc
+envs = doc["data"].get("envelopes") or []
+hits = [e for e in envs if e.get("type") == "channel.reply" and (e.get("data") or {}).get("kind") == "error" and (e.get("data") or {}).get("text") == "执行失败" and (e.get("data") or {}).get("code") == "failed"]
+assert len(hits) == 1, len(hits)
+PY
+then
+  ok "M4.7 GET /api/sessions/replay 会话事件可见 error 回复（1 条，code=failed）"
+else
+  bad "M4.7 会话事件未见到 error 回复"
+fi
+
+# --- E. WS_V2_CHANNEL_TIMEOUT_SEC=2 超时 sweeper ---
+kill_pid "$NODE_PID"; NODE_PID=""
+if wait_for 15 node_offline; then ok "M4.7 超时 sweeper 验收前置：节点离线"; else bad "M4.7 超时验收前置失败：节点仍 online"; fi
+M47_SHORT_LOG="$EVIDENCE_DIR/gateway-m47-timeout.log"
+: > "$M47_SHORT_LOG"
+if port_closed "$GW_OFF_PORT"; then ok "M4.7 短超时网关端口 $GW_OFF_PORT 空闲"; else bad "M4.7 短超时网关端口 $GW_OFF_PORT 被占用"; fi
+start_gateway "$GW_OFF_PORT" 1 "$M47_SHORT_LOG" WS_V2_CHANNEL_TIMEOUT_SEC=2
+M47_GW_PID="$STARTED_PID"
+if wait_for 30 gateway_healthz "$GW_OFF_PORT"; then ok "M4.7 短超时网关（WS_V2_CHANNEL_TIMEOUT_SEC=2）已启动"; else bad "M4.7 短超时网关未就绪"; fi
+check "M4.7 短超时网关本地登录可用" login_gateway "$GW_OFF_PORT"
+M47_MSG4="m47-relay-timeout-1"
+M47_IN_ID4="web:$M47_MSG4"
+M47_KEY4="im:web:bot-e2e:$M47_MSG4"
+printf '{"channel":"web","botId":"bot-e2e","sessionId":"sess-e2e-1","text":"hello e2e marker m47 timeout","attrs":{"messageId":"%s"}}' "$M47_MSG4" > "$WORK/req-m47-ingress4.json"
+gw_api "$GW_OFF_PORT" POST /api/channel/ingress "$WORK/req-m47-ingress4.json" > "$WORK/resp-m47-ingress4.json"
+check "M4.7 超时场景 POST ingress 返回 ok + runId=$M47_KEY4" jq -e --arg k "$M47_KEY4" '.ok == true and .data.runId == $k' "$WORK/resp-m47-ingress4.json"
+check "M4.7 超时入站初始 in 行 accepted" test "$(pg_sql "SELECT status FROM agent.v2_channel_messages WHERE channel_message_id='$M47_IN_ID4'")" = "accepted"
+if wait_for 20 m47_wait_status "$M47_IN_ID4" expired; then
+  ok "M4.7 超过 WS_V2_CHANNEL_TIMEOUT_SEC=2 后 sweeper 把 in 行置 expired"
+else
+  bad "M4.7 入站超时未置 expired"
+fi
+check "M4.7 超时 out 行 status=expired 且 text=执行超时" test "$(pg_sql "SELECT direction || '|' || status || '|' || text FROM agent.v2_channel_messages WHERE channel_message_id='out:$M47_IN_ID4'")" = "out|expired|执行超时"
+M47_RUN4="$(pg_sql "SELECT payload_json::jsonb->>'runId' FROM agent.node_outbox WHERE idempotency_key='$M47_KEY4'")"
+check "M4.7 超时入站 node_outbox 有 runId（$M47_RUN4）" test -n "$M47_RUN4"
+check "M4.7 超时错误回复落 session_events（kind=error/code=timeout/text=执行超时/runId=$M47_RUN4）" test "$(pg_sql "SELECT count(*) FROM agent.session_events WHERE session_id='sess-e2e-1' AND event_type='channel.reply' AND payload_json::jsonb->'data'->>'kind'='error' AND payload_json::jsonb->'data'->>'code'='timeout' AND payload_json::jsonb->'data'->>'text'='执行超时' AND payload_json::jsonb->'data'->>'runId'='$M47_RUN4'")" = "1"
+M47_TIMEOUT_REPLY_BEFORE="$(pg_sql "SELECT count(*) FROM agent.session_events WHERE session_id='sess-e2e-1' AND event_type='channel.reply' AND payload_json::jsonb->'data'->>'code'='timeout' AND payload_json::jsonb->'data'->>'runId'='$M47_RUN4'")"
+kill_pid "$M47_GW_PID"; M47_GW_PID=""
+if wait_for 15 port_closed "$GW_OFF_PORT"; then ok "M4.7 短超时网关已停止并释放端口 $GW_OFF_PORT（供 §12 复用）"; else bad "M4.7 短超时网关未释放端口 $GW_OFF_PORT"; fi
+runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-node --config "$WORK/runtime-config.json" >> "$NODE_LOG" 2>&1 &
+NODE_PID=$!
+if wait_for 30 node_online; then ok "M4.7 节点再次重启并 online（恢复主网关正向节点）"; else bad "M4.7 节点再次重启后未 online"; fi
+if wait_for 30 prompt_acked "$M47_KEY4"; then ok "M4.7 超时入站 pending turn.prompt 重连后仍被补发并 ack"; else bad "M4.7 超时入站 prompt 重连后未 ack"; fi
+sleep 1
+check "M4.7 已超时入站后续终端到达也不重复推回复（in/out 仍 expired、timeout reply 仍 1 条）" test "$(pg_sql "SELECT (SELECT count(*) FROM agent.v2_channel_messages WHERE channel_message_id IN ('$M47_IN_ID4','out:$M47_IN_ID4') AND status='expired')::text || '|' || (SELECT count(*) FROM agent.session_events WHERE session_id='sess-e2e-1' AND event_type='channel.reply' AND payload_json::jsonb->'data'->>'code'='timeout' AND payload_json::jsonb->'data'->>'runId'='$M47_RUN4')::text")" = "2|$M47_TIMEOUT_REPLY_BEFORE"
+
+# --- F. 073 表汇总 + 监听者收尾 ---
+check "M4.7 073 表共 8 行（4 入站 + 4 出站）" test "$(pg_sql "SELECT count(*) FROM agent.v2_channel_messages WHERE channel_message_id LIKE 'web:m47-relay-%' OR channel_message_id LIKE 'out:web:m47-relay-%'")" = "8"
+check "M4.7 所有 relay turn.prompt payload.trigger=channel（4 条）" test "$(pg_sql "SELECT count(*) FROM agent.node_outbox WHERE kind='turn.prompt' AND idempotency_key LIKE 'im:web:bot-e2e:m47-relay-%' AND payload_json::jsonb->>'trigger'='channel'")" = "4"
+check "M4.7 审计 turn.prompt 4 条均 trigger=channel" test "$(pg_sql "SELECT count(*) FROM agent.node_audit WHERE event_type='turn.prompt' AND detail::jsonb->>'idempotencyKey' LIKE 'im:web:bot-e2e:m47-relay-%' AND detail::jsonb->>'trigger'='channel'")" = "4"
+pg_sql "SELECT channel_message_id, direction, status, bot_id, session_id, node_id, idempotency_key, text FROM agent.v2_channel_messages WHERE channel_message_id LIKE 'web:m47-relay-%' OR channel_message_id LIKE 'out:web:m47-relay-%' ORDER BY created_at ASC, channel_message_id ASC" > "$M47_CHECKS/m47-channel-messages.tsv"
+: > "$M47_WS_STOP"
+sleep 1
+kill_pid "$M47_LISTEN_PID"; M47_LISTEN_PID=""
+M47_WS_SUMMARY="$(python3 - "$M47_WS_JSON" <<'PY'
+import collections, json, sys
+c = collections.Counter()
+for line in open(sys.argv[1], encoding="utf-8"):
+    line = line.strip()
+    if not line:
+        continue
+    e = json.loads(line)
+    if e.get("type") == "channel.reply":
+        d = e.get("data") or {}
+        c[str(d.get("kind", ""))] += 1
+print(f"text={c['text']} error={c['error']} total={sum(c.values())}")
+PY
+)"
+check "M4.7 WS 监听者共收到 3 条 channel.reply（text=2, error=1，无重复）" test "$M47_WS_SUMMARY" = "text=2 error=1 total=3"
+check "M4.7 WS 监听者无异常退出（stderr 无 Traceback）" bash -c '! grep -q "Traceback" "$0"' "$M47_WS_STDERR"
 
 # ---------- 12. 旧 runtime /ws/device 回归 + 反向开关 WS_V2_NODE 未开启 ----------
 # 旧 runtime 已在 §11.1.5 启动并在线（供浏览器入口解析工作环境），这里只保留健康检查与收尾。

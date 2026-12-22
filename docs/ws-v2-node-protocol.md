@@ -70,6 +70,7 @@
 - `CAPABILITIES`（规范顺序）：`bot.host`、`bot.offline`、`provider.push`、`channel.relay`、`session.sync`。
 - `bot.host` 为必须能力；协商结果 = 双方都支持且在能力表内的项，按规范顺序输出；缺少 `bot.host` 返回 `missing_capability`（握手阶段回 `node.reject`）。
 - 未知能力位被忽略（便于前向兼容）。
+- **M4.7 决策（`channel.relay`）**：能力位保留在 `CAPABILITIES` 白名单中，但双端默认都不启用——网关 `ServerCapabilities` 默认仍是 `bot.host`/`provider.push`/`session.sync`，runtime `v2bot.node.features` 默认同（`docs/v2-node-fixtures/hello_ok.json` 不变）。渠道 ingress relay（§8 M4.7）完全由网关侧实现，不依赖 runtime 新增能力，`v=2` 与消息类型 22 种均不变；需要协商该位可在后续版本把 `channel.relay` 加进两侧默认 features，协议无需改动。
 
 ## 4. 校验规则与错误码
 
@@ -121,7 +122,8 @@
 
 ## 8. turn 与事件
 
-- `turn.prompt.data`：`{botId, sessionId?, text, trigger:"web", idempotencyKey}`；`idempotencyKey` 规则：`<botId>:<sessionId>:<uuid>`（外部渠道可用渠道消息 id），网关 `node_outbox` 唯一约束 `(node_id, idempotency_key)`，runtime `processed_prompts` 去重。
+- `turn.prompt.data`：`{botId, sessionId?, text, trigger:"web", idempotencyKey}`；`idempotencyKey` 规则：`<botId>:<sessionId>:<uuid>`（外部渠道可用渠道消息 id），网关 `node_outbox` 唯一约束 `(node_id, idempotency_key)`，runtime `processed_prompts` 去重。**`trigger` 取值（M4.7）**：`web`（默认，浏览器/调试端点）/ `channel`（渠道 ingress relay）；字段是语义标记，runtime 仍按既有方式解析 `botId/sessionId/text/idempotencyKey`（未知/新增字段宽松忽略），因此新增 `channel` 取值不改 runtime 与 fixture schema。
+- M4.7 渠道 ingress relay：`bot.owner_node_id != ''` 的助手收到 `POST /api/channel/ingress` 时，网关写 PG `v2_channel_messages`（迁移 `073_v2_channel_relay.sql`，`channel_message_id="<channel>:<attrs.messageId 或 uuid>"`、`idempotency_key="im:<channel>:<botId>:<messageId>"`，重复入站同键直接返回既有 runId、不重复触发），以 `trigger:"channel"` 下发 `turn.prompt`（节点离线则留在 `node_outbox` 等重连补发）；`turn.terminal{status:"ok"}` 时网关取最后一个 `item.completed`（`data.message.role=="assistant"` 的非空文本）构造既有 v4 `channel.reply{kind:"text",text,sessionId,botId,runId,channelType?}` 推浏览器/IM 并写 out 行 `replied`；`terminal.status != ok` 推 `channel.reply{kind:"error",text:"执行失败",code:<白名单化 reason>}`（不含内部栈/密钥）并写 `failed`；入站超 `WS_V2_CHANNEL_TIMEOUT_SEC`（默认 600）由 sweeper 置 `expired` 并推 `channel.reply{kind:"error",text:"执行超时",code:"timeout"}`。回复去重由 out 行唯一约束与入站状态机保证。
 - `turn.event.data`：`{eventId, runId, seq, kind, type, data}`，`kind ∈ snapshot|delta|terminal`，`type` 取 v4 事件名（`item.started`/`item.delta`/`item.completed`/`turn.terminal`/`permission.request` 等），`eventId`/`runId`/`seq` 与 v4 同语义（M4 翻译层可直接映射）；信封 `seq` 镜像同一 run 的序号。
 - 断线期间 `turn.event` 写入 runtime 本地 `outbox`（`eventId` 为业务键），重连后 `sync.push` 批量上送，网关按 `eventId` 去重并回 `sync.ack{cursor}`，runtime `mark_sent`。
 - 丢失语义：超限时只保 terminal 事件，中间 delta 允许丢弃（规划 §3.4）。
@@ -184,7 +186,7 @@
 | `bot_assign.json` | `bot.assign` | `botId="bot-1"`、`configVersion=1`、`data.bot` 对象 |
 | `bot_config.json` | `bot.config` | `configVersion=2`、`patch.model="mock-b2"` |
 | `provider_config.json` | `provider.config` | `sealed.apiKey`/`authToken` 均为 `nv1:` 假密文 |
-| `turn_prompt.json` | `turn.prompt` | 信封 `idempotencyKey="bot-1:s-1:0001"` |
+| `turn_prompt.json` | `turn.prompt` | 信封 `idempotencyKey="bot-1:s-1:0001"`、`data.trigger="web"`（M4.7 的 `trigger:"channel"` 复用同一 schema，不新增 fixture，fixtures 仍 14 个） |
 | `turn_event_item.json` | `turn.event` | `seq=1`、`kind="delta"`、`eventId="evt-0001"` |
 | `turn_terminal.json` | `turn.event` | `kind="terminal"`、`type="turn.terminal"` |
 | `permission_request.json` | `permission.request` | `tool="exec"`、可选 `runId`/`expiresAt` |

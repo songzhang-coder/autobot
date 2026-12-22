@@ -55,6 +55,8 @@ type Config struct {
 	V2NodePermissionSweepSec int
 	// V2NodeTokenSweepSec 过期 token 吊销扫描间隔秒（WS_NODE_TOKEN_SWEEP_SEC，默认 300）。
 	V2NodeTokenSweepSec int
+	// V2ChannelTimeoutSec 渠道 relay 入站待终态超时秒（WS_V2_CHANNEL_TIMEOUT_SEC，默认 600）。
+	V2ChannelTimeoutSec int
 }
 
 // Model 一个模型端点：协议（openai / anthropic / cursor）、地址、模型与凭据。
@@ -95,6 +97,7 @@ func Load() Config {
 		V2NodeOutboxRetentionDays: parseNonNegativeInt(os.Getenv("WS_NODE_OUTBOX_RETENTION_DAYS"), 7),
 		V2NodePermissionSweepSec:  parseNonNegativeInt(os.Getenv("WS_NODE_PERMISSION_SWEEP_SEC"), 5),
 		V2NodeTokenSweepSec:       parseNonNegativeInt(os.Getenv("WS_NODE_TOKEN_SWEEP_SEC"), 300),
+		V2ChannelTimeoutSec:       parseNonNegativeInt(os.Getenv("WS_V2_CHANNEL_TIMEOUT_SEC"), 600),
 		GitLabURL:                 strings.TrimRight(strings.TrimSpace(os.Getenv("GITLAB_URL")), "/"),
 		GitLabAdminToken:          strings.TrimSpace(os.Getenv("GITLAB_ADMIN_TOKEN")),
 		GitLabPluginGroup:         strings.Trim(firstNonEmpty(os.Getenv("GITLAB_PLUGIN_GROUP"), "autoai-plugins"), "/ "),

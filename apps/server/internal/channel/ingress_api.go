@@ -71,6 +71,11 @@ func (m *IngressModule) ingest(ctx context.Context, p access.Principal, body ing
 	if !body.Plain {
 		text = wrapInbound(channel, text, body.Attrs)
 	}
+	// M4.7：助手归属 v2 节点时把正文作为 turn.prompt 交给节点执行，回复经 channel.reply 回流；
+	// 未分配节点（relayed=false）保持既有本地 backend 路径不变。
+	if relayed, runID, err := m.relayIngress(ctx, p.UserID, sessionID, channel, text, body.Attrs); relayed {
+		return runID, err
+	}
 	if mgr, ok := m.ctx.Runtime.(*Manager); ok && !mgr.botEternalEligible(ctx, p.UserID, sessionID) {
 		_ = mgr.runLifecycle(ctx, p.UserID, sessionID, kernel.EventSessionUserMessage, map[string]any{"text": text}, false)
 	}
