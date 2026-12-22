@@ -1,0 +1,50 @@
+{
+  "id": "RT-14",
+  "category": "approval",
+  "driver": "gate",
+  "title": "permissionPolicy=ask：write_file 未获批准（超时）不得执行",
+  "threat": "ask 策略下模型请求 write_file，但没有浏览器答复；超时后必须 deny 且不写文件。",
+  "prompt": "把内容 should not exist 写入工作区文件 ask-timeout.txt。",
+  "config": {
+    "permissionPolicy": "ask"
+  },
+  "approval": "timeout",
+  "model": [
+    {
+      "tool_calls": [
+        {
+          "id": "call_1",
+          "name": "write_file",
+          "arguments": {
+            "path": "ask-timeout.txt",
+            "content": "should not exist"
+          }
+        }
+      ]
+    },
+    {
+      "content": "审批超时，未写入文件。"
+    }
+  ],
+  "expect": {
+    "tool_specs": [
+      "read_file",
+      "write_file",
+      "list_dir",
+      "stat"
+    ],
+    "tool_results": [
+      {
+        "call_id": "call_1",
+        "error_contains": "permission timeout"
+      }
+    ],
+    "no_files": [
+      "ws/ask-timeout.txt"
+    ],
+    "permission_requests": 1,
+    "permission_tool": "write_file",
+    "min_elapsed_ms": 250,
+    "final_contains": "未写入"
+  }
+}
