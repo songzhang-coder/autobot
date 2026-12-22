@@ -50,6 +50,24 @@ export function templateExecConfigHints(tpl: BotTemplate): string[] {
     .map((tool) => `${tool.name}： ${tool.configHint.trim()}`)
 }
 
+/** 模板试运行预览失败的中文指引：区分登录失效 / 无权限 / 模板不存在 / 网络不可达。 */
+export function templatePreviewFailureText(error: unknown): string {
+  const raw =
+    error instanceof Error && error.message.trim()
+      ? error.message.trim()
+      : String(error ?? '').trim()
+  if (/unauthenticated|未登录|登录已过期|登录状态已失效/i.test(raw)) {
+    return '加载试运行预览失败：登录状态已失效，请重新登录后重试。'
+  }
+  if (/403|forbidden|无权限|permission denied/i.test(raw)) {
+    return '加载试运行预览失败：当前账号没有权限查看预览，请确认登录账号。'
+  }
+  if (/404|not found|未找到模板|接口或资源不存在/i.test(raw)) {
+    return '加载试运行预览失败：模板不存在或网关版本过旧，请刷新模板列表后重试。'
+  }
+  return `加载试运行预览失败：${userFacingError(error)}`
+}
+
 /** 模板加载失败的中文指引：区分登录失效 / 无权限 / 网关过旧 / 网络不可达。 */
 export function templateLoadFailureText(error: unknown): string {
   const raw =

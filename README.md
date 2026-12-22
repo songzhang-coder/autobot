@@ -41,7 +41,13 @@
 
 > 第一次使用？直接看 **[5 分钟上手指南](docs/quickstart.md)**：起服务 → 配模型 → 添加本机 → 新建助手 → 发第一条消息。
 >
-> 想在左栏「从模板开始」里一键预填助手（每日简报 / 网页价格监测 / GitHub 值守）？模板字段、所需工具权限与能力边界见 **[docs/templates.md](docs/templates.md)**。
+> 想在左栏「从模板开始」里一键预填助手（每日简报 / 网页价格监测 / GitHub 值守）？模板字段、所需工具权限与能力边界见 **[docs/templates.md](docs/templates.md)**。弹窗里还能点 **「试运行预览」** 查看确定性 mock 输出（不调用模型、不写库、不创建助手）。
+
+### 从模板开始：3 个真实故事
+
+- **每日简报（`daily-briefing`）**：按模板建议周期 `0 9 * * *`（创建后用 `PATCH /api/bots/{id}` 设置 wakeCron）唤醒后，读取工作区里的 `AGENTS.md`、TODO 与最近记录，按「已完成 / 进行中 / 待办与风险」整理成三段中文简报，可选用 `write_file` 写入 `briefing.md`；不需要 `exec`。不发送 IM/Webhook 通知，`MEMORY.md` 需手工维护。详见 **[docs/templates.md](docs/templates.md)**。
+- **网页价格监测（`price-watch`）**：按建议周期 `0 9,21 * * *` 用 `curl` 抓取监测清单里的商品页，把价格与涨跌写入工作区 `prices.md` 并在会话里说明；**需要先开启 `exec`**（runtime 配置 `tools.exec.enabled=true` 并 allow `curl`；exec 只接受 argv 数组、不是安全沙箱，节点 `permissionPolicy` 默认 deny 需改为 ask/allow）。抓取失败如实说明、不编造价格，不推送消息。详见 **[docs/templates.md](docs/templates.md)**。
+- **GitHub 值守（`github-watch`）**：按建议周期 `0 9 * * 1-5` 轮询公开仓库的 issue / PR / 最近提交并汇总待办；**需要开启 `exec`（allow `curl`，可选 `git`）**并调整节点 `node.permissionPolicy`（默认 deny）。只适合公开仓库匿名 API（约 60 次/小时），模板不保存也不注入 Token，未实现 Webhook 事件触发，不发送 IM/Webhook 通知。详见 **[docs/templates.md](docs/templates.md)**。
 
 ---
 
