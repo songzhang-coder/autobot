@@ -628,6 +628,7 @@ mod tests {
                 api_key: "k".into(),
                 model: "m".into(),
                 timeout_sec: 60,
+                provider_order: Vec::new(),
             },
         };
         let prompt = context::build_system_prompt(&bot(), &cfg, 1_797_814_800);
