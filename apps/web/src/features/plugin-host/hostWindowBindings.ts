@@ -263,6 +263,8 @@ export function installHostPermissionBridge(deps: HostPermissionBridgeDeps): () 
       description: String(req.description || ''),
       input: req.input,
       acpRequestId: req.acpRequestId,
+      expiresAt:
+        String((req as { expiresAt?: unknown }).expiresAt || '').trim() || undefined,
     }
     if (!next.requestId) return
     const sid = next.sessionId

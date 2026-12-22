@@ -11,6 +11,8 @@ export type HostPermissionRequest = {
   description?: string
   input?: unknown
   acpRequestId?: string
+  /** O5d / R20：网关下发的时限（RFC3339 或 epoch 毫秒字符串）；缺失则不显示倒计时。 */
+  expiresAt?: string
 }
 
 let sendViaWeb: ((payload: Record<string, unknown>) => void) | null = null
