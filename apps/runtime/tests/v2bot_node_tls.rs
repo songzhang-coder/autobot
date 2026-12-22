@@ -179,14 +179,7 @@ fn t6_doctor_reports_mtls_cert_expiry() {
     std::fs::create_dir_all(&ws).expect("create temp ws");
     let cfg_path = dir.join("config.json");
     let write_cfg = |cert: &str| {
-        let cfgs = format!(
-            r#"{{"v2bot":{{"enabled":true,"dbPath":"{}","workspaceRoot":"{}","llm":{{"baseUrl":"http://127.0.0.1:9","apiKey":"test-key","model":"mock-model","timeoutSec":20}},"node":{{"enabled":true,"url":"wss://127.0.0.1:18443/ws/v2/node","features":["bot.host"],"tls":{{"mode":"required","caFile":"{}","certFile":"{}","keyFile":"{}"}}}}}}}}"#,
-            dir.join("db.sqlite").display(),
-            ws.display(),
-            fixture("ca.pem"),
-            fixture(cert),
-            fixture("client-key.pem"),
-        );
+        let cfgs = doctor_cfg(&dir, &ws, &fixture(cert), &fixture("client-key.pem"));
         std::fs::write(&cfg_path, cfgs).expect("write config");
     };
     let run = || {
@@ -220,13 +213,11 @@ fn t6_doctor_reports_mtls_cert_expiry() {
     // 3 天后到期：进入 14 天告警窗 → FAIL + status=WARN（运行时用 openssl 现签，避免静态时间炸弹）。
     if let Some(soon) = issue_soon_cert(&dir) {
         let (cert_path, key_path) = soon;
-        let cfgs = format!(
-            r#"{{"v2bot":{{"enabled":true,"dbPath":"{}","workspaceRoot":"{}","llm":{{"baseUrl":"http://127.0.0.1:9","apiKey":"test-key","model":"mock-model","timeoutSec":20}},"node":{{"enabled":true,"url":"wss://127.0.0.1:18443/ws/v2/node","features":["bot.host"],"tls":{{"mode":"required","caFile":"{}","certFile":"{}","keyFile":"{}"}}}}}}}}"#,
-            dir.join("db.sqlite").display(),
-            ws.display(),
-            fixture("ca.pem"),
-            cert_path.display(),
-            key_path.display(),
+        let cfgs = doctor_cfg(
+            &dir,
+            &ws,
+            &cert_path.to_string_lossy(),
+            &key_path.to_string_lossy(),
         );
         std::fs::write(&cfg_path, cfgs).expect("write config");
         let out = run();
@@ -240,6 +231,35 @@ fn t6_doctor_reports_mtls_cert_expiry() {
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 生成 doctor 用配置 JSON（用 serde_json 序列化，避免 Windows 路径反斜杠破坏 JSON 转义）。
+fn doctor_cfg(dir: &std::path::Path, ws: &std::path::Path, cert: &str, key: &str) -> String {
+    serde_json::json!({
+        "v2bot": {
+            "enabled": true,
+            "dbPath": dir.join("db.sqlite").to_string_lossy(),
+            "workspaceRoot": ws.to_string_lossy(),
+            "llm": {
+                "baseUrl": "http://127.0.0.1:9",
+                "apiKey": "test-key",
+                "model": "mock-model",
+                "timeoutSec": 20
+            },
+            "node": {
+                "enabled": true,
+                "url": "wss://127.0.0.1:18443/ws/v2/node",
+                "features": ["bot.host"],
+                "tls": {
+                    "mode": "required",
+                    "caFile": fixture("ca.pem"),
+                    "certFile": cert,
+                    "keyFile": key
+                }
+            }
+        }
+    })
+    .to_string()
 }
 
 /// 用夹具 CA 现签一张 3 天后到期的客户端证书；openssl 不可用时返回 None。
