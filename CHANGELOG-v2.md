@@ -4,6 +4,171 @@
 > 两个文件互相独立，避免 v2 与 v0.2.x 并行维护时的合并冲突。
 > 在途变更临时放在 `## 未发布` 段，发布时归并进对应 `## [X.Y.Z]` 段。
 
+## [2.0.0-alpha.3] - 2026-12-23
+
+本版把 `v2.0.0-alpha.2` 之后的 R1–R22 切片归并发布：新增第一方 IM 骨架、三层记忆与 Web 记忆页、
+签名 webhook 与唤醒控制、任务历史页、模板与试运行预览、安全审计与红队 CI、exec 沙箱与审批 UI、
+token 用量/费用/预算、provider 失败回退与 Ollama/vLLM 接入、备份/恢复与升级 runbook、doctor 自检等。
+**runtime 资产自本版起内置 `v2-bot`/`v2-node` 特性**（alpha.2 资产不含），下载即可跑常驻 bot 与节点通道。
+本地 SQLite schema 升到 v12；网关 PG 只做增量迁移（`075_channel_im_trust.sql`、`076_v2_event_webhooks.sql`），
+`WS_V2_NODE` 仍默认关闭，`permissionPolicy` 仍默认 `deny`，不改 main 的 `v0.2.x` 发布链。
+
+### O1a 首次上手降级（R1）
+
+- `scripts/quickstart.sh` 在 PATH 找不到 `cargo` 时不再直接失败：跳过 runtime 构建，网关/Web 照常启动，
+  并打印从 GitHub Release 下载 `autoai-runtime-<平台>` + `.json` 清单的两文件命令与 SHA256 校验步骤；
+  `--no-runtime` 显式跳过；「添加本机」需要 runtime 时再补，不影响先跑通网关。
+- 修复 quickstart 文档中 `sed` 提取 SHA256 的转义（`\1`），macOS/Linux 复制命令可直接执行。
+- 文档：`docs/quickstart.md` / `docs/quickstart.en.md` 补「没有 Rust 也能先跑」与 runtime 补装路径。
+
+### O2a 第一方 IM（Telegram/mock）通道骨架（R12）
+
+- 网关新增 IM 通道信任链（迁移 `075_channel_im_trust.sql`）：配对码、白名单、每用户/每会话限流、
+  入站幂等（`update_id`）与审计；新增 `/api/channel/im/{inbound,pair,reply,...}` 接口与配置。
+- 新增纯标准库 mock Telegram Bot API（`scripts/mock-im/mock_telegram.py`）与 listen 形态通道插件骨架
+  （`scripts/mock-im/telegram_channel_plugin.py`）：长轮询 `getUpdates` → `inbound` → `channel.reply` → `sendMessage`，
+  无真实 Token 也能端到端验证。
+- 文档：`docs/v2.md` §25（组件/命令/配对与白名单/审计与隐私口径）。
+- 未做：真实 Telegram / 企业微信联调（缺 Token 与公网 HTTPS 回调），本版只交付 mock 与骨架。
+
+### O3a 三层记忆存储（R6）
+
+- 本地 SQLite schema v10：新增 `memories`（`profile` / `projects` / `episodic` 三层，`deleted_at` 软删、
+  同 key 活记忆唯一）与 `memories_fts`（FTS5 trigram，触发器同步），支持中文检索。
+- 新增 `--v2-memory list|search|add|forget|export|stats` 只读/写入 CLI（按 `--bot`/`--layer` 过滤、`--json`）。
+- 文档：`docs/v2-ops.md` §12（表结构、中文检索、回滚）。
+
+### O3b 记忆注入分层与写入确认（R8）
+
+- `memories` 接入 system 提示：profile 常驻、projects 按唤醒文本/workspace 关键词命中、episodic 检索 top-k；
+  每条带 `id/layer/key/source/updatedAt` 标注，已忘记不注入；遗留 `MEMORY.md` 与 DB 块共享 `memoryMaxChars` 总预算。
+- 新增 `memory_add` / `memory_forget` agent 工具，默认不暴露（`tools.memory.enabled=false`）；启用后写入默认
+  `ask`，复用浏览器确认门，批准才落库，拒绝/超时/无通道均不写入；确认请求不带记忆正文。
+- 文档：`docs/v2.md` §26、`docs/v2-ops.md` §13（预算、确认策略与排障）。
+
+### O3c Web 记忆页与网关记忆代理（R9）
+
+- Web 新增「助手记忆」页：查看/编辑/搜索/新建/忘记，按层过滤；浏览器只访问网关 REST，runtime 不监听入站 HTTP。
+- 网关复用 `/ws/v2/node` 代理到 runtime 本地 SQLite：协议新增 live-only `memory.request` / `memory.response`
+  （白名单 22→24，共享 fixtures 14→16），`action ∈ list|search|add|update|forget`，limit 默认 50/上限 200。
+- 鉴权沿用 Cookie 会话 + 节点/助手归属校验；不改 PG 表、不写 outbox、不打印记忆正文到日志。
+- 文档：`docs/v2.md` §29；I0 修正 `docs/ws-v2-node-protocol.md` §17 记忆代理 HTTP 状态映射。
+
+### O4a 签名 webhook 入口与唤醒控制（R10）
+
+- 网关新增迁移 `076_v2_event_webhooks.sql`：`bot_event_hooks`（加密 secret、窗口秒数、每分钟上限、enabled）、
+  `bot_event_deliveries`（`UNIQUE(bot_id,event_id)` 幂等）、`bot_event_replays`（重放指纹与清理）。
+- 新增签名事件入口：外部事件校验 HMAC/时间窗/速率后转 `turn.prompt{trigger:"event"}` 下发节点；
+  runtime 本地 `wake_runs` 增 `trigger`/`event_id` 等列（schema v12）。
+- 新增唤醒控制：`wake.control` 协议帧与 CLI（暂停/恢复/重跑/队列查看），`--v2-status` 与 Web 可见暂停态。
+- 文档：`docs/v2.md` §30；本切片不接公网域名/反代与真实 GitHub/IMAP 凭据，不提供 Web 管理页。
+
+### O4b Web 任务历史页与失败通知（R11）
+
+- 网关新增 live-only `wake.history.request` / `wake.history.response`，REST
+  `GET /api/runtime/nodes/{ref}/wake-history?botId=&status=&queueStatus=&limit=`（节点/助手归属校验、节点在线）。
+- Web 新增「任务历史」页：run 状态、触发来源、耗时、错误摘要、队列与暂停/重跑操作；失败时弹 Toast 通知。
+- I0：移除 `/tasks` 旧重定向、保留任务历史页路由；修正文档中的 403/404/409、去重键、通知条数与 wake.get 表述。
+- 未做：真实 IM 通知发送（依赖 O2 真实凭据），本版只做站内 Toast。
+
+### O5a 分级安全审计（R3）
+
+- 新增 `--v2-security-audit [--json]`：只读检查配置/权限/凭据/网络暴露等项，输出 PASS/WARN/FAIL 与中文修法；
+  退出码 0=无 FAIL、1=有 FAIL、2=配置错误，可进 CI 与发布前自查。
+- 文档：`docs/v2.md`（安全审计章节）与 `docs/v2-ops.md`。
+
+### O5b 提示注入红队用例（R4）
+
+- 新增 O5b 提示注入语料与离线 runner（`scripts/v2-redteam*`、用例集），覆盖工具越权、密钥套取、
+  角色劫持等场景，输出可复核的通过/失败明细；不依赖外部模型与凭据。
+
+### O5c 红队用例进 v2-ci（R5）
+
+- `.github/workflows/v2-ci.yml` 新增 `redteam` job：跑 O5b 用例集，并断言负对照退出码 101，防止用例被静默跳过；
+  与 runtime/go/web job 并行，失败即阻断。
+
+### O5d exec 沙箱三选与审批 UI 强化（R20）
+
+- `v2bot.tools.exec.sandbox` 新增 `mode=off|auto|bwrap|landlock|docker`（默认 `off`，`allowUnsafe=false`）：
+  请求的沙箱不可用时默认拒绝 exec，显式 `allowUnsafe=true` 才降级并每次返回中文告警；`auto` 按可用性探测。
+- 新增沙箱探测、三命令联动与文档（`docs/v2-ops.md` §15）；不改 `permissionPolicy` 默认值（仍 `deny`）。
+- Web 工具审批卡片强化：工具名、脱敏参数摘要、风险级别、状态与倒计时；批准/拒绝/超时语义不变。
+- 文档：`docs/v2.md` §28。
+
+### O6a token 用量、费用估算与预算暂停（R14）
+
+- runtime 新增 `llm_usage` 表（schema v11）：每次模型调用记录 provider/model/输入输出 token/cached token；
+  按配置价格表估算费用（micro-USD），默认价格表为空、不编造服务商价格。
+- 新增日/月 token 或费用预算；超限暂停唤醒（`wake_runs.status=paused`，中文原因），下一周期自动恢复；
+  新增只读 `--v2-usage [--bot] [--json] [--day N|--month N]` 汇总用量、费用与预算使用率。
+- 文档：`docs/v2.md` §27、`docs/v2-ops.md` §14（价格表格式、预算配置与口径）。
+
+### O6b provider 失败回退与 Ollama/vLLM 接入（R15）
+
+- `v2bot.llm.providerOrder` 定义 provider 回退顺序：主选（模型匹配/显式 provider）失败后按序尝试；
+  网络/DNS/TLS/超时/408/429/5xx/401/403/解析失败可回退，其它 4xx 立即失败，config 错误跳到下一个。
+- `ChatResponse.attempts` 留痕（provider/outcome/eligible/durationMs，无凭据），链长 >1 时 stderr 输出
+  `phase=llm-fallback`；`llm_usage.provider_id` 记最终 provider；`--v2-check-config`/`--v2-status`/`--v2-doctor`
+  汇总 `providerOrder`。
+- Web 设置页新增 Ollama / vLLM 预设（只填协议/baseUrl/示例模型名，不填密钥）；`docs/llm-config.md` 增三步接入、
+  回退分类与排障；`docs/v2-node.md` §7 同步。
+
+### O7a 内置助手模板（R7）
+
+- 新增 3 个内置模板（每日简报 / 网页价格监测 / GitHub 值守）与只读 `GET /api/bot-templates`；
+  模板字段、所需工具权限与能力边界有文档说明（`docs/templates.md`）。
+- Web「从模板开始」可一键预填助手；不隐式授权工具，权限仍按用户选择。
+
+### O7b 模板试运行预览与真实故事（R19）
+
+- 模板弹窗新增「试运行预览」：确定性 mock 输出，不调用模型、不写库、不创建助手，便于先看效果。
+- README 中英补 3 个真实使用故事；文档明确 mock 与真实运行的差别。
+
+### O8a 备份/恢复演练（R2）
+
+- 新增 `scripts/v2-backup-restore-drill.sh`：备份本地 SQLite、workspace 与 runtime 制品清单，按步骤恢复并断言；
+  实测 RTO 写入 `docs/v2-ops.md`（备份/恢复章节）。
+- 文档：备份范围、保留策略、恢复步骤与回滚口径。
+
+### O8b 一键自检与告警模板（R17）
+
+- 新增用户侧 `scripts/doctor.sh`：检查网关健康、runtime/节点状态、配置权限、磁盘与关键进程，输出中文结论。
+- 新增告警规则模板（Prometheus/日志关键字），配套 `--v2-doctor` 的 8 项离线自检；
+  文档：`docs/v2-ops.md`（doctor 与告警）。
+
+### O8c 升级 runbook（R18）
+
+- 新增 `docs/v2-upgrade-runbook.md`：版本识别、升级前备份、PG/SQLite 迁移顺序、灰度与观察窗口、
+  回滚（二进制回退 + 备份恢复）与演练记录；覆盖 `WS_V2_NODE` 开关与租约注意事项。
+
+### 发布与文档（R21 / R22）
+
+- R21：`scripts/publish-runtime-artifact.sh` 新增 `AUTOAI_RUNTIME_FEATURES` 覆盖；`v2-release` 的 5 平台 runtime
+  以 `headless,...,v2-bot,v2-node` 构建（Linux 另含 `x11`/`linux-audio`，macOS/Windows 保留 `audio`），
+  verify job 下载 linux-x64 runtime 断言 `--version` 与 `--v2-status --json`（空库 `schemaVersion=0`、rc=0）。
+- R22：修正 `docs/quickstart*` 的 alpha 资产口径（5 平台 runtime，以 Release 清单为准），新增
+  `docs/v2-quickstart.md`（本地 `--v2-daemon` 与网关 `--v2-node` 两条路径、建 bot/定时唤醒、排障与 alpha 边界），
+  README 中英首屏补 v2 试用入口。
+
+### 兼容性与升级
+
+- 本地 SQLite：v10（记忆）→ v11（用量）→ v12（任务触发/事件），只向前迁移、失败回滚；只读子命令不建库、不迁移。
+- 网关 PG：新增 `075_channel_im_trust.sql`、`076_v2_event_webhooks.sql`，只增表/索引，无破坏性列变更；
+  `WS_V2_NODE` 默认关闭，关闭时 `/ws/v2/node` 404，旧 `/ws/device` 与浏览器 `/ws` 不受影响。
+- 安全默认值不变：`permissionPolicy=deny`、`exec` 关闭、`tools.memory.enabled=false`、mTLS 仍 `optional`；
+  `WS_LOCAL_LOGIN=1` 仅限本机调试，对外部署必须关闭并配置正式登录与 HTTPS。
+- 发布线隔离：本版只在 `v2` 与 `v2.0.0-alpha.3` 预发布/镜像 tag 生效，不改 main、不推 `latest` 镜像。
+
+### 已知偏差与未做
+
+- R13 真实演示录屏未做：缺可用的模型 Key，本版不编造演示内容。
+- R16 真实 IM 联调未做：缺企业微信/Telegram 凭据与公网 HTTPS 回调；仅交付 mock 与通道骨架。
+- R24 Windows 节点验收尚未做：Windows runtime 资产本版按 `v2-bot,v2-node` 特性构建，但节点主路径未在
+  `windows-latest` 实测；macOS 同样只做构建与 `--version` 校验，端到端验收以 Linux 为准。
+- 未做：双执行面合并（仍保留 `/ws/device`）、mTLS `required` 强制、HA/多实例、`/metrics` 新指标、
+  企业 IAM、真实公网反向代理示例。
+- 文档中 `2.0.0-alpha.2` 仅作为历史版本/发布记录引用；升级以 `docs/v2-upgrade-runbook.md` 为准。
+
 ## [2.0.0-alpha.2] - 2026-12-22
 
 本版为 v2 首个完整 M5 预发布：在 M5.1 版本号与发布流水线基础上，合入 M5.3 节点 mTLS、M5.4 模型凭据轮转、M5.5 老数据迁移、M5.6 默认值翻转与灰度、M5.7 连接上限/弱网注入与双执行面收敛文档。
