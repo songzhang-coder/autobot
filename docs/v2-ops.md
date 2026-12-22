@@ -563,7 +563,7 @@ autoai-runtime --v2-memory export --json --config ~/.autoai/v2.json
 ## 13. 记忆注入分层与写入确认（O3b / R8）
 
 §12 的记忆表（schema v10）从 R8 起接入 system 提示注入与 agent 工具写入。本章为 **v2-ops 最大章节号（§12）+1**，
-与 `docs/v2.md` §25 对应；不重打版本、不改既有 CLI/JSON 键语义。
+与 `docs/v2.md` §26 对应（R12 并发合入把 §24 之后的章节占了 §25，本章顺延为 §26）；不升版本号、不打 tag、不改既有 CLI/JSON 键语义。
 
 ### 13.1 配置（`v2bot.context.*` 与 `v2bot.tools.memory`）
 
