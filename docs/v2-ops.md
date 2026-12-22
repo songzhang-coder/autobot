@@ -10,7 +10,7 @@
 | `autoai-runtime --v2-status [--json] [--config PATH]` | 只读运行态摘要（DB/ bots / outbox / 最近唤醒 / 锁 / 配置摘要） | 0 可读；1 配置或 DB 错误 |
 | `autoai-runtime --v2-metrics [--config PATH]` | 输出 Prometheus 0.0.4 文本指标（只读 DB，不建库） | 0 可读；1 配置或 DB 错误 |
 | `autoai-runtime --v2-doctor [--config PATH]` | 离线自检（配置、DB、workspace、curl、LLM、锁、凭据到期（含 mTLS 证书 14 天告警）、outbox 积压） | 0 全 PASS；1 有 FAIL |
-| `autoai-runtime --v2-security-audit [--json] [--config PATH]` | 分级安全检查（只读；7 项 PASS/WARN/FAIL + 中文问题与修法；不改默认行为） | 0 无 FAIL；1 有 FAIL；2 配置错误 |
+| `autoai-runtime --v2-security-audit [--json] [--config PATH]` | 分级安全检查（只读；8 项 PASS/WARN/FAIL + 中文问题与修法；不改默认行为） | 0 无 FAIL；1 有 FAIL；2 配置错误 |
 | `autoai-runtime --v2-selftest --config PATH` | 本地端到端自检（真实调模型一次；需要可用的 OpenAI 兼容端点） | 0 ok；1 失败 |
 | `autoai-runtime --v2-daemon --config PATH` | 前台常驻：同步 bots → 单进程锁 → 孤儿恢复 → 定时调度 | 0 正常；2 锁被占用 |
 | `autoai-runtime --v2-outbox status\|dump\|ack\|prune --config PATH` | 离线发件箱运维 | 0/1/2 |
@@ -70,6 +70,7 @@ daemon 持锁运行中也可读（WAL 模式）。
 | `lock` | 只读检查 `<dbPath>.lock` 是否存在（信息项；**不取锁**） |
 | `credentialExpiry` | 凭据到期检查：节点 token 是不透明随机串、provider key 只存密文（均无到期元数据，只计数）；**mTLS 客户端证书（M5.3 / S1 起）实测**：`node.tls.mode=off` 输出 `mtls=off` 并 PASS；`optional` 未配 `certFile` 输出 `mtls=optional (certFile not configured; token-only)` 并 PASS；`required` 未配 `certFile` FAIL（`certificate_required`）；配了 `certFile` 则解析 PEM 输出 `mtls=<mode> certNodeId=<id> daysLeft=<n> ... status=OK\|WARN\|EXPIRED`，`daysLeft < 14`（或已过期）FAIL、证书不可读 FAIL |
 | `outboxBacklog` | 只读统计本地 outbox：`pending <= 100` PASS；`pending > 100` FAIL（与 §6 告警规则同阈值 `OUTBOX_BACKLOG_THRESHOLD=100`）；DB 未初始化视为 0 |
+| `sandbox` | O5d / R20：`tools.exec.enabled=false` → PASS（无需沙箱）；启用后按 `tools.exec.sandbox` 与只读探测裁决：沙箱就绪 → PASS；显式沙箱/`auto` 不可用且未 `allowUnsafe` → FAIL（`exec 已启用但沙箱不可用`）；`mode=off` 或 `allowUnsafe=true` 降级 → FAIL（无沙箱运行，详情含中文告警） |
 
 全 PASS 退出 0；任一 FAIL 退出 1。配置解析失败时只输出 `[FAIL] config: <错误>` 并退出 1。
 注意：以 root 运行时只读目录仍可能可写，`workspace` FAIL 用例在非 root 环境下更可靠。
@@ -310,6 +311,7 @@ autoai-runtime --v2-security-audit --json --config ~/.autoai/v2.json
 | `wsLocalLogin` | `WS_LOCAL_LOGIN` 未设置/0 → PASS；`1/true/yes/on` → FAIL | 修法：`unset WS_LOCAL_LOGIN` 并重启网关；生产改用 Google 登录 + `AUTH_PUBLIC_URL` + HTTPS（见 `docs/production.md` §2） |
 | `workspaceWriteScope` | `allowWrite=false` 且工作区非根/家目录 → PASS；`allowWrite=true`，或目录对组/其他可写，或根/家目录 → WARN；`allowWrite=true` 且 `workspaceRoot` 为 `/` 或 `$HOME` → FAIL | 修法：不需要写文件设 `tools.allowWrite=false`；需要写时把 `workspaceRoot` 指向专用目录并 `chmod 700 <workspaceRoot>`，不要把家目录/源码根设为工作区 |
 | `execPathAllowlist` | 设置了仅含绝对目录的 `tools.exec.path` → PASS；未设置（exec 关闭）→ WARN；路径含 `.`/空项/相对路径 → WARN（exec 关闭）或 FAIL（exec 开启）；exec 开启但未设置 → FAIL | 修法：设 `tools.exec.path="/usr/bin:/bin"`（仅可信绝对目录，勿含 `.`、空项或用户可写目录） |
+| `execSandbox` | O5d / R20：`tools.exec.enabled=false` → PASS；`true` 且 `mode=off` → WARN；请求的沙箱不可用且未 `allowUnsafe` → FAIL（拒绝 exec）；可用性降级（`allowUnsafe=true`）→ WARN（中文告警）；沙箱就绪 → PASS | 修法：安装 `bwrap`、启用内核 Landlock（ABI ≥ 1）或启动 Docker 守护进程后设 `tools.exec.sandbox.mode="auto"`（按 bwrap → Landlock → Docker 只读探测，不拉镜像/不启容器）；确需无沙箱才设 `allowUnsafe=true` |
 
 **全默认配置**（默认 `permissionPolicy=deny`、`allowWrite=true`、`exec.enabled=false` 且未设 `exec.path`）
 预期输出 **3 条 WARN**（`permissionPolicy`、`workspaceWriteScope`、`execPathAllowlist`），退出码 0；
@@ -320,7 +322,7 @@ autoai-runtime --v2-security-audit --json --config ~/.autoai/v2.json
 ```json
 {
   "ok": false,
-  "summary": {"pass": 3, "warn": 3, "fail": 1, "total": 7},
+  "summary": {"pass": 4, "warn": 3, "fail": 1, "total": 8},
   "checks": [
     {
       "id": "wsLocalLogin",
@@ -334,7 +336,7 @@ autoai-runtime --v2-security-audit --json --config ~/.autoai/v2.json
 }
 ```
 
-- `checks` 顺序固定：`tokenFilePermissions`、`execEnabled`、`permissionPolicy`、`nodeChannel`、`wsLocalLogin`、`workspaceWriteScope`、`execPathAllowlist`。
+- `checks` 顺序固定：`tokenFilePermissions`、`execEnabled`、`permissionPolicy`、`nodeChannel`、`wsLocalLogin`、`workspaceWriteScope`、`execPathAllowlist`、`execSandbox`。
 - `level` 取值仅 `PASS`/`WARN`/`FAIL`；`summary` 四键恒存在；PASS 项的 `problem`/`fix` 为空串（键仍存在）。
 - 输出不含任何令牌、apiKey、`sk-`、`enc:v1:` 等凭据明文。
 
@@ -701,3 +703,74 @@ v2 runtime 在每次模型调用完成后，把响应里的 `usage` 记录到本
   autoai-runtime --v2-usage --day 0 --bot my-bot --json --config ~/.autoai/v2.json
   autoai-runtime --v2-usage --month 1 --json --config ~/.autoai/v2.json
   ```
+
+## 15. exec 沙箱三选与审批 UI 强化（O5d / R20）
+
+本章在 R14 占用 §14 后顺延为 **§15**（当前最大章节号 +1，不与既有章节重号）。runtime 侧为 `exec`
+增加可选沙箱与只读探测降级，审批 UI 强化工具名、脱敏摘要、风险级别与状态展示；**不改
+`node.permissionPolicy` 默认值（仍 `deny`）**，不改既有 JSON 键语义，只增键/增行。
+
+### 15.1 配置与默认值
+
+```json
+"tools": {
+  "exec": {
+    "enabled": true,
+    "allow": ["echo", "git"],
+    "sandbox": { "mode": "auto", "allowUnsafe": false, "dockerImage": "debian:stable-slim" }
+  }
+}
+```
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `tools.exec.sandbox.mode` | `"off"` | `off` / `auto` / `bwrap` / `landlock` / `docker`（大小写不敏感、去空白；非法值中文配置错误） |
+| `tools.exec.sandbox.allowUnsafe` | `false` | 请求的沙箱不可用时是否显式允许降级为无沙箱执行 |
+| `tools.exec.sandbox.dockerImage` | `"debian:stable-slim"` | `mode=docker` 时使用的镜像；仅执行时才由 Docker 拉取，探测阶段绝不拉取 |
+
+默认 `off` 的理由：保持已发布 v0.2.x/v2 行为不变，升级不悄悄改变既有部署的执行路径；需要隔离的用户显式开启。
+
+### 15.2 探测矩阵与优先级
+
+启动与每次 exec 前调用同一纯逻辑 `probe`（只读：查 `PATH` 可执行文件、读 `/proc/sys/kernel/unprivileged_userns_clone`
+与 `/proc/sys/user/max_user_namespaces`、调用 `landlock_create_ruleset(NULL,0,LANDLOCK_CREATE_RULESET_VERSION)`、stat
+`/var/run/docker.sock` 或 `DOCKER_HOST`；**不执行 bwrap/docker、不拉镜像、不启动容器、不改宿主**）：
+
+| 顺序 | 沙箱 | 可用判据 | 隔离能力 | 启动形态 |
+|---|---|---|---|---|
+| 1 | `bwrap` | 找到 `bwrap` 且非特权 user namespace 可用 | 根只读、仅 workspace 可写、`--unshare-net` 断网、`--die-with-parent` | `bwrap --die-with-parent --unshare-net --ro-bind / / --dev /dev --proc /proc --bind ws ws --chdir cwd --setenv PATH … -- argv…` |
+| 2 | `landlock` | Linux x86_64/aarch64 且 Landlock ABI ≥ 1（本机实测 ABI v4） | 只限制写类访问（写/创建/删除/改名/截断按 ABI 逐项加入规则）；保留进程其余权限 | `pre_exec` 内 `landlock_restrict_self`，随后直接启动 `argv` |
+| 3 | `docker` | 找到 `docker` CLI 且守护进程可达 | `--network none --read-only --tmpfs /tmp:rw,noexec,nosuid --cap-drop ALL --security-opt no-new-privileges -v ws:ws` | `docker run --rm --network none --read-only … --entrypoint argv[0] image argv[1..]` |
+
+`auto` 按上表顺序取第一个可用者；显式 `bwrap`/`landlock`/`docker` 只使用指定者，不自动换别的沙箱。
+
+### 15.3 降级与拒绝语义（绝不静默）
+
+| 配置 | 探测结果 | 结果 | `degraded` | `refused` | 提示 |
+|---|---|---|---|---|---|
+| `off` | — | 按旧行为无沙箱执行 | `false` | `false` | 无 warning（audit 仍 WARN 提示无沙箱） |
+| `auto` / 显式 | 可用 | 用该沙箱执行 | `false` | `false` | 无 |
+| `auto` / 显式 | 不可用，`allowUnsafe=false` | **拒绝 exec**（工具返回中文错误 `exec 沙箱不可用：…已拒绝 exec（不静默降级）…`，不执行命令） | `false` | `true` | `warning` 中文原因；doctor/audit 详情带拒绝原因 |
+| `auto` / 显式 | 不可用，`allowUnsafe=true` | 降级为无沙箱执行并**每次在结果 `sandbox.warning` 返回中文告警** | `true` | `false` | `warning` 含「已按 … allowUnsafe=true 降级为无沙箱执行」 |
+
+超时 kill 与 stdout/stderr 各 64 KB 截断语义不变；`exec` 结果 JSON 新增 `sandbox` 对象，既有
+`exitCode/stdout/stderr/stdoutTruncated/stderrTruncated` 键不变；`sandbox` 为 `{mode, effective, degraded, warning}`。
+
+### 15.4 三个命令的只增键
+
+- `--v2-status --json` 新增 `execSandbox`：`{mode, effective, degraded, refused, warning, allowUnsafe, dockerImage, probe:{bwrap:{available,detail},landlock:{…},docker:{…}}}`；文本模式增一行 `execSandbox: …`。
+- `--v2-doctor` 新增第九项 `sandbox`（exec 关闭 PASS；启用但不可用/降级/无沙箱 FAIL 并带中文告警）。
+- `--v2-security-audit` 新增第八项 `execSandbox`（见 §8.1）；`--v2-check-config` 增两行 `tools.exec.sandbox.mode=…` 与 `sandbox.probe: bwrap=… landlock=… docker=…`，`exec.enabled=true` 时按裁决追加 `WARNING:`/`NOTE:`。
+
+### 15.5 审批 UI 强化
+
+- 工具名：标题显示本地化工具标签 + 原始 `toolName` 代码样式。
+- 参数摘要：`redactPermissionSummary` 对 `sk-…`/`Bearer …`/`enc:v1:…`/PEM/`ghp_`/`github_pat_`/JWT 等打码为「已脱敏」；敏感键名整值隐藏；`memory_add`/`memory_forget` 隐藏 `content/text/body/memory/note/…`（**绝不展示记忆正文**）；执行类展示 `$ argv…`；最长 600 字符（exec 800）截断加 `…`。
+- 风险级别：高风险（exec/bash/shell/terminal/…）、中风险（写文件、记忆写入/忘记）、低风险（读类/描述）；配中文解释文案。
+- 状态与按钮：`等待确认 / 已允许 / 已拒绝 / 已超时`，落定后两个按钮禁用并标 `aria-disabled`；倒计时 `剩余 45 秒` 每秒刷新；首次点击后 `submitting` 拦截重复提交；到时限按拒绝处理且只关闭弹窗不回传应答；容器带 `role="dialog" aria-modal="true" aria-labelledby aria-describedby`，状态行 `role="status" aria-live="polite"`，风险 `role="note"`。
+- 前端测试：`permissionApproval.test.ts`（17 测）+ `HostPermissionDialog.test.ts`（4 个 SSR 测）。
+
+### 15.6 验收与回滚
+
+- runtime 集成测试 `apps/runtime/tests/v2bot_sandbox.rs`：s1 探测矩阵/优先级、s2 auto 降级/拒绝、s3 显式模式、s4 argv 构造、s5 仅 Landlock 降级计划、s6 配置解析、s7 宿主只读稳定探测、s8 真实 Landlock 子进程（tmp 内外写对比）、s9 exec_tool 拒绝/降级端到端、s10 三命令 CLI 输出。
+- 回滚：把 `tools.exec.sandbox.mode` 设回 `off`（默认）即恢复旧行为；`permissionPolicy` 默认值未被修改；schema 仍为 v11，未升版本号、未打 tag。

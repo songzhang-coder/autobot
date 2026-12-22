@@ -110,6 +110,8 @@ pub struct ExecPolicy {
     pub max_output_bytes: usize,
     /// 注入给子进程的 PATH；`None` 使用平台默认。
     pub path: Option<String>,
+    /// O5d / R20：沙箱三选（bwrap / Landlock / Docker）与降级策略；默认 `off` 保持 M2.4 行为。
+    pub sandbox: super::sandbox::ExecSandboxPolicy,
 }
 
 impl Default for ExecPolicy {
@@ -120,6 +122,7 @@ impl Default for ExecPolicy {
             timeout_sec: DEFAULT_EXEC_TIMEOUT_SEC,
             max_output_bytes: DEFAULT_MAX_OUTPUT_BYTES,
             path: None,
+            sandbox: super::sandbox::ExecSandboxPolicy::default(),
         }
     }
 }
@@ -261,7 +264,7 @@ pub fn tool_specs(policy: &ToolPolicy) -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": TOOL_EXEC,
-                "description": "在工作区内执行一个命令：只接受 argv 数组（不使用 shell，不做字符串拼接），argv[0] 必须在 allow 列表内；注意 exec 不是安全沙箱，只对可信 bot 开启；超过超时会 kill，输出按 maxOutputBytes 截断",
+                "description": "在工作区内执行一个命令：只接受 argv 数组（不使用 shell，不做字符串拼接），argv[0] 必须在 allow 列表内；注意 exec 不是安全沙箱，只对可信 bot 开启（配置 tools.exec.sandbox.mode 后在沙箱内运行：只读根、仅 workspace 可写、禁网）；超过超时会 kill，输出按 maxOutputBytes 截断",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -697,7 +700,7 @@ fn stat_path(policy: &ToolPolicy, raw_path: &str) -> V2Result<String> {
     .to_string())
 }
 
-fn default_exec_path() -> String {
+pub(crate) fn default_exec_path() -> String {
     #[cfg(unix)]
     {
         "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin".to_string()
@@ -758,17 +761,45 @@ fn exec_tool(policy: &ToolPolicy, args: &Value) -> V2Result<String> {
         .map(|v| v.clamp(1, policy_timeout))
         .unwrap_or(policy_timeout);
     let path_value = policy.exec.path.clone().unwrap_or_else(default_exec_path);
-    let mut cmd = Command::new(&program);
-    cmd.args(&parts[1..])
+    // O5d / R20：沙箱探测 + 裁决（不可用且未 allowUnsafe=true 时拒绝执行并给出中文告警）。
+    let ws_canon = super::sandbox::canonical_workspace(&policy.workspace_root);
+    let probe = super::sandbox::probe_host(&policy.exec);
+    let (plan, decision) =
+        super::sandbox::build_plan(&ws_canon, &cwd, &parts, &path_value, &policy.exec, &probe)?;
+    let mut cmd = Command::new(&plan.program);
+    cmd.args(&plan.args)
         .current_dir(&cwd)
         .env_clear()
         .env("PATH", path_value)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Landlock：父进程准备规则集（写访问仅 workspace），子进程 pre_exec 生效。
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    let _landlock_fd = if plan.sandbox == super::sandbox::SandboxKind::Landlock {
+        use std::os::fd::AsRawFd;
+        let fd = super::sandbox::prepare_landlock(&ws_canon)
+            .map_err(|e| V2Error::Tool(format!("exec 沙箱 landlock 初始化失败：{e}")))?;
+        let raw = fd.as_raw_fd();
+        unsafe {
+            use std::os::unix::process::CommandExt;
+            cmd.pre_exec(move || super::sandbox::landlock_restrict_self(raw));
+        }
+        Some(fd)
+    } else {
+        None
+    };
     let mut child = cmd
         .spawn()
         .map_err(|e| V2Error::Tool(format!("exec {program}: {e}")))?;
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ))]
+    drop(_landlock_fd);
     let limit = policy.exec.max_output_bytes;
     let out_pipe = child.stdout.take();
     let err_pipe = child.stderr.take();
@@ -805,6 +836,7 @@ fn exec_tool(policy: &ToolPolicy, args: &Value) -> V2Result<String> {
         "stderr": stderr,
         "stdoutTruncated": stdout_truncated,
         "stderrTruncated": stderr_truncated,
+        "sandbox": plan.sandbox_value(&decision),
     })
     .to_string())
 }

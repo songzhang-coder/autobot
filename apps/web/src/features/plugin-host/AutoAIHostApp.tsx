@@ -889,6 +889,16 @@ export function AutoAIHostApp() {
     [perm, toast],
   )
 
+  // O5d / R20：到时限按拒绝处理——只关闭弹窗，不回传应答。
+  const dismissTimedOutPermission = useCallback((requestId: string) => {
+    setPerm((prev) => {
+      if (!prev || prev.requestId !== requestId) return prev
+      const sid = String(prev.sessionId || '').trim()
+      if (sid) delete pendingPermBySessionRef.current[sid]
+      return null
+    })
+  }, [])
+
   const hasUser = !!chat.user
   const showWorkspace = hasUser && !botsLoading
   const nativeHost = isNativeHost()
@@ -1130,6 +1140,7 @@ export function AutoAIHostApp() {
           perm={perm}
           onDeny={() => finishHostPermission('deny')}
           onAllow={(updatedInput) => finishHostPermission('allow', updatedInput)}
+          onTimeout={() => dismissTimedOutPermission(perm.requestId)}
         />
       ) : null}
       <ModelSettingsDialog open={modelSettingsOpen} onClose={closeModelSettings} />

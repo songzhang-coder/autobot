@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 mod common;
 use common::{temp_path, workspace};
 
-const AUDIT_IDS: [&str; 7] = [
+const AUDIT_IDS: [&str; 8] = [
     "tokenFilePermissions",
     "execEnabled",
     "permissionPolicy",
@@ -21,6 +21,7 @@ const AUDIT_IDS: [&str; 7] = [
     "wsLocalLogin",
     "workspaceWriteScope",
     "execPathAllowlist",
+    "execSandbox",
 ];
 
 fn base_config(db_path: &Path, ws: &Path, extra: Value) -> Value {

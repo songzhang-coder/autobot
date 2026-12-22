@@ -21,6 +21,8 @@ pub const AUDIT_CHECK_NODE_CHANNEL: &str = "nodeChannel";
 pub const AUDIT_CHECK_WS_LOCAL_LOGIN: &str = "wsLocalLogin";
 pub const AUDIT_CHECK_WORKSPACE_WRITE: &str = "workspaceWriteScope";
 pub const AUDIT_CHECK_EXEC_PATH: &str = "execPathAllowlist";
+/// O5d / R20：exec 沙箱（bwrap / Landlock / Docker）探测与降级检查。
+pub const AUDIT_CHECK_EXEC_SANDBOX: &str = "execSandbox";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuditLevel {
@@ -186,8 +188,9 @@ pub fn audit_file(path: &Path) -> Result<AuditReport, String> {
     }
 }
 
-/// 对已解析配置做七项只读安全检查（顺序固定，便于脚本/`--json` 消费）。
+/// 对已解析配置做八项只读安全检查（顺序固定，便于脚本/`--json` 消费）。
 pub fn audit_config(cfg: &V2BotConfig) -> AuditReport {
+    let sandbox_probe = super::sandbox::probe_host(&cfg.tools.exec);
     AuditReport {
         checks: vec![
             check_token_file_permissions(cfg),
@@ -197,7 +200,75 @@ pub fn audit_config(cfg: &V2BotConfig) -> AuditReport {
             check_ws_local_login(),
             check_workspace_write_scope(cfg),
             check_exec_path_allowlist(cfg),
+            check_exec_sandbox(cfg, &sandbox_probe),
         ],
+    }
+}
+
+/// O5d / R20：exec 沙箱检查（只读探测；不执行 bwrap/docker）。
+fn check_exec_sandbox(cfg: &V2BotConfig, probe: &super::sandbox::SandboxProbe) -> AuditCheck {
+    use super::sandbox::{SandboxKind, SandboxMode};
+    const ID: &str = AUDIT_CHECK_EXEC_SANDBOX;
+    const TITLE: &str = "exec 沙箱 (tools.exec.sandbox)";
+    if !cfg.tools.exec.enabled {
+        return pass(
+            ID,
+            TITLE,
+            format!(
+                "tools.exec.enabled=false（exec 未启用，无需沙箱；当前 mode={}）",
+                cfg.tools.exec.sandbox.mode.as_str()
+            ),
+        );
+    }
+    let decision = super::sandbox::resolve(&cfg.tools.exec, probe);
+    match decision.requested {
+        SandboxMode::Off => warn(
+            ID,
+            TITLE,
+            "tools.exec.enabled=true，但 tools.exec.sandbox.mode=off（无沙箱执行）",
+            "exec 已在无沙箱状态启用：模型可执行白名单命令，以运行用户身份读写宿主任意文件并访问网络，会放大 prompt injection 风险。",
+            "在 v2bot.tools.exec.sandbox 设 \"mode\":\"auto\"（按 bwrap → Landlock → Docker 顺序自动选择可用者）；也可显式指定 bwrap/landlock/docker。",
+        ),
+        _ => {
+            if decision.refused {
+                fail(
+                    ID,
+                    TITLE,
+                    format!(
+                        "tools.exec.enabled=true，请求的沙箱（mode={}）不可用：{}",
+                        decision.requested.as_str(),
+                        probe.unavailable_summary()
+                    ),
+                    "exec 已启用，但请求的沙箱不可用：运行时会拒绝 exec（不静默降级），助手执行命令会失败。",
+                    "安装 bwrap、启用内核 Landlock 或启动 Docker 守护进程；或改 tools.exec.sandbox.mode=auto/off；确需无沙箱执行才设 allowUnsafe=true（不推荐）。",
+                )
+            } else if decision.effective == SandboxKind::Off {
+                warn(
+                    ID,
+                    TITLE,
+                    decision
+                        .warning
+                        .clone()
+                        .unwrap_or_else(|| "请求的沙箱不可用".into()),
+                    "请求的沙箱不可用，已按 tools.exec.sandbox.allowUnsafe=true 降级为无沙箱执行：模型可直接读写宿主文件并访问网络。",
+                    "安装 bwrap、启用内核 Landlock 或启动 Docker 守护进程，然后把 allowUnsafe 改回 false。",
+                )
+            } else {
+                let detail = probe
+                    .item(decision.effective)
+                    .map(|i| i.detail.as_str())
+                    .unwrap_or("可用");
+                pass(
+                    ID,
+                    TITLE,
+                    format!(
+                        "exec 沙箱就绪：mode={} → effective={}（{detail}）",
+                        decision.requested.as_str(),
+                        decision.effective.as_str()
+                    ),
+                )
+            }
+        }
     }
 }
 
