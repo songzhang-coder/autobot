@@ -10,6 +10,7 @@
 | `autoai-runtime --v2-status [--json] [--config PATH]` | 只读运行态摘要（DB/ bots / outbox / 最近唤醒 / 锁 / 配置摘要） | 0 可读；1 配置或 DB 错误 |
 | `autoai-runtime --v2-metrics [--config PATH]` | 输出 Prometheus 0.0.4 文本指标（只读 DB，不建库） | 0 可读；1 配置或 DB 错误 |
 | `autoai-runtime --v2-doctor [--config PATH]` | 离线自检（配置、DB、workspace、curl、LLM、锁、凭据到期（含 mTLS 证书 14 天告警）、outbox 积压） | 0 全 PASS；1 有 FAIL |
+| `autoai-runtime --v2-security-audit [--json] [--config PATH]` | 分级安全检查（只读；7 项 PASS/WARN/FAIL + 中文问题与修法；不改默认行为） | 0 无 FAIL；1 有 FAIL；2 配置错误 |
 | `autoai-runtime --v2-selftest --config PATH` | 本地端到端自检（真实调模型一次；需要可用的 OpenAI 兼容端点） | 0 ok；1 失败 |
 | `autoai-runtime --v2-daemon --config PATH` | 前台常驻：同步 bots → 单进程锁 → 孤儿恢复 → 定时调度 | 0 正常；2 锁被占用 |
 | `autoai-runtime --v2-outbox status\|dump\|ack\|prune --config PATH` | 离线发件箱运维 | 0/1/2 |
@@ -276,3 +277,61 @@ runtime 侧（`v2bot.node.tls`，env 覆盖前缀 `AUTOBOT_V2_NODE_TLS_*`）见 
 | `certificate_invalid` | CA 不匹配、证书无法解析、SNI/服务端名校验失败 | 检查两侧 `caFile` 是否同一 CA；服务端证书 `server-names` 是否覆盖连接地址 |
 | `node_mismatch` | 证书里的 nodeId 与 `hello.nodeId` 不一致 | 确认签发时用的 `--node-id` 与该节点实际 `nodeId` 一致 |
 | `insecure_transport` | `required` 下使用非回环 `ws://` 明文地址 | 改成 `wss://` |
+
+
+## 8. `--v2-security-audit`（O5a / R3）
+
+只读分级安全检查：读取配置 + stat 令牌/证书/工作区 + 少量环境变量（`WS_LOCAL_LOGIN` / `WS_V2_NODE`），
+**不打开/创建 DB、不取锁、不写文件、不连网关、不调模型**，也**不会自动修改配置或默认行为**
+（`permissionPolicy` 默认仍是 `deny`，`exec.enabled` 默认仍是 `false`；默认改 readonly 属后续单独 PR）。
+
+用法：
+
+```bash
+autoai-runtime --v2-security-audit --config ~/.autoai/v2.json
+autoai-runtime --v2-security-audit --json --config ~/.autoai/v2.json
+```
+
+输出格式：每项一行 `[PASS|WARN|FAIL] <检查项>（中文名）: 详情`；非 PASS 项紧跟两行
+`问题：...` 与 `修法：...`（中文、可操作）。末行 `security-audit: N passed, M warn, K failed`。
+
+退出码：`0` 没有 FAIL（允许 WARN）；`1` 至少一项 FAIL；`2` 配置缺失/无法解析（stderr 中文提示）。
+
+### 8.1 检查项与修法
+
+| 检查项 | 级别判定 | 常见问题与中文修法 |
+|---|---|---|
+| `tokenFilePermissions` | `node.tokenFile` 权限 0600 → PASS；仅属主但非 0600 → WARN；组/其他可访问、文件缺失或 `node.enabled=true` 却无令牌 → FAIL | 修法：`chmod 600 <tokenFile>`（属主为运行用户）；或改用环境变量 `AUTOBOT_NODE_TOKEN`；怀疑泄露时轮换节点令牌 |
+| `execEnabled` | `tools.exec.enabled=false` → PASS；`true` → WARN | 修法：非必需设 `tools.exec.enabled=false`；必须开启时把 `tools.exec.allow` 收敛到最小命令集并配 `tools.exec.path`（exec 不是安全沙箱） |
+| `permissionPolicy` | `readonly` / `ask` → PASS；`deny`（默认）→ WARN（只读也不可用）；`allow` → FAIL | 修法：只读可用设 `node.permissionPolicy="readonly"`；写/执行需审批设 `"ask"`；受控调试才短时用 `"allow"`。默认值本批不变 |
+| `nodeChannel` | 离线（`node.enabled=false`）且 `WS_V2_NODE` 未开 → PASS；启用后 `ws://`、`tls.mode=off`、`optional` 缺证书、或 `WS_V2_NODE=0` 不一致 → WARN；`required` 缺 `caFile/certFile/keyFile` 或文件不存在 → FAIL | 修法：`url` 用 `wss://`，`node.tls.mode="required"` 并配置 `caFile/certFile/keyFile`（见 §7）；网关侧确认 `WS_V2_NODE=1` |
+| `wsLocalLogin` | `WS_LOCAL_LOGIN` 未设置/0 → PASS；`1/true/yes/on` → FAIL | 修法：`unset WS_LOCAL_LOGIN` 并重启网关；生产改用 Google 登录 + `AUTH_PUBLIC_URL` + HTTPS（见 `docs/production.md` §2） |
+| `workspaceWriteScope` | `allowWrite=false` 且工作区非根/家目录 → PASS；`allowWrite=true`，或目录对组/其他可写，或根/家目录 → WARN；`allowWrite=true` 且 `workspaceRoot` 为 `/` 或 `$HOME` → FAIL | 修法：不需要写文件设 `tools.allowWrite=false`；需要写时把 `workspaceRoot` 指向专用目录并 `chmod 700 <workspaceRoot>`，不要把家目录/源码根设为工作区 |
+| `execPathAllowlist` | 设置了仅含绝对目录的 `tools.exec.path` → PASS；未设置（exec 关闭）→ WARN；路径含 `.`/空项/相对路径 → WARN（exec 关闭）或 FAIL（exec 开启）；exec 开启但未设置 → FAIL | 修法：设 `tools.exec.path="/usr/bin:/bin"`（仅可信绝对目录，勿含 `.`、空项或用户可写目录） |
+
+**全默认配置**（默认 `permissionPolicy=deny`、`allowWrite=true`、`exec.enabled=false` 且未设 `exec.path`）
+预期输出 **3 条 WARN**（`permissionPolicy`、`workspaceWriteScope`、`execPathAllowlist`），退出码 0；
+按修法收紧后全部降级为 PASS（退出码 0）；存在 FAIL 时退出码 1。
+
+### 8.2 `--json` 结构
+
+```json
+{
+  "ok": false,
+  "summary": {"pass": 3, "warn": 3, "fail": 1, "total": 7},
+  "checks": [
+    {
+      "id": "wsLocalLogin",
+      "title": "本机免登录 (WS_LOCAL_LOGIN)",
+      "level": "FAIL",
+      "detail": "WS_LOCAL_LOGIN=1 已启用",
+      "problem": "...中文问题描述...",
+      "fix": "...中文修法..."
+    }
+  ]
+}
+```
+
+- `checks` 顺序固定：`tokenFilePermissions`、`execEnabled`、`permissionPolicy`、`nodeChannel`、`wsLocalLogin`、`workspaceWriteScope`、`execPathAllowlist`。
+- `level` 取值仅 `PASS`/`WARN`/`FAIL`；`summary` 四键恒存在；PASS 项的 `problem`/`fix` 为空串（键仍存在）。
+- 输出不含任何令牌、apiKey、`sk-`、`enc:v1:` 等凭据明文。

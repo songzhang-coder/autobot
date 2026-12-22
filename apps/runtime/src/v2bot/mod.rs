@@ -4,6 +4,7 @@
 //! 本模块不连接网关、不修改 `/ws/device` 协议，也不读写 PostgreSQL。
 
 pub mod agent;
+pub mod audit;
 pub mod config;
 pub mod context;
 pub mod cron;
