@@ -5,6 +5,34 @@
 
 ## 未发布（v2 分支累积，下次 alpha 发布时归并）
 
+### M5.5 / S7 老数据迁移（PG → runtime 本地 SQLite）
+
+- **导出**（新 `scripts/v2-export-from-pg.sh`）：`--dsn/--out [--bot]`，全程
+  `BEGIN; SET TRANSACTION READ ONLY; … COMMIT;`（另 `SET LOCAL jit = off`，规避缺 `llvmjit.so` 的发行版
+  在大表 COPY 时中途报错），输出 `{kind:"bot"|"session"|"event"}` JSONL 与 `<out>.summary.json`
+  （`bots/sessions/events/invalid/lines/fileBytes/elapsedMs/readOnly`），文件 0600；
+  `eventId` 去掉 `v2:` 投影前缀，`botSeq` 关联 `agent.v2_node_events`（旧事件为 0）。
+- **导入**（runtime 新 `--v2-import --from <jsonl> [--dry-run] [--bot ID] [--config PATH]`）：
+  `v2bot/migrate.rs`（约 630 行）单 `BEGIN IMMEDIATE` 事务，事件按 `(session_id,event_id)` 幂等
+  （`INSERT OR IGNORE` + `synced_events`），消息 500 条一批、每 1000 行打进度，失败整体回滚，
+  单条消息超 1 MB 截断并计数；报告一行
+  `import: dryRun=… lines=… filtered=… bots=… sessions=… events=… skippedEvents=… messages=… truncatedMessages=… integrity=ok`，
+  `--dry-run` 只解析校验、不创建本地库；错误信息中文并带行号。
+- **本地库 API**（`v2bot/db.rs`）：新增 `ImportMessageRow`/`insert_messages_batch(_tx)`（`Immediate` 事务
+  批量插入）与 `integrity_check()`（`PRAGMA integrity_check`）。
+- **测试**：`tests/v2bot_migrate.rs` M1–M6（空库导入计数与 synced_events、重复导入幂等、
+  超长消息截断、非法 JSONL 回滚并报行号、`--dry-run` 无副作用、`--v2-status` 计数与 `--bot` 过滤）。
+- **演练**：新 `scripts/v2-migration-drill.sh`（隔离 PG `127.0.0.1:15441` + 临时网关
+  `127.0.0.1:18087`：合成 1000 bots / 10000 sessions / 500000 events → 导出 → 导入 → 计数与
+  `integrity_check` 断言 → 节点回连后 `/api/sessions/replay` 与本地消息逐条一致 → `rto.json`；
+  `--rollback` 分支验证 `WS_V2_NODE=0` 时 `/ws/v2/node` 404、本地登录 302、`/api/auth/me localLogin=true`）。
+  实测（debug 构建）：导出 12.3s / 导入 90.6s（50 万事件、25 万消息），27 项断言全 PASS。
+- **文档**：新 `docs/v2-migration.md`（范围 S7-D1、检查清单、导出/导入字段口径、校验、
+  S7-D2 无双写的切换与回滚、S7-D3 分批规模口径、实测 RTO、常见错误、演练脚本）；
+  `docs/v2.md` 新增 §22；`scripts/v2-node-e2e.sh` 补 M5.5 断言。
+- **未做**：双写 / 增量追平（S7-D2 明确不做）、导入期间在线 daemon 并发迁移、PG 侧数据回灌删除、
+  超过 100 万事件的单 bot 一次性导入（按 §7 分批）。
+
 ### M5.4 / S6 模型凭据轮转（手动轮转 + 到期告警）
 
 - **网关**（`apps/server/internal/nodes`）：新增 `POST /api/runtime/nodes/<ref>/providers/<id>/rotate`

@@ -11,6 +11,7 @@ pub mod cron;
 pub mod crypto;
 pub mod db;
 pub mod llm;
+pub mod migrate;
 #[cfg(feature = "v2-node")]
 pub mod node;
 pub mod onboarding;

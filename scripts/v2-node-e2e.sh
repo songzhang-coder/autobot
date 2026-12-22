@@ -3518,6 +3518,130 @@ check "M5.4 离线轮转不影响主 runtime 本地版本（仍 2）" test "$M54
 check "正向网关无 panic/FATAL 日志" bash -c '! grep -Eqi "panic|FATAL" "$0"' "$GW_LOG"
 check "反向开关网关无 panic/FATAL 日志" bash -c '! grep -Eqi "panic|FATAL" "$0"' "$GW_OFF_LOG"
 
+# ---------- 11.5b M5.5 / S7 老数据迁移（PG 导出 JSONL → runtime 本地 SQLite） ----------
+M55_DIR="$WORK/m55"
+mkdir -p "$M55_DIR"
+python3 - "$M55_DIR/config.json" "$M55_DIR/import.sqlite" "$M55_DIR/rollback.sqlite" "$M55_DIR/workspace" "$MOCK_URL" <<'PY'
+import json, os, sys
+cfg_path, db_path, rb_db, ws, mock = sys.argv[1:6]
+os.makedirs(ws, exist_ok=True)
+cfg = {"v2bot": {
+    "enabled": True, "dbPath": db_path, "workspaceRoot": ws, "tzOffsetMinutes": 480,
+    "llm": {"baseUrl": mock, "apiKey": "e2e-m55-local-key", "model": "mock-model", "timeoutSec": 20},
+}}
+open(cfg_path, "w", encoding="utf-8").write(json.dumps(cfg, indent=2) + "\n")
+cfg_rb = {"v2bot": {
+    "enabled": True, "dbPath": rb_db, "workspaceRoot": ws, "tzOffsetMinutes": 480,
+    "llm": {"baseUrl": mock, "apiKey": "e2e-m55-local-key", "model": "mock-model", "timeoutSec": 20},
+}}
+open(cfg_path + ".rollback", "w", encoding="utf-8").write(json.dumps(cfg_rb, indent=2) + "\n")
+PY
+python3 - "$M55_DIR/records.jsonl" "$M55_DIR/broken.jsonl" <<'PY'
+import json, sys
+good, broken = sys.argv[1:3]
+def bot(bid):
+    return {"kind": "bot", "botId": bid, "name": f"name-{bid}", "enabled": True, "source": "local",
+            "configVersion": 2, "wakeText": "wake", "wakeCron": "*/5 * * * *", "nextWakeAt": 1700000000,
+            "model": "mock-model", "updatedAt": 1700000100}
+def sess(sid, bid):
+    return {"kind": "session", "sessionId": sid, "botId": bid, "title": f"title-{sid}",
+            "titleSource": "model", "sessionKind": "bot", "createdAt": 1700000000,
+            "updatedAt": 1700000200, "lastTurnAt": 1700000200}
+def ev(eid, sid, bid, etype, seq, msg=None):
+    data = {"message": {"role": msg[0], "content": msg[1]}} if msg else {}
+    return {"kind": "event", "eventId": eid, "sessionId": sid, "botId": bid, "eventType": etype,
+            "botSeq": seq, "createdAt": 1700000000 + seq,
+            "payload": {"type": etype, "data": data, "sessionId": sid}}
+recs = [
+    bot("b1"), bot("b2"),
+    sess("s1", "b1"), sess("s2", "b2"),
+    ev("e1", "s1", "b1", "item.completed", 1, ("user", "hello")),
+    ev("e2", "s1", "b1", "item.completed", 2, ("assistant", "hi there")),
+    ev("e3", "s2", "b2", "item.started", 3),
+    ev("e4", "s2", "b2", "item.completed", 4, ("assistant", "done")),
+]
+with open(good, "w", encoding="utf-8") as f:
+    for r in recs:
+        f.write(json.dumps(r, ensure_ascii=False) + "\n")
+with open(broken, "w", encoding="utf-8") as f:
+    f.write(json.dumps(recs[0], ensure_ascii=False) + "\n")
+    f.write(json.dumps(recs[4], ensure_ascii=False) + "\n")
+    f.write("{not valid json\n")
+PY
+
+# 1) --dry-run：只解析不落库（不创建 DB 文件），计数正确。
+if runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-import --from "$M55_DIR/records.jsonl" --dry-run --config "$M55_DIR/config.json" > "$M55_DIR/dry-run.txt" 2> "$M55_DIR/dry-run.err"; then
+  ok "M5.5 --v2-import --dry-run 退出码 0"
+else
+  bad "M5.5 --v2-import --dry-run 应返回 0"
+fi
+check "M5.5 dry-run 计数（8 行 / 2 bots / 2 sessions / 4 events / 3 messages / integrity=-）" \
+  grep -q "import: dryRun=true lines=8 filtered=0 bots=2 sessions=2 events=4 skippedEvents=0 messages=3 truncatedMessages=0 integrity=-" "$M55_DIR/dry-run.txt"
+check "M5.5 dry-run 不创建本地库文件（无副作用）" test ! -e "$M55_DIR/import.sqlite"
+
+# 2) 正式导入：单事务写入，计数正确且 integrity=ok。
+if runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-import --from "$M55_DIR/records.jsonl" --config "$M55_DIR/config.json" > "$M55_DIR/import.txt" 2> "$M55_DIR/import.err"; then
+  ok "M5.5 --v2-import 首次导入退出码 0"
+else
+  bad "M5.5 --v2-import 首次导入应返回 0"
+fi
+check "M5.5 首次导入报告（skippedEvents=0 / messages=3 / integrity=ok）" \
+  grep -q "import: dryRun=false lines=8 filtered=0 bots=2 sessions=2 events=4 skippedEvents=0 messages=3 truncatedMessages=0 integrity=ok" "$M55_DIR/import.txt"
+M55_MSG_AFTER_FIRST="$(python3 - "$M55_DIR/import.sqlite" <<'PY'
+import sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+print(con.execute("SELECT count(*) FROM messages").fetchone()[0])
+con.close()
+PY
+)"
+check "M5.5 本地库 messages 实际 3 条" test "$M55_MSG_AFTER_FIRST" = "3"
+
+# 3) 重复导入幂等：全部事件跳过、不新增消息。
+if runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-import --from "$M55_DIR/records.jsonl" --config "$M55_DIR/config.json" > "$M55_DIR/import-rerun.txt" 2>> "$M55_DIR/import.err"; then
+  ok "M5.5 --v2-import 重复导入退出码 0"
+else
+  bad "M5.5 --v2-import 重复导入应返回 0"
+fi
+check "M5.5 重复导入幂等（events=0 / skippedEvents=4 / messages=0）" \
+  grep -q "import: dryRun=false lines=8 filtered=0 bots=2 sessions=2 events=0 skippedEvents=4 messages=0 truncatedMessages=0 integrity=ok" "$M55_DIR/import-rerun.txt"
+
+# 4) --v2-status --json：schemaVersion=9 且计数与导入一致。
+runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-status --json --config "$M55_DIR/config.json" > "$M55_DIR/status.json" 2> "$M55_DIR/status.err"
+check "M5.5 --v2-status --json 显示 schemaVersion=9 且 bots=2/sessions=2/messages=3" jq -e \
+  '.schemaVersion == 9 and .counts.bots == 2 and .counts.sessions == 2 and .counts.messages == 3' "$M55_DIR/status.json"
+
+# 5) --bot 过滤：只导 b1（b2 的 session/event 计入 filtered）。
+if runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-import --from "$M55_DIR/records.jsonl" --dry-run --bot b1 --config "$M55_DIR/config.json" > "$M55_DIR/dry-run-bot.txt" 2>> "$M55_DIR/dry-run.err"; then
+  ok "M5.5 --v2-import --dry-run --bot b1 退出码 0"
+else
+  bad "M5.5 --v2-import --dry-run --bot b1 应返回 0"
+fi
+check "M5.5 --bot b1 过滤计数（filtered=4 / bots=1 / sessions=1 / events=2 / messages=2）" \
+  grep -q "import: dryRun=true lines=8 filtered=4 bots=1 sessions=1 events=2 skippedEvents=0 messages=2" "$M55_DIR/dry-run-bot.txt"
+
+# 6) 参数与失败回滚：缺 --from 中文报错 exit 2；坏 JSONL 导入失败回滚（库保持空）。
+runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-import --config "$M55_DIR/config.json" > "$M55_DIR/nofrom.out" 2> "$M55_DIR/nofrom.err"
+M55_NOFROM_RC=$?
+check "M5.5 缺 --from 返回退出码 2 且中文报错" bash -c '[ "$1" = "2" ] && grep -q "需要 --from" "$2"' bash "$M55_NOFROM_RC" "$M55_DIR/nofrom.err"
+runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-import --from "$M55_DIR/broken.jsonl" --config "$M55_DIR/config.json.rollback" > "$M55_DIR/rollback.out" 2> "$M55_DIR/rollback.err"
+M55_RB_RC=$?
+check "M5.5 坏 JSONL 导入失败（退出码非 0）且中文报错含已回滚" bash -c '[ "$1" != "0" ] && grep -q "已回滚" "$2"' bash "$M55_RB_RC" "$M55_DIR/rollback.err"
+M55_RB_COUNTS="$(python3 - "$M55_DIR/rollback.sqlite" <<'PY'
+import os, sqlite3, sys
+p = sys.argv[1]
+if not os.path.exists(p):
+    print("0,0,0")
+else:
+    con = sqlite3.connect(p)
+    bots = con.execute("SELECT count(*) FROM bots").fetchone()[0]
+    sess = con.execute("SELECT count(*) FROM sessions").fetchone()[0]
+    msgs = con.execute("SELECT count(*) FROM messages").fetchone()[0]
+    con.close()
+    print(f"{bots},{sess},{msgs}")
+PY
+)"
+check "M5.5 导入失败已整体回滚（bots=0/sessions=0/messages=0）" test "$M55_RB_COUNTS" = "0,0,0"
+
 # ---------- 13. 证据目录凭据扫描（0 命中真凭据与 vendor-prefix 字面量） ----------
 python3 - "$EVIDENCE_DIR" "$WORK/secrets" > "$EVIDENCE_DIR/checks/evidence-secret-scan.txt" <<'PY'
 import os, sys

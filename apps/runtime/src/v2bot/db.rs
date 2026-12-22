@@ -2,7 +2,9 @@
 //!
 //! M1 只写本地库，不上报网关；`outbox` 是离线发件箱，M3 起由同步层消费。
 
-use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
+use rusqlite::{
+    params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
+};
 use serde_json::Value;
 
 use super::{V2Error, V2Result};
@@ -1280,6 +1282,23 @@ impl Db {
         Ok(out)
     }
 
+    /// M5.5 / S7：批量插入迁移消息（单事务；`event_id` 冲突忽略，返回实际插入行数）。
+    ///
+    /// 供 `--v2-import` 使用；调用方若已有外层事务，应改用 [`insert_messages_batch_tx`]。
+    pub fn insert_messages_batch(&self, rows: &[ImportMessageRow]) -> V2Result<usize> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let inserted = insert_messages_batch_tx(&tx, rows)?;
+        tx.commit()?;
+        Ok(inserted)
+    }
+
+    /// M5.5 / S7：`PRAGMA integrity_check` 封装（迁移后校验，返回 SQLite 原始结论）。
+    pub fn integrity_check(&self) -> V2Result<String> {
+        Ok(self
+            .conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get::<_, String>(0))?)
+    }
+
     pub fn counts(&self) -> V2Result<Counts> {
         let count = |sql: &str| -> V2Result<i64> {
             Ok(self.conn.query_row(sql, [], |r| r.get::<_, i64>(0))?)
@@ -1299,6 +1318,54 @@ pub struct Counts {
     pub outbox: i64,
     pub wake_runs: i64,
     pub sessions: i64,
+}
+
+/// M5.5 / S7：迁移导入的消息行（本地库 `messages` 表；`event_id` 来自源端 session_events.id）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportMessageRow {
+    pub session_id: String,
+    pub role: String,
+    pub content: String,
+    pub tool_calls: Option<String>,
+    pub tool_call_id: Option<String>,
+    pub event_id: String,
+    pub created_at: i64,
+}
+
+/// M5.5 / S7：在调用方事务内批量插入迁移消息（按 `(session_id, event_id)` 幂等）。
+pub fn insert_messages_batch_tx(
+    tx: &Transaction<'_>,
+    rows: &[ImportMessageRow],
+) -> V2Result<usize> {
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let mut stmt = tx.prepare(
+        "INSERT INTO messages (session_id, role, content, tool_calls, tool_call_id, event_id, char_count, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(session_id, event_id) WHERE event_id <> '' DO NOTHING",
+    )?;
+    let mut inserted = 0usize;
+    for row in rows {
+        let char_count = row.content.chars().count()
+            + row
+                .tool_calls
+                .as_deref()
+                .map(|s| s.chars().count())
+                .unwrap_or(0);
+        let changed = stmt.execute(params![
+            row.session_id,
+            row.role,
+            row.content,
+            row.tool_calls,
+            row.tool_call_id,
+            row.event_id,
+            char_count as i64,
+            row.created_at,
+        ])?;
+        inserted += changed;
+    }
+    Ok(inserted)
 }
 
 /// outbox 三种状态计数（M2.6）。
