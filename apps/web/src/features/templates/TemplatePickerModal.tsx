@@ -1,14 +1,72 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Button, EmptyState, LoadingState, Modal } from '@/shared/ui'
-import { fetchBotTemplates, type BotTemplate } from './botTemplatesApi'
+import {
+  fetchBotTemplatePreview,
+  fetchBotTemplates,
+  type BotTemplate,
+  type BotTemplatePreview,
+} from './botTemplatesApi'
 import {
   templateCategoryLabel,
   templateExecConfigHints,
   templateLoadFailureText,
+  templatePreviewFailureText,
   toolRequirementText,
   wakeCronSummary,
 } from './templateModel'
 import './templates.css'
+
+/** 试运行预览面板（mock 确定性渲染，不调用模型）；独立导出便于静态渲染测试。 */
+export function TemplatePreviewPanel({ preview }: { preview: BotTemplatePreview }) {
+  return (
+    <div className="tpl-preview" aria-label="试运行预览">
+      <div className="tpl-preview-note" role="status">
+        {preview.previewNote || '试运行预览，未调用模型'}
+        {preview.mock ? '（mock=true）' : ''}
+      </div>
+      <section className="tpl-detail-section">
+        <h4>首轮提示样例</h4>
+        <pre className="tpl-detail-sample">{preview.firstPrompt || '（无）'}</pre>
+      </section>
+      <section className="tpl-detail-section">
+        <h4>周期唤醒（wakeCron）</h4>
+        {preview.wakeCron.length ? (
+          <ul>
+            {preview.wakeCron.map((entry) => (
+              <li key={entry.id || entry.expr}>{wakeCronSummary([entry])[0]}</li>
+            ))}
+          </ul>
+        ) : (
+          <p>无建议周期。</p>
+        )}
+      </section>
+      <section className="tpl-detail-section">
+        <h4>工具权限声明</h4>
+        {preview.tools.length ? (
+          <ul>
+            {preview.tools.map((tool) => (
+              <li key={tool.name}>
+                <strong>{toolRequirementText(tool)}</strong>
+                {tool.note ? ` — ${tool.note}` : ''}
+                {tool.configHint ? (
+                  <div className="tpl-detail-config">
+                    <code>{tool.configHint}</code>
+                  </div>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p>无工具权限声明。</p>
+        )}
+      </section>
+      <section className="tpl-detail-section">
+        <h4>mock 助手输出</h4>
+        <pre className="tpl-detail-sample">{preview.assistantOutput || '（无）'}</pre>
+      </section>
+    </div>
+  )
+}
 
 export type TemplatePickerModalProps = {
   open: boolean
@@ -22,10 +80,14 @@ export type TemplatePickerModalProps = {
  * 只做展示与选择：不伪造 wakeCron/工具控件，这些项用说明文字展开。
  */
 export function TemplatePickerModal({ open, onClose, onPick }: TemplatePickerModalProps) {
-  const [templates, setTemplates] = useState<BotTemplate[]>([])
+      const [templates, setTemplates] = useState<BotTemplate[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [selectedId, setSelectedId] = useState('')
+  const [step, setStep] = useState<'detail' | 'preview'>('detail')
+  const [preview, setPreview] = useState<BotTemplatePreview | null>(null)
+  const [previewLoading, setPreviewLoading] = useState(false)
+  const [previewError, setPreviewError] = useState('')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -48,17 +110,73 @@ export function TemplatePickerModal({ open, onClose, onPick }: TemplatePickerMod
     void load()
   }, [open, load])
 
-  useEffect(() => {
-    if (!open) setSelectedId('')
+      useEffect(() => {
+    if (!open) {
+      setSelectedId('')
+      setStep('detail')
+      setPreview(null)
+      setPreviewError('')
+    }
   }, [open])
+
+  useEffect(() => {
+    setStep('detail')
+    setPreview(null)
+    setPreviewError('')
+  }, [selectedId])
+
+  const loadPreview = useCallback(async (tpl: BotTemplate) => {
+    setStep('preview')
+    setPreviewLoading(true)
+    setPreviewError('')
+    setPreview(null)
+    try {
+      const result = await fetchBotTemplatePreview(tpl.id)
+      setPreview(result)
+    } catch (err) {
+      setPreviewError(templatePreviewFailureText(err))
+    } finally {
+      setPreviewLoading(false)
+    }
+  }, [])
 
   const selected = templates.find((row) => row.id === selectedId) || null
   const selectedHints = selected ? templateExecConfigHints(selected) : []
 
-  const footer = (
+  const footer = step === 'preview' ? (
+    <div className="tpl-picker-actions">
+      <Button
+        variant="ghost"
+        onClick={() => {
+          setStep('detail')
+          setPreviewError('')
+        }}
+      >
+        返回模板说明
+      </Button>
+      <Button
+        variant="primary"
+        disabled={!selected || loading || previewLoading}
+        onClick={() => {
+          if (selected) onPick(selected)
+        }}
+      >
+        用此模板创建
+      </Button>
+    </div>
+  ) : (
     <div className="tpl-picker-actions">
       <Button variant="ghost" onClick={onClose}>
         取消
+      </Button>
+      <Button
+        variant="default"
+        disabled={!selected || loading}
+        onClick={() => {
+          if (selected) void loadPreview(selected)
+        }}
+      >
+        试运行预览
       </Button>
       <Button
         variant="primary"
@@ -124,7 +242,29 @@ export function TemplatePickerModal({ open, onClose, onPick }: TemplatePickerMod
               )
             })}
           </ul>
-          {selected ? (
+                    {step === 'preview' ? (
+            <div className="tpl-detail" aria-label="模板试运行预览">
+              <h3 className="tpl-detail-title">试运行预览：{selected?.name || ''}</h3>
+              {previewLoading ? (
+                <LoadingState label="正在生成 mock 试运行预览…" />
+              ) : previewError ? (
+                <div className="tpl-picker-error" role="alert">
+                  <span>{previewError}</span>
+                  <Button
+                    variant="ghost"
+                    disabled={!selected}
+                    onClick={() => {
+                      if (selected) void loadPreview(selected)
+                    }}
+                  >
+                    重试
+                  </Button>
+                </div>
+              ) : preview ? (
+                <TemplatePreviewPanel preview={preview} />
+              ) : null}
+            </div>
+          ) : selected ? (
             <div className="tpl-detail" aria-label="模板详情">
               <h3 className="tpl-detail-title">{selected.name}</h3>
               <p className="tpl-detail-desc">{selected.desc}</p>

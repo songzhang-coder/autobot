@@ -3,7 +3,7 @@
  * 返回模板列表（{ok,data,total} 信封），前端只负责展示与预填；模板数据源在服务端
  * apps/server/internal/bots/templates.go，能力边界以服务端文案为准。
  */
-import { httpOriginForApi, parseApiList } from '@/shared/api'
+import { httpOriginForApi, parseApiList, parseApiResponse } from '@/shared/api'
 
 export type BotTemplateTool = {
   name: string
@@ -109,6 +109,49 @@ export function normalizeBotTemplate(raw: unknown): BotTemplate | null {
     boundaries: stringList(item.boundaries),
     createHints: stringList(item.createHints),
   }
+}
+
+/** 模板试运行预览（mock，确定性渲染，未调用模型）。 */
+export type BotTemplatePreview = {
+  templateId: string
+  name: string
+  firstPrompt: string
+  wakeCron: BotTemplateWakeCron[]
+  tools: BotTemplateTool[]
+  assistantOutput: string
+  mock: boolean
+  previewNote: string
+}
+
+export function normalizeBotTemplatePreview(raw: unknown): BotTemplatePreview | null {
+  if (!raw || typeof raw !== 'object') return null
+  const item = raw as Record<string, unknown>
+  const templateId = textOf(item.templateId)
+  const name = textOf(item.name)
+  if (!templateId || !name) return null
+  return {
+    templateId,
+    name,
+    firstPrompt: textOf(item.firstPrompt),
+    wakeCron: normalizeWakeCron(item.wakeCron),
+    tools: normalizeTools(item.tools),
+    assistantOutput: typeof item.assistantOutput === 'string' ? item.assistantOutput : '',
+    mock: item.mock === true,
+    previewNote: textOf(item.previewNote),
+  }
+}
+
+/** 拉取内置模板试运行预览（只读 mock，不创建 bot、不触发真实唤醒）。 */
+export async function fetchBotTemplatePreview(id: string): Promise<BotTemplatePreview> {
+  const templateId = textOf(id)
+  if (!templateId) throw new Error('模板 id 不能为空，请重新选择模板。')
+  const res = await fetch(apiUrl(`/api/bot-templates/${encodeURIComponent(templateId)}/preview`), {
+    credentials: 'include',
+  })
+  const data = await parseApiResponse<unknown>(res)
+  const preview = normalizeBotTemplatePreview(data)
+  if (!preview) throw new Error('试运行预览返回数据不完整，请刷新模板列表后重试。')
+  return preview
 }
 
 /** 拉取内置模板列表（只读）。失败时抛出带中文指引的 Error。 */

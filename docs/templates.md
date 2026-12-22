@@ -1,6 +1,6 @@
 # 场景模板（bot templates）
 
-> 对应切片 R7 / O7a。模板是**只读内置数据**，用于 Web 工作台「从模板开始」预填新建助手表单，不代表额外能力或承诺。
+> 对应切片 R7 / O7a（模板列表与选择）与 R19 / O7b（试运行预览与故事索引）。模板是**只读内置数据**，用于 Web 工作台「从模板开始」预填新建助手表单，不代表额外能力或承诺。
 > 相关：[v2 约定](v2.md)、[v2 runtime 工具集与安全边界](v2-tools.md)、[v2 节点](v2-node.md)、[5 分钟上手](quickstart.md)。
 
 ## 1. 接口
@@ -8,12 +8,33 @@
 | 方法 | 路径 | 鉴权 | 说明 |
 |---|---|---|---|
 | `GET` | `/api/bot-templates` | Web 登录（Cookie） | 返回内置模板列表，只读 |
+| `GET` | `/api/bot-templates/{id}/preview` | Web 登录（Cookie） | 返回该内置模板的确定性 **mock** 试运行预览，只读、不调用模型 |
 
 - 响应沿用标准信封：`{"ok":true,"data":[...],"total":3}`（`content-type: application/json`）。
 - 未登录或无 Cookie：`401 {"error":true,"message":"unauthenticated"}`（由 `access.Handle` 统一拦截）。
 - 非 GET：`405 {"error":true,"message":"method not allowed"}`。
 - 数据源：`apps/server/internal/bots/templates.go`（注册见 `apps/server/internal/bots/module.go`）。
 - 每次请求返回深拷贝，调用方修改返回值不会污染内置数据。
+
+### 2.1 试运行预览接口
+
+`GET /api/bot-templates/{id}/preview` 仅对内置模板开放，响应为标准信封 `{"ok":true,"data":{...}}`：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `templateId` | string | 模板 id（`daily-briefing` / `price-watch` / `github-watch`） |
+| `name` | string | 模板名称 |
+| `firstPrompt` | string | 首轮提示样例（按模板数据确定性拼装） |
+| `wakeCron` | object[] | 建议周期唤醒，形状同 `PATCH /api/bots/{id}` |
+| `tools` | object[] | 所需工具权限声明（`name/required/defaultEnabled/note/configHint`） |
+| `assistantOutput` | string | 一段 mock 助手输出（来自模板 `previewSample`） |
+| `mock` | boolean | 恒为 `true`，表示这不是模型真实输出 |
+| `previewNote` | string | 固定标注，包含「试运行预览，未调用模型」 |
+
+- 该接口**不调用 LLM、不访问网络、不写数据库、不创建 bot、不触发真实唤醒**；相同模板每次返回完全一致的内容（确定性）。
+- 未知模板 id：`404 {"error":true,"message":"未找到模板：<id>（内置模板为 daily-briefing / price-watch / github-watch）"}`（中文可读）。
+- 未登录：`401 {"error":true,"message":"unauthenticated"}`；非 GET：`405 {"error":true,"message":"method not allowed"}`；路径不是 `/{id}/preview`：404 中文说明。
+- 数据源：`apps/server/internal/bots/templates_preview.go`。
 
 ## 2. 模板字段
 
@@ -90,24 +111,30 @@
   - **不发送 Telegram / 企微 / Webhook 通知**；**没有自动记忆写入**（关注清单手工维护）。
 
 > 三个模板的 `previewSample` 都是**静态示例文本**，用于说明输出格式，不是模型真实运行结果，也不代表已经连上真实数据。
+>
+> **3 个真实故事索引**（README 中英文同名小节）：
+> - 每日简报 → [`daily-briefing`](#31-每日简报daily-briefing分类-daily)，见 [README.md](../README.md) 的「从模板开始：3 个真实故事」
+> - 网页价格监测 → [`price-watch`](#32-网页价格监测price-watch分类-monitor)（**必须先开启 `exec` 并 allow `curl`**）
+> - GitHub 值守 → [`github-watch`](#33-github-值守github-watch分类-dev)（**需要 `exec` + `curl`（可选 `git`）；公开仓库匿名限流约 60 次/小时，不存 Token、无 Webhook**）
 
 ## 4. 如何从模板创建
 
 1. 登录 Web 工作台，在左栏助手轨末尾（或主页列表）点 **「从模板开始」**。
 2. 弹窗会列出 3 个模板；选中后可查看岗位要求、周期唤醒说明、工具前提、记忆提示、能力边界与输出示例。
-3. 点 **「用此模板新建助手」**：模板只预填新建表单里的 **名称** 与 **岗位职责**（`promptSkills` + `boundaries`）；工作环境与模型仍需你自行选择。
-4. 周期唤醒不在新建表单里（不会伪造控件）：创建后通过接口设置，例如把每日简报设为每天 09:00：
+3. 可点 **「试运行预览」** 查看确定性 mock 预览（首轮提示样例、周期唤醒、工具权限声明、mock 助手输出与「试运行预览，未调用模型」标注）；预览不写库、不建 bot、不触发真实唤醒。看完可点「返回模板说明」或直接 **「用此模板创建」**。
+4. 点 **「用此模板新建助手」**：模板只预填新建表单里的 **名称** 与 **岗位职责**（`promptSkills` + `boundaries`）；工作环境与模型仍需你自行选择。
+5. 周期唤醒不在新建表单里（不会伪造控件）：创建后通过接口设置，例如把每日简报设为每天 09:00：
    ```bash
    curl -sS -X PATCH "$GATEWAY/api/bots/<botId>" \
      -H 'content-type: application/json' -b cookies.txt \
      -d '{"wakeCron":[{"id":"daily","expr":"0 9 * * *","tz":"Asia/Shanghai","text":"每日简报"}]}'
    ```
    模板里的 `wakeCron` 字段与这里的请求体形状一致，可直接复制 `expr`/`tz`/`text`。
-5. 若 bot 跑在 v2 runtime 节点上，按模板的工具前提修改 runtime 配置里的 `v2bot.tools` 与 `v2bot.node.permissionPolicy`，然后重启/重载节点（详见 [v2-tools.md](v2-tools.md)、[v2-node.md](v2-node.md)）。
+6. 若 bot 跑在 v2 runtime 节点上，按模板的工具前提修改 runtime 配置里的 `v2bot.tools` 与 `v2bot.node.permissionPolicy`，然后重启/重载节点（详见 [v2-tools.md](v2-tools.md)、[v2-node.md](v2-node.md)）。
 
 ## 5. 已知边界（不做或尚未实现）
 
-- 没有模板变量替换、没有「试运行预览」（预览是静态示例，不是模型输出）；模板试运行排在 O7b。
+- 没有模板变量替换；试运行预览是**确定性 mock**（不调用 LLM、不访问网络），用于展示首轮提示与输出格式，不能替代真实运行。
 - 模板不会自动写入记忆、不会自动创建 IM 通道或 Webhook。
 - 不保存任何凭据（GitHub Token、模型 Key 等）；模板里需要网络抓取的场景都显式依赖 `exec`，并默认关闭。
 - Web 弹窗只支持选择与说明展示，不能编辑模板；新增模板需修改服务端内置数据源与文档。

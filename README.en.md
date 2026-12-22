@@ -41,7 +41,13 @@ Each bot has its own duty, primary and subtask models, workspace and session own
 
 > New here? Start with the **[5-minute quickstart](docs/quickstart.en.md)**: start the service → configure a model → add your machine → create an assistant → send the first message.
 >
-> Want to prefill an assistant from the left-rail **从模板开始 (Start from template)** dialog (daily briefing / web price watch / GitHub watch)? See **[docs/templates.md](docs/templates.md)** (中文) for template fields, required tool permissions and capability boundaries.
+> Want to prefill an assistant from the left-rail **从模板开始 (Start from template)** dialog (daily briefing / web price watch / GitHub watch)? See **[docs/templates.md](docs/templates.md)** (中文) for template fields, required tool permissions and capability boundaries. You can also click **试运行预览 (Trial preview)** in the dialog to see a deterministic mock preview — no model call, no database writes, no bot created.
+
+### 3 real stories from templates
+
+- **Daily briefing (`daily-briefing`)**: on the suggested `0 9 * * *` schedule (set `wakeCron` after creation via `PATCH /api/bots/{id}`) it reads `AGENTS.md`, TODO and recent files in the workspace and turns them into a three-part Chinese brief (done / in progress / todo & risks), optionally writing `briefing.md` via `write_file`; no `exec` needed. It does not push IM/Webhook messages, and `MEMORY.md` is maintained manually. See **[docs/templates.md](docs/templates.md)**.
+- **Web price watch (`price-watch`)**: on the suggested `0 9,21 * * *` schedule it fetches product pages from your watch list with `curl`, records prices and changes in the workspace `prices.md`, and explains them in the session. **Requires enabling `exec`** (`tools.exec.enabled=true` with `curl` allowed; argv arrays only, not a security sandbox; the node's default `permissionPolicy` is `deny` and must be set to `ask` or `allow`). Failures are reported honestly, prices are never invented, and no messages are pushed. See **[docs/templates.md](docs/templates.md)**.
+- **GitHub watch (`github-watch`)**: on the suggested `0 9 * * 1-5` schedule it polls public repository issues / PRs / recent commits and summarizes what needs attention. **Requires `exec`** (`curl` allowed, optionally `git`) and changing the node's `node.permissionPolicy` from the default `deny`. It is intended for public repositories through the anonymous API (~60 requests/hour); the template stores and injects no token, has no Webhook event trigger, and sends no IM/Webhook notifications. See **[docs/templates.md](docs/templates.md)**.
 
 ---
 
