@@ -31,7 +31,7 @@ func (s *Server) handlePluginActionWS(ctx context.Context, payload []byte, p acc
 			"type":          "plugin.action.result",
 			"error":         true,
 			"ok":            false,
-			"error_message": "requestId required",
+			"error_message": "缺少 requestId，无法对应回包：请刷新页面后重试",
 		})
 		return true, nil
 	}
@@ -55,7 +55,7 @@ func (s *Server) handlePluginActionWS(ctx context.Context, payload []byte, p acc
 			"requestId": requestID,
 			"sessionId": sessionID,
 			"ok":        false,
-			"error":     "runtime unavailable",
+			"error":     "runtime 未就绪，无法执行插件动作：请确认网关与 runtime 服务可用后重试",
 		})
 		return true, nil
 	}
@@ -67,7 +67,7 @@ func (s *Server) handlePluginActionWS(ctx context.Context, payload []byte, p acc
 			"requestId": requestID,
 			"sessionId": sessionID,
 			"ok":        false,
-			"error":     "input must be an object",
+			"error":     "插件动作参数格式错误：input 必须是对象（JSON object）",
 		})
 		return true, nil
 	}

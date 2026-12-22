@@ -10,7 +10,7 @@
 #   2) 缺省时从 GitHub Release 下载 autoai-runtime-<platform> 与同名 .json，并用清单里的 sha256 校验。
 # 镜像内置 runtime 后，`docker run` 即可在「本机环境」新建会话，无需再执行 bun run build:runtime / 手工安装。
 
-ARG RUNTIME_VERSION=0.2.90
+ARG RUNTIME_VERSION=0.2.91
 ARG RUNTIME_BASE_URL=https://github.com/songzhang-coder/autobot/releases/download
 
 FROM --platform=$BUILDPLATFORM oven/bun:1.4.5 AS webbuild

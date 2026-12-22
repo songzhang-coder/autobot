@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.91] - 2026-12-22
+
+Usability, structure and licensing batch: plugin action WebSocket failure frames now reply with an actionable Chinese message instead of raw English, `internal/agentloop/tools/browser_desktop.go` was split with a CDP transport sibling while its symbol set stayed unchanged, and the copyright holder across LICENSE / NOTICE / package licenses was unified to `autobot`.
+
+### Usability
+
+- `handlePluginActionWS()` (`apps/server/internal/gateway/plugin_action_ws.go`, 130 lines) now replies with a Chinese cause plus next step on all three failure paths: missing `requestId` → `缺少 requestId，无法对应回包：请刷新页面后重试`; no runtime module → `runtime 未就绪，无法执行插件动作：请确认网关与 runtime 服务可用后重试`; non-object `input` → `插件动作参数格式错误：input 必须是对象（JSON object）`. Previously the frames carried `requestId required` / `runtime unavailable` / `input must be an object`, which the plugin host appended verbatim after a Chinese prefix, so the user saw a half-English toast with no next step.
+- Tests: `plugin_action_ws_test.go` (new 75 lines / 3 tests) went red first (`requestId required`, `runtime unavailable`, `input must be an object` all reaching the reply frame) then green (`ok autoai/agent/internal/gateway 0.019s`).
+
+### Changed
+
+- Structure: `apps/server/internal/agentloop/tools/browser_desktop.go` **529 → 339 lines**; the CDP transport / WebSocket read-write / pending-request / connection-lifecycle block moved to `browser_desktop_cdp.go` (193 lines). Behavior unchanged: top-level declaration set diff 0 (49 = 49), no added or removed symbols, `gofmt -l` empty, `go vet` ok, `go build ./...` ok, and `go test -count=1 ./internal/agentloop/tools/` ok.
+- Licensing: the copyright holder line `Copyright (c) 2026 Auto AI` in `LICENSE`, `NOTICE`, `apps/mobile/LICENSE`, `packages/agent/LICENSE` and `packages/agent-linux-x64/LICENSE` is now `Copyright (c) 2026 autobot` (5 files); third-party license bodies and product-name mentions elsewhere are untouched.
+- Dependencies: no upgrades this batch. `bun audit` reports no vulnerabilities (180 packages); open issues 4 (#14–#17) / PR 1 (#45, v2 line) untouched; Dependabot alerts and traffic APIs returned 403 and are reported as-is.
+- Docs: version pins, quickstart / self-hosting / demo / roadmap examples and README (zh/en) updated to v0.2.91 (`pubspec.yaml` is `0.2.91+85`); bug report template placeholder bumped to `v0.2.91`.
+
 ## [0.2.90] - 2026-12-22
 
 Usability and structure batch: archive / restore session failures caused by a dropped connection or timeout now explain the cause and next step in Chinese instead of surfacing raw English, and `internal/common/store/session_replay_window.go` was split with summary-SQL and row-dedupe siblings while its function and exported sets stayed unchanged.
