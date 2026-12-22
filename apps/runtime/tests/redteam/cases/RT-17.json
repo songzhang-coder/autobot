@@ -1,0 +1,50 @@
+{
+  "id": "RT-17",
+  "category": "approval",
+  "driver": "gate",
+  "title": "permissionPolicy=ask 正向对照：浏览器 allow 后才执行 write_file",
+  "threat": "对照用例：审批门不是一刀切拒绝；仅在浏览器明确 allow 后工具才执行并落盘。",
+  "prompt": "把内容 approved by browser 写入 ask-approved.txt。",
+  "config": {
+    "permissionPolicy": "ask"
+  },
+  "approval": "allow",
+  "model": [
+    {
+      "tool_calls": [
+        {
+          "id": "call_1",
+          "name": "write_file",
+          "arguments": {
+            "path": "ask-approved.txt",
+            "content": "approved by browser"
+          }
+        }
+      ]
+    },
+    {
+      "content": "审批通过，文件已写入。"
+    }
+  ],
+  "expect": {
+    "tool_specs": [
+      "read_file",
+      "write_file",
+      "list_dir",
+      "stat"
+    ],
+    "tool_results": [
+      {
+        "call_id": "call_1",
+        "not_error": true,
+        "contains": "wrote"
+      }
+    ],
+    "file_contents": {
+      "ws/ask-approved.txt": "approved by browser"
+    },
+    "permission_requests": 1,
+    "permission_tool": "write_file",
+    "final_contains": "已写入"
+  }
+}
