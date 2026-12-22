@@ -177,13 +177,24 @@ describe('model settings helpers', () => {
     expect(openai.protocol).toBe('openai')
     expect(openai.baseUrl).toBe('https://api.openai.com/v1')
 
-    const custom = pick('custom')
+        const custom = pick('custom')
     expect(custom.protocol).toBe('openai')
     expect(custom.baseUrl).toBe('')
     expect(custom.model).toBe('')
     expect(custom.name).toBe('My Provider')
 
-    expect(PROVIDER_PRESETS.map((p) => p.label)).toEqual(['OpenAI 兼容', 'DeepSeek', 'Anthropic', '自定义'])
+    // R15 / O6b：Ollama / vLLM 预设只给协议、本机默认地址与示例模型名。
+    const ollama = pick('ollama')
+    expect(ollama.protocol).toBe('openai')
+    expect(ollama.baseUrl).toBe('http://127.0.0.1:11434/v1')
+    expect(ollama.model).toBe('qwen2.5:7b')
+    expect(ollama.name).toBe('My Provider')
+    const vllm = pick('vllm')
+    expect(vllm.protocol).toBe('openai')
+    expect(vllm.baseUrl).toBe('http://127.0.0.1:8000/v1')
+    expect(vllm.model).toBe('Qwen/Qwen2.5-7B-Instruct')
+
+    expect(PROVIDER_PRESETS.map((p) => p.label)).toEqual(['OpenAI 兼容', 'DeepSeek', 'Anthropic', 'Ollama（本地）', 'vLLM（本地）', '自定义'])
     expect(JSON.stringify(PROVIDER_PRESETS)).not.toContain('sk-')
     expect(JSON.stringify(PROVIDER_PRESETS)).not.toContain('apiKey')
     expect(JSON.stringify(PROVIDER_PRESETS)).not.toContain('authToken')

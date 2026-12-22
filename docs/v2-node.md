@@ -172,7 +172,12 @@ autoai-runtime --v2-node --config ~/.config/autobot/v2.json
 - 调用模型时的选择顺序（D2）：bot 的 `model` 与本地 `providers.provider_id` 或 `providers.model` 匹配 →
   使用该 gateway provider 的 `base_url`/`model` 与解密后的 `apiKey`；匹配不到或未收到下发 → 回退本地
   `v2bot.llm` 配置。`provider.revoke` 仅把行标记 `enabled=0`（重复撤销幂等），之后调用返回错误或回退本地。
-- 排障命令：`--v2-status --json` 的 `llm.providers` 列出已启用 provider id；`--v2-doctor` 不调模型、不打印凭据。
+- 失败回退（O6b / R15）：`v2bot.llm.providerOrder` 为有序 provider id 列表。模型匹配到的 provider 失败后，
+  按 `providerOrder` 继续尝试（保序去重）；网络错误/超时/HTTP 408/429/5xx/解析失败可回退，401/403 也回退
+  （每个 provider 凭据独立），400/404/405/413/422 等其它 4xx 不回退。每次尝试写入 `ChatResponse.attempts`，
+  链长 > 1 时打 `phase=llm-fallback` 日志（只含 provider id/outcome/耗时，不含 Key/密文）。
+- 排障命令：`--v2-status --json` 的 `llm.providers` 列出已启用 provider id、`llm.providerOrder` 显示回退顺序；
+  `--v2-check-config` / `--v2-doctor` 同样显示 `providerOrder`；均不调模型、不打印凭据。
 
 ### 7.1 模型凭据轮转（M5.4 / S6：手动轮转 + 到期告警）
 

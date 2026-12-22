@@ -648,6 +648,7 @@ mod tests {
                 api_key: "k".into(),
                 model: "m".into(),
                 timeout_sec: 60,
+                provider_order: Vec::new(),
             },
         }
     }

@@ -150,6 +150,8 @@ pub struct StatusReport {
     pub llm_base_url: String,
     pub llm_model: String,
     pub api_key_configured: bool,
+    /// R15 / O6b：provider 失败回退顺序（`v2bot.llm.providerOrder`，只含 id）。
+    pub llm_provider_order: Vec<String>,
     /// v2-node 配置摘要（M3.2）。
     pub node: Option<NodeStatus>,
     /// M3.4：本地 `providers` 表已启用的 provider id（只列 id，不含凭据/密文）。
@@ -219,6 +221,7 @@ impl StatusReport {
                 "model": self.llm_model,
                 "apiKeyConfigured": self.api_key_configured,
                 "providers": self.providers,
+                "providerOrder": self.llm_provider_order,
             },
             "node": match &self.node {
                 Some(n) => json!({
@@ -271,7 +274,7 @@ impl StatusReport {
         lines.push(format!("nextWakeAt={}", fmt_ts_opt(self.next_wake_at)));
         lines.push(format!("lockPresent={}", self.lock_present));
         lines.push(format!(
-            "llm: baseUrl={} model={} apiKey={} providers={}",
+            "llm: baseUrl={} model={} apiKey={} providers={} providerOrder={}",
             self.llm_base_url,
             self.llm_model,
             if self.api_key_configured {
@@ -283,6 +286,11 @@ impl StatusReport {
                 "-".to_string()
             } else {
                 self.providers.join(",")
+            },
+            if self.llm_provider_order.is_empty() {
+                "-".to_string()
+            } else {
+                self.llm_provider_order.join(",")
             }
         ));
         if let Some(n) = &self.node {
@@ -369,6 +377,7 @@ pub fn collect_status(config_path: &str, cfg: &V2BotConfig) -> V2Result<StatusRe
         llm_base_url: cfg.llm.base_url.clone(),
         llm_model: cfg.llm.model.clone(),
         api_key_configured: !cfg.llm.api_key.is_empty(),
+        llm_provider_order: cfg.llm.provider_order.clone(),
         node: Some(NodeStatus::from_config(cfg)),
         providers: Vec::new(),
         memory: MemoryStatus::from_config(cfg),
@@ -703,13 +712,18 @@ fn check_llm(cfg: &V2BotConfig) -> DoctorCheck {
         name: "llm",
         ok: true,
         detail: format!(
-            "baseUrl={} model={} apiKey={}",
+            "baseUrl={} model={} apiKey={} providerOrder={}",
             cfg.llm.base_url,
             cfg.llm.model,
             if cfg.llm.api_key.is_empty() {
                 "missing"
             } else {
                 "configured"
+            },
+            if cfg.llm.provider_order.is_empty() {
+                "-".to_string()
+            } else {
+                cfg.llm.provider_order.join(",")
             }
         ),
     }
@@ -948,6 +962,7 @@ mod tests {
                 api_key: "test-key".into(),
                 model: model.into(),
                 timeout_sec: 60,
+                provider_order: Vec::new(),
             },
         }
     }
@@ -978,6 +993,7 @@ mod tests {
             llm_base_url: "http://127.0.0.1:9".into(),
             llm_model: "m".into(),
             api_key_configured: true,
+            llm_provider_order: Vec::new(),
             node: None,
             providers: Vec::new(),
             memory: MemoryStatus {

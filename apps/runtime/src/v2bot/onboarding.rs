@@ -58,6 +58,8 @@ pub struct ConfigCheck {
     pub model: String,
     pub base_url: String,
     pub api_key_configured: bool,
+    /// R15 / O6b：provider 失败回退顺序（只含 provider id，不含凭据）。
+    pub provider_order: Vec<String>,
     pub tz_offset_minutes: i32,
     pub daemon: DaemonConfig,
     pub tools: ToolPolicy,
@@ -69,7 +71,7 @@ pub struct ConfigCheck {
 impl ConfigCheck {
     pub fn to_text(&self) -> String {
         let mut text = format!(
-            "config={}\nenabled={}\ndbPath={}\nworkspaceRoot={}\nbots={} (cronEntries={})\nmodel={}\nbaseUrl={}\napiKey={}\ntzOffsetMinutes={}\ndaemon.pollSec={} catchUpMax={} retryMax={} retryBackoffSec={}\ntools.read=true write={} list={} stat={} maxWriteBytes={} maxListEntries={}\ntools.exec.enabled={} allow=[{}] timeoutSec={} maxOutputBytes={}\ncontext.maxChars={} toolResultChars={} memoryMaxChars={} titleMaxChars={} memoryFile={} mode={}",
+            "config={}\nenabled={}\ndbPath={}\nworkspaceRoot={}\nbots={} (cronEntries={})\nmodel={}\nbaseUrl={}\napiKey={}\nproviderOrder={}\ntzOffsetMinutes={}\ndaemon.pollSec={} catchUpMax={} retryMax={} retryBackoffSec={}\ntools.read=true write={} list={} stat={} maxWriteBytes={} maxListEntries={}\ntools.exec.enabled={} allow=[{}] timeoutSec={} maxOutputBytes={}\ncontext.maxChars={} toolResultChars={} memoryMaxChars={} titleMaxChars={} memoryFile={} mode={}",
             self.config_path,
             self.enabled,
             self.db_path,
@@ -79,6 +81,11 @@ impl ConfigCheck {
             self.model,
             self.base_url,
             if self.api_key_configured { "configured" } else { "missing" },
+            if self.provider_order.is_empty() {
+                "-".to_string()
+            } else {
+                self.provider_order.join(",")
+            },
             self.tz_offset_minutes,
             self.daemon.poll_sec,
             self.daemon.catch_up_max,
@@ -224,7 +231,8 @@ pub fn init_config(
                 "baseUrl": INIT_DEFAULT_BASE_URL,
                 "apiKeyEnv": DEFAULT_API_KEY_ENV,
                 "model": model,
-                "timeoutSec": 60
+                "timeoutSec": 60,
+                "providerOrder": []
             }
         }
     });
@@ -257,6 +265,7 @@ pub fn check_config(path: &Path) -> V2Result<ConfigCheck> {
         model: cfg.llm.model.clone(),
         base_url: cfg.llm.base_url.clone(),
         api_key_configured: !cfg.llm.api_key.is_empty(),
+        provider_order: cfg.llm.provider_order.clone(),
         tz_offset_minutes: cfg.tz_offset_minutes,
         daemon: cfg.daemon.clone(),
         tools: cfg.tools.clone(),
@@ -444,6 +453,7 @@ mod tests {
                 api_key: "k".into(),
                 model: "m".into(),
                 timeout_sec: 60,
+                provider_order: Vec::new(),
             },
         }
     }

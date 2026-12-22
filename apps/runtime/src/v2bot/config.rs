@@ -264,6 +264,9 @@ pub struct LlmConfig {
     pub api_key: String,
     pub model: String,
     pub timeout_sec: u64,
+    /// R15 / O6b：provider 失败回退顺序（`v2bot.llm.providerOrder`，只含 provider id）。
+    /// 为空时保持旧行为：主选失败直接报错，不回退到其他 provider。
+    pub provider_order: Vec<String>,
 }
 
 impl fmt::Debug for LlmConfig {
@@ -273,6 +276,7 @@ impl fmt::Debug for LlmConfig {
             .field("api_key", &"<redacted>")
             .field("model", &self.model)
             .field("timeout_sec", &self.timeout_sec)
+            .field("provider_order", &self.provider_order)
             .finish()
     }
 }
@@ -1173,6 +1177,8 @@ fn parse_llm(section: &Value, allow_env: bool) -> V2Result<LlmConfig> {
         .map(|v| v.clamp(5, 600))
         .unwrap_or(DEFAULT_TIMEOUT_SEC);
 
+    let provider_order = parse_provider_order(section)?;
+
     let mut api_key = inline_key.unwrap_or_default();
     let env_base = if allow_env {
         env_value("OPENAI_BASE_URL")
@@ -1205,6 +1211,7 @@ fn parse_llm(section: &Value, allow_env: bool) -> V2Result<LlmConfig> {
                     .unwrap_or_default(),
                 model: env_model.unwrap_or(model),
                 timeout_sec,
+                provider_order: provider_order.clone(),
             });
         }
     }
@@ -1216,7 +1223,40 @@ fn parse_llm(section: &Value, allow_env: bool) -> V2Result<LlmConfig> {
         api_key,
         model,
         timeout_sec,
+        provider_order,
     })
+}
+
+/// R15 / O6b：解析 `v2bot.llm.providerOrder`（provider id 数组；trim、忽略空项、保序去重）。
+/// 字段缺省/null = 空数组；类型不对返回带字段名的配置错误。
+fn parse_provider_order(section: &Value) -> V2Result<Vec<String>> {
+    let Some(raw) = section.get("providerOrder") else {
+        return Ok(Vec::new());
+    };
+    if raw.is_null() {
+        return Ok(Vec::new());
+    }
+    let Some(items) = raw.as_array() else {
+        return Err(V2Error::Config(
+            "v2bot.llm.providerOrder must be an array of provider ids".into(),
+        ));
+    };
+    let mut order: Vec<String> = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(id) = item.as_str() else {
+            return Err(V2Error::Config(
+                "v2bot.llm.providerOrder entries must be strings".into(),
+            ));
+        };
+        let id = id.trim();
+        if id.is_empty() {
+            continue;
+        }
+        if !order.iter().any(|existing| existing == id) {
+            order.push(id.to_string());
+        }
+    }
+    Ok(order)
 }
 
 fn env_value(key: &str) -> Option<String> {
@@ -1431,6 +1471,7 @@ mod tests {
             api_key: "super-secret".into(),
             model: "m".into(),
             timeout_sec: 60,
+            provider_order: Vec::new(),
         };
         let dbg = format!("{cfg:?}");
         assert!(!dbg.contains("super-secret"));

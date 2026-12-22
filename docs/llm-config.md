@@ -71,3 +71,111 @@ v2 分支的 runtime 在本地 SQLite 记录模型响应中的 `usage.prompt_tok
 预算超限时 runtime 在调用模型前暂停唤醒（`wake_runs.status=paused`，中文原因写入 `last_error`），
 下一日/月窗口自动恢复。查询用 `autoai-runtime --v2-usage`；完整字段与配置示例见
 [v2-ops.md §14](v2-ops.md#14-用量统计费用估算与预算暂停o6a--r14)。
+
+## Ollama / vLLM 三步接入（O6b / R15）
+
+本地模型只需暴露 **OpenAI 兼容** 的 `chat/completions`。下面命令是上游标准用法；模型名、端口与机器性能请按实际环境调整，本文不内置任何价格或性能承诺。
+
+### 第一步：启动本地服务并准备模型
+
+**Ollama**（默认监听 `127.0.0.1:11434`）：
+
+```bash
+ollama serve                 # 独立终端保持运行（若已作为系统服务运行可跳过）
+ollama pull qwen2.5:7b       # 下载一个支持中文的常用模型（按显存选择其它尺寸）
+curl -sS http://127.0.0.1:11434/v1/models   # 应返回 models 列表
+```
+
+- OpenAI 兼容 Base URL：`http://127.0.0.1:11434/v1`
+- 模型名：与 `ollama list` 显示的名称一致，例如 `qwen2.5:7b`
+
+**vLLM**（默认示例端口 `8000`）：
+
+```bash
+pip install vllm             # 或按 vLLM 官方文档用容器安装
+vllm serve Qwen/Qwen2.5-7B-Instruct --host 127.0.0.1 --port 8000
+curl -sS http://127.0.0.1:8000/v1/models    # 应返回 models 列表
+```
+
+- OpenAI 兼容 Base URL：`http://127.0.0.1:8000/v1`
+- 模型名：`vllm serve` 的 `served-model-name`（未显式指定时通常为模型路径，如 `Qwen/Qwen2.5-7B-Instruct`）
+
+### 第二步：在 Web 设置页添加服务商
+
+「助手设置」→「模型」→「添加服务商」，点顶部预设 **Ollama（本地）** 或 **vLLM（本地）**：
+预设只填协议 `openai`、Base URL 与建议模型名，不填任何密钥、不自动保存。
+
+1. 名称可填 `本地 Ollama` / `本地 vLLM`；按需修正 Base URL 与模型名。
+2. API Key 填任意**占位值**（如 `ollama` / `local`）：本地服务通常忽略 `Authorization`，
+   但网关要求默认服务商有非空 `apiKey` 或 `authToken`；占位值不是真实密钥，也不要复用线上 Key。
+3. 点「测试连通性」（OpenAI 兼容会请求 `{baseUrl}/v1/models`），通过后「设为默认」。
+4. 若模型/服务端不支持 OpenAI `tools`，先发纯文本任务验证链路；工具轮次是否可用取决于模型 chat template。
+
+### 第三步：runtime / 网关配置与验证
+
+- **网关托管（推荐）**：设置页保存后网关会把该 provider 下发给在线 v2-node，runtime 用解密凭据调用；
+  无需在 runtime 配置里再写一遍密钥。
+- **runtime 本地直配（离线/单机）**：在 `v2bot.llm` 写本地地址与模型；密钥可用 `apiKeyEnv`：
+
+```json
+{
+  "v2bot": {
+    "enabled": true,
+    "llm": {
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "model": "qwen2.5:7b",
+      "apiKeyEnv": "LOCAL_LLM_API_KEY",
+      "timeoutSec": 120
+    }
+  }
+}
+```
+
+验证：
+
+```bash
+autoai-runtime --v2-check-config --config ./autobot.json   # 脱敏摘要：baseUrl/model/providerOrder
+autoai-runtime --v2-doctor --config ./autobot.json         # llm / workspace / curl / DB 等检查
+```
+
+**localhost 与容器注意**：
+
+- `127.0.0.1` 指**进程所在机器**。网关/runtime 跑在容器里时，这是容器自身，不是宿主：
+  用宿主可达 IP、Docker Desktop 的 `host.docker.internal`，Linux 可在 `docker run` 加
+  `--add-host=host.docker.internal:host-gateway`；或让模型服务监听内网地址。
+- Ollama 监听其它地址需设置 `OLLAMA_HOST=0.0.0.0:11434`；vLLM 用 `--host 0.0.0.0`。
+  仅在可信内网这样绑定，公网暴露必须加鉴权/反向代理，Ollama/vLLM 本身不是公网网关。
+- 本地模型首次加载较慢，`timeoutSec` 建议 120 左右；端口/模型名不一致时表现为连接错误或 404。
+- 仅支持 OpenAI 兼容 Chat Completions；Anthropic 协议、非 OpenAI 路径的推理服务不适用。
+
+## provider 失败按配置顺序回退（O6b / R15）
+
+网关下发的 provider 由 runtime 本地缓存（见 [v2-node.md §7](v2-node.md#7-provider-下发与本地缓存)）。
+配置 `v2bot.llm.providerOrder` 可指定失败回退顺序：
+
+```json
+{
+  "v2bot": {
+    "llm": {
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "model": "qwen2.5:7b",
+      "apiKeyEnv": "LOCAL_LLM_API_KEY",
+      "providerOrder": ["prov-primary", "prov-backup"]
+    }
+  }
+}
+```
+
+- **顺序**：先按 bot 模型匹配到的 provider（`provider_id == model` 或 `providers.model == model`），
+  再按 `providerOrder` 中的 provider id 依次尝试，重复项按首次出现去重；`providerOrder` 为空时保持
+  旧行为（模型匹配不到就回退本地 `v2bot.llm`）。`providerOrder` 里不存在的/已撤销的 provider 会被跳过。
+- **可回退**：网络错误、TLS/DNS/连接失败、超时、HTTP 408/429/5xx、响应 JSON/choices 解析失败。
+- **401/403 也回退**：每个 provider 有独立凭据，单个 Key 失效不应阻断链上其它 provider；
+  链长有界，日志只记 provider id 与状态码，不打印 Key。
+- **不回退**：HTTP 400/404/405/413/422 等其它 4xx（请求/模型契约错误，快速失败，避免把同一错误打到所有 provider）。
+- **留痕**：`ChatResponse.attempts` 记录每次尝试（provider id、outcome、是否可回退、耗时）；
+  链长 > 1 时 stderr 输出 `phase=llm-fallback` 单行日志（无 Key/密文）；失败最终错误信息按链顺序列出。
+  `llm_usage.provider_id` 记录最终成功的 provider；`--v2-check-config` / `--v2-status` / `--v2-doctor`
+  的摘要都显示 `providerOrder`。
+- 回退只发生在**单个调用内**；不会改写 provider 配置，也不会自动把失败的 provider 设为默认。
+

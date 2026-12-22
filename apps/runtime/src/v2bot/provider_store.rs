@@ -487,7 +487,31 @@ pub fn resolve_llm_config_at(
             row.model.clone()
         },
         timeout_sec: fallback.timeout_sec,
+        provider_order: fallback.provider_order.clone(),
     })
+}
+
+/// R15 / O6b：仅按模型名找已启用的 provider id（不解密、不需要 token）。
+/// 匹配规则同 `resolve_llm_config_by_model`（`provider_id == model` 或 `providers.model == model`，
+/// 按 provider_id 升序取第一个）；无匹配返回 `None`。
+pub fn find_provider_id_by_model(db: &Db, model: &str) -> Result<Option<String>, String> {
+    let model = model.trim();
+    if model.is_empty() {
+        return Ok(None);
+    }
+    let ids = db.provider_ids(true).map_err(|e| e.to_string())?;
+    for id in ids {
+        let Some(row) = get_provider(db, &id).map_err(|e| e.to_string())? else {
+            continue;
+        };
+        if !row.enabled {
+            continue;
+        }
+        if row.provider_id == model || row.model == model {
+            return Ok(Some(row.provider_id));
+        }
+    }
+    Ok(None)
 }
 
 /// 按模型名/providerId 选择已启用 provider（M3-D2：gateway provider 优先，匹配不到回退本地配置）。
@@ -549,6 +573,7 @@ pub fn resolve_llm_config_by_model_with_id(
                     row.model.clone()
                 },
                 timeout_sec: fallback.timeout_sec,
+                provider_order: fallback.provider_order.clone(),
             };
             return Ok((cfg, row.provider_id));
         }

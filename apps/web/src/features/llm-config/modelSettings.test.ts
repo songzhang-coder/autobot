@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import type { LLMProvider } from './api'
-import { defaultProviderHint, providerDeleteView } from './modelSettings'
+import { PROVIDER_PRESETS, applyProviderPreset, defaultProviderHint, emptyProviderForm, providerDeleteView } from './modelSettings'
 
 function provider(overrides: Partial<LLMProvider> = {}): LLMProvider {
   return {
@@ -64,5 +64,41 @@ describe('defaultProviderHint', () => {
     const hint = defaultProviderHint(provider({ isDefault: true }), 1)
     expect(hint).toContain('唯一')
     expect(hint).toContain('没有默认模型')
+  })
+})
+
+
+describe('local model presets (Ollama / vLLM)', () => {
+  it('offers Ollama and vLLM presets with the documented localhost base URLs', () => {
+    const ollama = PROVIDER_PRESETS.find((p) => p.id === 'ollama')
+    expect(ollama).toBeDefined()
+    expect(ollama?.label).toContain('Ollama')
+    expect(ollama?.protocol).toBe('openai')
+    expect(ollama?.baseUrl).toBe('http://127.0.0.1:11434/v1')
+    expect(ollama?.model).toBe('qwen2.5:7b')
+
+    const vllm = PROVIDER_PRESETS.find((p) => p.id === 'vllm')
+    expect(vllm).toBeDefined()
+    expect(vllm?.label).toContain('vLLM')
+    expect(vllm?.protocol).toBe('openai')
+    expect(vllm?.baseUrl).toBe('http://127.0.0.1:8000/v1')
+    expect(vllm?.model).toBe('Qwen/Qwen2.5-7B-Instruct')
+
+    // 预设只含协议/Base URL/建议模型名，不携带任何密钥字段或 sk- 值。
+    for (const preset of PROVIDER_PRESETS) {
+      expect(Object.keys(preset).sort()).toEqual(['baseUrl', 'id', 'label', 'model', 'protocol'])
+      expect(JSON.stringify(preset)).not.toContain('sk-')
+    }
+  })
+
+  it('applyProviderPreset fills baseUrl/model/protocol and keeps user-entered keys', () => {
+    const form = { ...emptyProviderForm(), name: 'local', apiKey: 'ollama', authToken: 'tok' }
+    const applied = applyProviderPreset(form, PROVIDER_PRESETS.find((p) => p.id === 'ollama')!)
+    expect(applied.baseUrl).toBe('http://127.0.0.1:11434/v1')
+    expect(applied.model).toBe('qwen2.5:7b')
+    expect(applied.protocol).toBe('openai')
+    expect(applied.apiKey).toBe('ollama')
+    expect(applied.authToken).toBe('tok')
+    expect(applied.name).toBe('local')
   })
 })
