@@ -142,6 +142,10 @@ jobs:
       - name: rustfmt (v2bot)
         if: steps.v2bot.outputs.enabled == 'true'
         run: bash scripts/v2-rustfmt-check.sh
-      # M3.6 起：隔离端到端验收脚本只在 CI 做语法检查（真跑需要临时 PG/端口，留在本机/人工执行）。
+            # M3.6 起：隔离端到端验收脚本只在 CI 做语法检查（真跑需要临时 PG/端口，留在本机/人工执行）。
       - name: bash -n (v2-node e2e script)
         run: bash -n scripts/v2-node-e2e.sh
+      # M4.8 起：长跑 / kill -9 / 整段断网 chaos 脚本同样只做语法检查，不设为阻断 job
+      #（完整跑 30 分钟，本机人工执行，证据落 /home/autoai/v2-m4-evidence/chaos-<mode>-<run>/）。
+      - name: bash -n (v2-node chaos script)
+        run: bash -n scripts/v2-node-chaos.sh

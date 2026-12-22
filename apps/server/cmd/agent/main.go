@@ -93,6 +93,7 @@ func main() {
 	nodeOpts := nodes.Options{
 		Enabled:             cfg.V2Node,
 		HeartbeatSec:        cfg.V2NodeHeartbeatSec,
+		LeaseSec:            cfg.V2NodeLeaseSec,
 		RateLimitPerSec:     cfg.V2NodeRateLimitPerSec,
 		OutboxPruneInterval: cfg.V2NodeOutboxPruneInterval,
 		OutboxRetention:     time.Duration(cfg.V2NodeOutboxRetentionDays) * 24 * time.Hour,

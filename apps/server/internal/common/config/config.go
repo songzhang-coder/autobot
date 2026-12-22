@@ -45,6 +45,8 @@ type Config struct {
 	V2Node bool
 	// V2NodeHeartbeatSec v2-node 心跳间隔秒（WS_NODE_HEARTBEAT_SEC，默认 20）。
 	V2NodeHeartbeatSec int
+	// V2NodeLeaseSec bot 分配租约时长秒（WS_NODE_LEASE_SEC，默认 90；仅测试/隔离环境缩短用）。
+	V2NodeLeaseSec int
 	// V2NodeRateLimitPerSec 每连接逐帧限流速率（WS_NODE_RATE_LIMIT_PER_SEC，默认 50）。
 	V2NodeRateLimitPerSec int
 	// V2NodeOutboxPruneInterval node_outbox 清理间隔（WS_NODE_OUTBOX_PRUNE_INTERVAL，默认 6h）。
@@ -92,6 +94,7 @@ func Load() Config {
 		DesktopIdleStopHours:      parseNonNegativeInt(os.Getenv("AUTOAI_DESKTOP_IDLE_STOP_HOURS"), 12),
 		V2Node:                    isTruthy(os.Getenv("WS_V2_NODE")),
 		V2NodeHeartbeatSec:        parseNonNegativeInt(os.Getenv("WS_NODE_HEARTBEAT_SEC"), 20),
+		V2NodeLeaseSec:            parseNonNegativeInt(os.Getenv("WS_NODE_LEASE_SEC"), 90),
 		V2NodeRateLimitPerSec:     parseNonNegativeInt(os.Getenv("WS_NODE_RATE_LIMIT_PER_SEC"), 50),
 		V2NodeOutboxPruneInterval: parseDurationEnv(os.Getenv("WS_NODE_OUTBOX_PRUNE_INTERVAL"), 6*time.Hour),
 		V2NodeOutboxRetentionDays: parseNonNegativeInt(os.Getenv("WS_NODE_OUTBOX_RETENTION_DAYS"), 7),

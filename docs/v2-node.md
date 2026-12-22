@@ -63,6 +63,7 @@ curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
 | `WS_NODE_OUTBOX_RETENTION_DAYS` | `7` | outbox 保留天数：只删除 `acked` 与 `provider delivered` 且早于该窗口的行，`pending` 永不清理 |
 | `WS_NODE_PERMISSION_SWEEP_SEC` | `5` | 权限请求过期扫描间隔（秒，`<=0` 回退默认），复用 M4.4 `ExpireNodePermissions` |
 | `WS_NODE_TOKEN_SWEEP_SEC` | `300` | 过期 node token 扫描间隔（秒，`<=0` 回退默认）：置 `revoked_at` 并踢连接 `4002 auth_revoked` |
+| `WS_NODE_LEASE_SEC` | `90` | bot 租约时长（秒，`<=0` 回退默认）：`bot.assign` 写入的 `lease_expires_at = now + LeaseSec`，过期后由 `ReclaimExpiredLeases` 回收并允许离线重指派（M4.8 新增，默认值与原常量 90s 一致；chaos 脚本用缩短值压缩验证时间） |
 | `WS_V2_CHANNEL_TIMEOUT_SEC` | `600` | M4.7 渠道 ingress relay 入站待终态超时（秒，默认 600）；超时由后台 sweeper 把入站置 `expired` 并推 `channel.reply{kind:"error",text:"执行超时",code:"timeout"}`；`<=0` 回退默认 600 |
 | `WS_LOCAL_LOGIN` | 关闭 | 仅本机调试用；开启后 `GET /api/auth/local/login` 免登；**对外部署必须关闭**并配置正式登录与 HTTPS `AUTH_PUBLIC_URL` |
 | `AUTOBOT_SECRET_KEY` | 无 | 32 字节主密钥（base64/base64url/hex）；网关用它静态加密 PG 中的 `llm_providers` 凭据（`enc:v1:`）。未配置会告警并按明文兼容模式工作，仅限开发环境 |
@@ -462,6 +463,6 @@ bash scripts/v2-node-e2e.sh
 再删除临时工作目录（除非 `E2E_KEEP_WORK=1`）。默认端口 15439/18082/18084/18083，若被占用会拒绝启动并退出 2。
 **不要在任何真实/线上环境运行该脚本**；它只写入自己的临时目录与临时 PostgreSQL。
 
-实测（2026-12-22 CST）：两轮隔离执行（证据 `/home/autoai/v2-m3-evidence/run1`、`run2`）均 **74 项 PASS / 0 FAIL**；
+实测（2026-12-22 CST）：隔离执行首轮与复跑（证据 `/home/autoai/v2-m3-evidence/run1`、`run2`）均 **74 项 PASS / 0 FAIL**；
 第二轮用于确认可重复执行（上一轮 `trap` 已清进程、临时 PG data dir 与临时库，端口 15439/18082/18083/18084
 全部释放后再次启动成功）。实测冻结的协议字段/错误码/游标口径见 `docs/ws-v2-node-protocol.md` §12。
