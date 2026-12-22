@@ -17,7 +17,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// R9 / O3c：Web 记忆页的网关代理（docs/v2.md §27）。
+// R9 / O3c：Web 记忆页的网关代理（docs/v2.md §28）。
 //
 // 架构 D4：runtime 不监听入站 HTTP；浏览器 → 网关 Web 鉴权 API →
 // v2-node `memory.request` / `memory.response`（live-only，不写 outbox）→ runtime 本地 SQLite。

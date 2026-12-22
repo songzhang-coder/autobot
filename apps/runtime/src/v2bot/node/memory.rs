@@ -1,6 +1,6 @@
 //! R9 / O3c：`memory.request` / `memory.response` —— 网关代理 Web 记忆页的 runtime 侧处理。
 //!
-//! 安全边界（与 `docs/v2.md` §27 / `docs/ws-v2-node-protocol.md` §2 一致）：
+//! 安全边界（与 `docs/v2.md` §28 / `docs/ws-v2-node-protocol.md` §2 一致）：
 //! - 只接受已分配给本节点的 gateway bot（`bots.owner_node_id == 自身 nodeId` 且 `source='gateway'`）；
 //!   其它节点/本地/不存在的 bot 一律拒绝，避免网关横向读取本地数据；
 //! - `action` 白名单 `list|search|add|update|forget`；layer 走 `normalize_layer`；content/key/query/id

@@ -320,7 +320,7 @@ fixture、`recover_interrupted_prompts`）。e2e 未制造跨 20 页上限与 mu
 
 ## 17. R9 记忆代理（`memory.request` / `memory.response`）
 
-Web 记忆页（`docs/v2.md` §27）不要求 runtime 监听入站 HTTP（D4）：浏览器 → 网关 REST → 既有 `/ws/v2/node` → runtime 本地 SQLite（`memories`，schema v10）。
+Web 记忆页（`docs/v2.md` §28）不要求 runtime 监听入站 HTTP（D4）：浏览器 → 网关 REST → 既有 `/ws/v2/node` → runtime 本地 SQLite（`memories` 表 v10 引入，当前 schema v11）。
 
 - **方向与关联**：`memory.request` 仅 gw→runtime（信封带 `botId` 与 `data.requestId`）；runtime 对每个非空 `requestId` 回恰好一帧 `memory.response`（`data.requestId` 回显），live-only 不写 outbox。网关按 `(nodeId, requestId)` 在内存等待表关联，默认超时 8 秒（超时 504），不改 PG 表/迁移。
 - **`memory.request.data`**：`{requestId, botId, action, layer?, key?, content?, id?, query?, limit?}`；`action ∈ list|search|add|update|forget`。`limit` 缺省 50、上限 200。

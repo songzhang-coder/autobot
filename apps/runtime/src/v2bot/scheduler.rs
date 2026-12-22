@@ -11,6 +11,7 @@ use super::agent;
 use super::config::V2BotConfig;
 use super::cron;
 use super::db::{BotRow, Db};
+use super::usage;
 use super::{format_ts, now_secs, V2Error, V2Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +24,8 @@ pub struct RunReport {
     pub rounds_total: usize,
     /// 本轮所有成功唤醒累计的工具调用次数（供 `--v2-status`/M2.6）。
     pub tool_calls_total: usize,
+    /// O6a / R14：因每 bot 日/月预算用尽而暂停的唤醒数（未调用模型）。
+    pub paused: usize,
 }
 
 /// 本次到期的唤醒类型（优先级：睡眠 > 失败重试 > 计划）。
@@ -128,6 +131,7 @@ pub fn run_due_wakes_once(db: &Db, cfg: &V2BotConfig, now: i64) -> V2Result<RunR
         failed: 0,
         rounds_total: 0,
         tool_calls_total: 0,
+        paused: 0,
     };
     let max_runs = cfg.daemon.catch_up_max.max(1) as usize;
     let tick_started = Instant::now();
@@ -187,6 +191,16 @@ fn process_bot_wake(
         report.skipped += 1;
         log_line("skip", &bot.bot_id, &wake_id, attempt, 0, "already-ran");
         handle_skipped(db, cfg, bot, kind, now)?;
+        return Ok(());
+    }
+
+    // O6a / R14：预算判定在写 started outbox / 调模型之前；达到上限则暂停并推进到下一周期。
+    if let Some(reason) = usage::check_budget(db, cfg, &bot.bot_id, now)? {
+        let reason = agent::truncate_chars(&reason, 500);
+        db.finish_wake_with_error(&wake_id, "paused", Some(&reason), now)?;
+        report.paused += 1;
+        log_line("paused", &bot.bot_id, &wake_id, attempt, 0, &reason);
+        handle_success(db, cfg, bot, kind, now)?;
         return Ok(());
     }
 
@@ -620,6 +634,8 @@ mod tests {
             tool_rounds: 2,
             daemon: super::super::config::DaemonConfig::default(),
             outbox: super::super::outbox::OutboxConfig::default(),
+            budget: super::super::config::BudgetPolicy::default(),
+            pricing: super::super::config::PricingConfig::default(),
             tools: super::super::tools::ToolPolicy::new("/tmp"),
             context: super::super::context::ContextPolicy::default(),
             memory_file: "MEMORY.md".into(),

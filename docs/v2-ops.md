@@ -16,6 +16,7 @@
 | `autoai-runtime --v2-outbox status\|dump\|ack\|prune --config PATH` | 离线发件箱运维 | 0/1/2 |
 | `autoai-runtime --v2-sessions [--bot ID] [--json] [--config PATH]` | 会话列表（只读 DB，不建库） | 0/1/2 |
 | `autoai-runtime --v2-memory list\|search\|add\|forget\|export [--bot ID] [--layer L] [--limit N] [--json] [--key K --content TEXT --source S --provenance P] --config PATH` | 三层记忆（profile / projects / episodic）的列出/检索/写入/忘记/导出；只读子命令不建库 | 0/1/2 |
+| `autoai-runtime --v2-usage [--bot ID] [--json] [--day N\|--month N] [--config PATH]` | token 用量 / 估算费用 / 预算使用率（只读 DB，不建库；N=向前偏移，0=今天/本月） | 0/1/2 |
 | `--v2-log-json`（可与其他 v2 命令同用） | 唤醒日志输出单行 JSON（等价 `v2bot.logJson=true`） | — |
 
 ## 2. `--v2-status`
@@ -607,7 +608,7 @@ autoai-runtime --v2-memory export --json --config ~/.autoai/v2.json
 - `write=ask`（默认）：必须经 `node/permission.rs` 的浏览器确认门——agent 把 memory 工具调用交给
   `PermissionGate::authorize_ask(...)`（强制走浏览器 `permission.request` 确认，不经节点侧白名单直通），
   用户批准后才落库；被拒/超时/无确认通道（如未连 v2-node 或本地 `--v2-selftest`）一律**不写入**，工具结果返回中文说明。
-  确认请求里的 `args` 摘要只保留 `layer/key` 或 `id`/`layer+key`，**不发送记忆正文**（`redact_args`）。
+  确认请求里的 `args` 摘要只保留 `layer/key` 或 `id`/`layer+key`，**不发送记忆正文**（由 `permission_argv` 生成）。
 - `write=allow`：无需确认直接落库（只对可信 bot 开启）。
 - `write=deny`：不暴露工具；伪造调用返回 `tool memory_add is disabled (tools.memory.write=deny)`。
 - 落库来源：agent 写入记为 `source=agent`（可带 `provenance`）；`memory_forget` 按 `id` 或 `layer+key` 软删，
@@ -638,3 +639,65 @@ autoai-runtime --v2-memory stats --json --config ~/.autoai/v2.json
   `r7` `--v2-memory stats` 与 `--v2-status` 记忆摘要（含只读不建库）。
 - 回滚：本轮只新增配置项与工具（默认关闭/ask）、新增 CLI 子命令与输出键，schema 仍为 v10 未变；
   关闭 `tools.memory.enabled` 即回到无记忆工具的旧行为，注入预算可通过 `memoryMaxChars` 调小或设 0 关闭。
+
+## 14. 用量统计、费用估算与预算暂停（O6a / R14）
+
+v2 runtime 在每次模型调用完成后，把响应里的 `usage` 记录到本地 SQLite 表 `llm_usage`
+（schema v11 迁移新增，旧库升级后 `PRAGMA integrity_check=ok`）。
+
+- **记录字段**：`bot_id`、`provider_id`（本地直配为空时记为 `local`）、`model`、`in_tokens`
+  （`prompt_tokens`）、`out_tokens`（`completion_tokens`）、`cached_tokens`
+  （`prompt_tokens_details.cached_tokens`，缺失按 0）、`est_cost_micro`（可为 NULL，见下）、
+  `created_at`（Unix 秒）。响应缺 `usage` 时不写行。
+- **字段容错**：`prompt_tokens`/`input_tokens`、`completion_tokens`/`output_tokens` 均识别；
+  缺失或非数字按 0；`cached_tokens` 缺失按 0，不会超过 `in_tokens`。
+- **费用只做 token 估算、不编造价格**：价格表默认**为空**。未配置价格时 `est_cost_micro` 存 NULL，
+  输出标记「未配置价格」，只统计 token。配置了 `v2bot.pricing` 后，**新产生**的调用才写入估算费用
+  （历史行仍为 NULL，`unpricedRows` 会如实计数）。
+- **价格单位**：`pricing.<model>.{inPer1M, outPer1M, cachedPer1M}` 的单位是 **USD / 1M tokens**；
+  `est_cost_micro` 以 **micro-USD** 存储。换算：`in_tokens` 中未命中缓存的 token 乘 `inPer1M`、
+  命中缓存的 token 乘 `cachedPer1M`（省略 `cachedPer1M` 时沿用 `inPer1M`）、`out_tokens` 乘
+  `outPer1M`，结果四舍五入到整数 micro-USD（例如 1M 输入 token × `inPer1M=2.0` = `2_000_000` micro-USD）。
+  `cached_tokens` 是 `prompt_tokens` 的子集，不会重复计费。模型名大小写/空白按 trim 后精确匹配。
+- **预算配置**（`v2bot.budget`，0 或缺省 = 不限制，负值 clamp 为 0，上限 `1_000_000_000_000_000`）：
+
+  ```json
+  {
+    "v2bot": {
+      "budget": {
+        "dailyTokens": 200000,
+        "monthlyTokens": 5000000,
+        "dailyMicros": 500000,
+        "monthlyMicros": 10000000
+      },
+      "pricing": {
+        "gpt-4o-mini": { "inPer1M": 0.15, "outPer1M": 0.6, "cachedPer1M": 0.075 },
+        "deepseek-chat": { "inPer1M": 0.27, "outPer1M": 1.1 }
+      }
+    }
+  }
+  ```
+
+  - token 预算按 `in_tokens + out_tokens` 计（`cached_tokens` 不重复计）；费用预算按非 NULL 的
+    `est_cost_micro` 汇总。
+  - 日/月窗口按 `v2bot.tzOffsetMinutes` 固定时区偏移切分（默认 0=UTC），用 `>=` 判断超限。
+  - **超限暂停**：唤醒在调用模型**之前**检查预算，超限时不调模型，`wake_runs.status` 记为 `paused`，
+    `wake_runs.last_error` 写入可读中文原因（如「预算已用尽：今日 token 用量 … 已达每日上限 …」），
+    日志 phase 为 `paused`，调度仍推进到下一个 cron 触发点。跨入下一日/下一月后窗口归零，
+    下一次唤醒自动恢复（无需手工清状态）。
+- **只读查询 CLI**：`autoai-runtime --v2-usage [--bot ID] [--json] [--day N|--month N] [--config PATH]`：
+  - 默认窗口为当前自然月（按 `tzOffsetMinutes`）；`--day 0`=今天、`--day 1`=昨天；`--month 0`=本月、
+    `--month 1`=上月；`--day` 与 `--month` 不能同时使用。
+  - 只读打开本地库（`SQLITE_OPEN_READ_ONLY` + `query_only`），**不建库、不迁移、不取锁**；
+    DB 不存在或 `:memory:` 时输出空摘要（`schemaVersion=0`）退出 0；DB schema 过旧时提示迁移并退出 1；
+    参数/配置错误（缺 `v2bot` 段、`--day` 非数字等）中文报错退出 2。
+  - 输出：`totals`（rows / inTokens / outTokens / cachedTokens / totalTokens / estCostMicro /
+    unpricedRows）、`byBot`（含 `budget`：日/月 token 与费用上限、今日/本月已用及使用率百分比，
+    上限为 0 时百分比为 `null`）、`byModel`；`pricing.configured/models/unit/note`。
+  - 文本模式用 `--json` 切换机器可读格式；未配置价格时 `totals` 行显示「未配置价格」。
+
+  ```bash
+  autoai-runtime --v2-usage --config ~/.autoai/v2.json                 # 本月文本摘要
+  autoai-runtime --v2-usage --day 0 --bot my-bot --json --config ~/.autoai/v2.json
+  autoai-runtime --v2-usage --month 1 --json --config ~/.autoai/v2.json
+  ```

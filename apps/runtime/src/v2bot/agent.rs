@@ -6,12 +6,13 @@ use serde_json::{json, Value};
 
 use super::config::V2BotConfig;
 use super::context;
-use super::db::{BotRow, Db};
+use super::db::{BotRow, Db, NewLlmUsage};
 use super::llm::{self, ChatMessage, ChatRequest, ToolCall};
 use super::tools;
 use super::turn::{
     EventLog, EVENT_ITEM_COMPLETED, EVENT_ITEM_DELTA, EVENT_ITEM_STARTED, KIND_DELTA, KIND_SNAPSHOT,
 };
+use super::usage;
 use super::{V2Error, V2Result};
 
 /// M1 的工具结果字符上限常量（M2.5 起实际取 `v2bot.context.toolResultChars`，默认同值）。
@@ -100,9 +101,40 @@ fn call_llm(
     }
     #[cfg(not(feature = "v2-node"))]
     {
-        let _ = (db, node_token);
+        let _ = (db, node_token, model);
     }
     llm::call(&cfg.llm, req)
+}
+
+/// O6a / R14：把一次模型响应的 usage 落 `llm_usage`（缺 usage 不记行；未配置价格 est=NULL）。
+fn record_llm_usage(
+    db: &Db,
+    cfg: &V2BotConfig,
+    bot_id: &str,
+    model: &str,
+    resp: &llm::ChatResponse,
+    now: i64,
+) -> V2Result<()> {
+    let Some(usage) = resp.usage else {
+        return Ok(());
+    };
+    let provider_id = if resp.provider_id.trim().is_empty() {
+        "local"
+    } else {
+        resp.provider_id.trim()
+    };
+    let est_cost_micro = usage::estimate_cost_micro(&cfg.pricing, model, &usage);
+    db.insert_llm_usage(&NewLlmUsage {
+        bot_id: bot_id.to_string(),
+        provider_id: provider_id.to_string(),
+        model: model.to_string(),
+        in_tokens: usage.prompt_tokens,
+        out_tokens: usage.completion_tokens,
+        cached_tokens: usage.cached_tokens,
+        est_cost_micro,
+        created_at: now,
+    })?;
+    Ok(())
 }
 
 /// 跑一轮（M3.5 抽出的公共实现）：`run_wake` 与节点 `turn.prompt` 共用。
@@ -228,6 +260,7 @@ pub fn run_turn(
             tools: tools.clone(),
         };
         let resp = call_llm(db, cfg, opts.node_token, &model, &req)?;
+        record_llm_usage(db, cfg, &bot.bot_id, &model, &resp, now)?;
         check_cancel(opts.cancel)?;
         if resp.tool_calls.is_empty() {
             let content = if resp.content.trim().is_empty() {
@@ -255,6 +288,7 @@ pub fn run_turn(
                 tools: Vec::new(),
             };
             let resp = call_llm(db, cfg, opts.node_token, &model, &req)?;
+            record_llm_usage(db, cfg, &bot.bot_id, &model, &resp, now)?;
             let content = if resp.content.trim().is_empty() {
                 "（工具轮次用尽，模型没有给出最终文本）".to_string()
             } else {
@@ -580,6 +614,8 @@ mod tests {
             tool_rounds: 2,
             daemon: super::super::config::DaemonConfig::default(),
             outbox: super::super::outbox::OutboxConfig::default(),
+            budget: super::super::config::BudgetPolicy::default(),
+            pricing: super::super::config::PricingConfig::default(),
             tools: super::super::tools::ToolPolicy::new("/tmp/ws"),
             context: context::ContextPolicy::default(),
             memory_file: "MEMORY.md".into(),
