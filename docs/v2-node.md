@@ -147,7 +147,7 @@ Windows 与 Unix 共用同一份配置与同一套 CLI，差异集中在构建�
 | 沙箱 | Landlock 仅 Linux x86_64/aarch64。Windows 上 `tools.exec.sandbox.mode=auto` 在无 bwrap/docker 时按既有规则降级（未开 `allowUnsafe` 则拒绝执行）；需要隔离时用 Docker 桌面并把 mode 设为 `docker` |
 | CI 覆盖 | `.github/workflows/v2-ci.yml` 的 `windows` job（`windows-latest`）：`cargo test --features headless,v2-bot,v2-node` + `--v2-init` / `--v2-check-config` / `--v2-status --json` 冒烟；`v2-node-e2e.sh` / chaos 需要临时 PostgreSQL 与端口，仍只在 Linux 本机执行 |
 
-已知平台差异（**不承诺等价**）：`exec` 工具的 argv allowlist / PATH / `env_clear` 端到端用例只在 Unix 执行；Windows 上 `PATH` 取进程自身 PATH（可用 `tools.exec.path` 显式指定）。以 Unix 为中心的真正端到端（e2e / chaos / PostgreSQL）目前不在 Windows 验收，Windows 侧只保证编译、单测/集成测试与 CLI 冒烟。
+已知平台差异（**不承诺等价**）：`exec` 工具的 argv allowlist / PATH / `env_clear` 端到端用例只在 Unix 执行；Windows 上 `PATH` 取进程自身 PATH（可用 `tools.exec.path` 显式指定），可执行文件查找按 `PATHEXT` 补全扩展名（例如 `toolx` 匹配 `toolx.exe`），无扩展名的普通文件不视为可执行。以 Unix 为中心的真正端到端（e2e / chaos / PostgreSQL）目前不在 Windows 验收，Windows 侧只保证编译、单测/集成测试与 CLI 冒烟。
 
 ## 5. 握手、心跳与连接生命周期
 

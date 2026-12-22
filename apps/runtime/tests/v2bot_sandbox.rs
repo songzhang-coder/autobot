@@ -364,7 +364,19 @@ fn s5_build_plan_bwrap_missing_and_docker_missing() {
             Some(e.to_string_lossy().as_ref())
         );
         // 含 `/` 的名字按路径检查。
+
         assert!(sandbox::find_executable(e.to_string_lossy().as_ref(), "").is_some());
+    }
+    #[cfg(windows)]
+    {
+        // Windows：按 PATHEXT 补全扩展名，仅含扩展名的文件才算可执行。
+        let w = bin.join("toolx.exe");
+        std::fs::write(&w, "MZ").expect("write");
+        assert_eq!(
+            sandbox::find_executable("toolx", bin.to_string_lossy().as_ref()).as_deref(),
+            Some(w.to_string_lossy().as_ref())
+        );
+        assert!(sandbox::find_executable(w.to_string_lossy().as_ref(), "").is_some());
     }
     let _ = std::fs::remove_dir_all(&bin);
 }
