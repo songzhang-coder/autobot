@@ -126,6 +126,7 @@ systemd、Docker Compose、GHCR 镜像部署见 [self-hosting.md](self-hosting.m
   更新 runtime 制品，再启动并跑 `scripts/smoke.sh --deploy-dir <部署目录>` 做只读自检；
   最后检查日志无 `ERROR`、`/api/runtime/version` 返回新版本且不带占位 `gatewayVersion`。
 - **回滚**：保留上一版二进制、web 目录与 runtime 制品，按 [self-hosting.md §5.3](self-hosting.md#53-回滚) 换回并重启。
+- **v2 迁移 / 灰度 / 回滚**：PG → runtime 本地 SQLite 迁移、灰度放量与一键回滚见 [v2-upgrade-runbook.md](v2-upgrade-runbook.md)。
 
 ## 9. 安全要点
 

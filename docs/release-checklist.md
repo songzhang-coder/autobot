@@ -18,6 +18,7 @@
 - [ ] 提交说明清晰（结构重构 / 文档 / `chore(release): vX.Y.Z` 分开提交），工作树干净
 - [ ] 涉及数据/目录结构的发布前跑一次恢复演练：`bash scripts/v2-backup-restore-drill.sh`（期望 `[drill] RESULT ... fail=0`，见 [v2-ops.md §9](v2-ops.md#9-备份与恢复演练r2--o8a)）
 - [ ] 发布后在新/升级环境跑一遍用户自检：`bash scripts/doctor.sh`（末行 `0 failed` 或 `--json` 的 `ok=true`；FAIL 项按「修法」处理，见 [v2-ops.md §10](v2-ops.md#10-用户侧一键自检与告警模板o8b--r17)）
+- [ ] 涉及 v2 迁移/灰度/回滚：按 [v2-upgrade-runbook.md](v2-upgrade-runbook.md)（入口 [v2-ops.md §11](v2-ops.md#11-升级-runbook-入口o8c--r18)）走「升级前 → 迁移 → 灰度 → 回滚 → 升级后验证」，并留档演练证据
 
 ## 2. 发布
 
@@ -80,3 +81,4 @@
 3. 用同一启动方式启动旧 server，写入新 PID 到 pidfile，并追加 marker（注明 rollback）。
 4. 执行 `scripts/smoke.sh` 确认回滚后 `/healthz`、`/` 哈希、runtime version 等与旧版本一致。
 5. 如需回退源码/标签：`git revert <release commit>` 或切回旧 tag 重新走发布流程；数据库迁移如可逆按对应迁移回滚（本清单不涉及不可逆 schema 变更时无需操作）。
+6. v2 迁移/灰度场景另见 [v2-upgrade-runbook.md §5](v2-upgrade-runbook.md#5-回滚步骤)（`scripts/v2-gray-rollback.sh` 一键拨回、`WS_V2_NODE=0` 关闭 v2 控制面、数据一致性验证）。

@@ -120,6 +120,7 @@ For containers, mount `AUTOAI_RUNTIME_ARTIFACTS` and **never** pass `WS_LOCAL_LO
   Prove a backup is actually restorable with `bash scripts/v2-backup-restore-drill.sh` (isolated PG + SQLite snapshot + count/integrity assertions; see [v2-ops.md §9](v2-ops.md#9-备份与恢复演练r2--o8a)).
 - **Upgrade**: download the new release artifacts (server / web / runtime), stop the gateway, replace the binary and `dist/web`, refresh runtime artifacts, start again and run `scripts/smoke.sh --deploy-dir <dir>`; confirm the log has no `ERROR` and `/api/runtime/version` returns the new version without a placeholder `gatewayVersion`.
 - **Rollback**: keep the previous binary, web bundle and runtime artifacts; switch back as described in [self-hosting.en.md §5.3](self-hosting.en.md#53-rollback) and restart.
+- **v2 migration / gray rollout / rollback**: see [v2-upgrade-runbook.md](v2-upgrade-runbook.md) (Chinese) for the PG → runtime SQLite migration, staged rollout and one-command rollback.
 
 ## 9. Security notes
 

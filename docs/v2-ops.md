@@ -474,3 +474,20 @@ bash scripts/doctor.sh --config ~/.autoai/config.json \
 自检脚本自身的状态测试：`bash scripts/test-doctor.sh`——用临时目录 + 本地临时端口 stub 覆盖
 「正常 / 缺 runtime 与令牌 / 端口被占用 / 旧 schema」四态，并校验 `--json` 可解析、退出码 0/1/2 正确、
 运行后配置文件 sha256 不变且不产生 runtime 锁文件。
+
+## 11. 升级 Runbook 入口（O8c / R18）
+
+升级（v2.x 内部升级 / v0.2.x → v2 迁移 / 灰度切换 / 回滚）的完整步骤、命令与判据见
+[`docs/v2-upgrade-runbook.md`](v2-upgrade-runbook.md)；本节只做入口与工具索引，不重复其正文。
+
+| 阶段 | 主工具 / 文档 | 通过判据 |
+|---|---|---|
+| 升级前 | §9 `scripts/v2-backup-restore-drill.sh`、§10 `scripts/doctor.sh --json` | 备份 `fail=0`；自检 `ok=true`；记录版本/commit/`schemaVersion` |
+| 迁移 | `scripts/v2-export-from-pg.sh`、`scripts/v2-migration-drill.sh`、[v2-migration.md](v2-migration.md) | 导出计数一致；`--v2-import` `integrity=ok` 且幂等；RTO 见 v2-migration §8 |
+| 灰度 | `WS_V2_NODE=1` + `WS_BOT_HOST=runtime` + `WS_V2_GRAY_*`（[v2.md §23](v2.md#23-默认值翻转与灰度切换m56--s8)） | 1%→10%→50%→100% 每档 ≥48h；指标/告警见 §6，自检见 §10 |
+| 回滚 | `scripts/v2-gray-rollback.sh --env-file <env> --assert ...`（§5.2）；彻底关闭 `WS_V2_NODE=0`（§5.3） | 配置拨回 + 重启后断言全 PASS；`session_events` 不回退、本地 SQLite 保留 |
+| 升级后 | `scripts/doctor.sh`（§10）、`/healthz`、`/api/runtime/version`、`--v2-status --json` | `doctor.sh` 0 failed；`/healthz` 全 ok；`counts` 与导出 summary 一致 |
+
+- 演练记录（R18，2026-12-23，隔离 PG/网关 + 合成数据）：备份 `pass=15 fail=0`、迁移 `pass=27 fail=0`
+  （200 bots / 1000 sessions / 20000 events：导出 1,407 ms、导入 4,563 ms、导出→回连 12,723 ms）、
+  一键回滚 `RTO=1s` 8 项 PASS、`WS_V2_NODE=0` 回滚 `pass=6 fail=0`；未演练项与证据见 runbook §7。
