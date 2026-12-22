@@ -21,6 +21,7 @@ pub mod outbox;
 pub mod protocol;
 #[cfg(feature = "v2-node")]
 pub mod provider_store;
+pub mod sandbox;
 pub mod scheduler;
 pub mod selftest;
 pub mod status;

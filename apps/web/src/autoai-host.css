@@ -5864,3 +5864,59 @@ a.host-login-primary:focus-visible {
 .host-inline-error-btn:hover {
   background: #f4f4f5;
 }
+
+/* O5d / R20：审批卡片强化（工具名 / 风险级别 / 脱敏摘要 / 状态与倒计时） */
+.host-perm-meta {
+  margin: 0 0 6px;
+}
+.host-perm-toolname {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  color: var(--ds-text-secondary, #52525b);
+}
+.host-perm-risk {
+  display: inline-block;
+  margin: 0 0 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 1.6;
+}
+.host-perm-risk-low {
+  color: #166534;
+  background: #dcfce7;
+}
+.host-perm-risk-medium {
+  color: #92400e;
+  background: #fef3c7;
+}
+.host-perm-risk-high {
+  color: #991b1b;
+  background: #fee2e2;
+}
+.host-perm-risk-hint {
+  margin: 0 0 8px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #52525b;
+}
+.host-perm-status {
+  margin: 8px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #52525b;
+}
+.host-perm-status-allowed {
+  color: #166534;
+}
+.host-perm-status-denied {
+  color: #991b1b;
+}
+.host-perm-status-timeout {
+  color: #92400e;
+}
+.host-perm-allow:disabled,
+.host-perm-deny:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}

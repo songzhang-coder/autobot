@@ -476,6 +476,7 @@ class WebHostRuntime {
           description: trim(payload.description),
           input: payload.input,
           acpRequestId: trim(payload.acpRequestId) || undefined,
+          expiresAt: trim(payload.expiresAt) || undefined,
         })
         return
       case 'session.ready':
