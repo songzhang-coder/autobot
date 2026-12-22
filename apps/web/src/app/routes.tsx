@@ -9,7 +9,7 @@ function RedirectWorkToHome() {
 }
 
 /**
- * 路由：/ 工作台、/login；旧 /work 等路径回首页。
+  * 路由：/ 工作台、/login、/tasks（任务历史）；旧 /work 等路径回首页。
  */
 export const router = createBrowserRouter([
   { path: '/login', element: <LoginPage /> },
@@ -20,8 +20,7 @@ export const router = createBrowserRouter([
   { path: '/settings/memory', element: <WorkPage /> },
   { path: '/admin', element: <Navigate to="/" replace /> },
   { path: '/admin/*', element: <Navigate to="/" replace /> },
-  { path: '/work', element: <RedirectWorkToHome /> },
-  { path: '/tasks', element: <Navigate to="/" replace /> },
+    { path: '/work', element: <RedirectWorkToHome /> },
   { path: '/workspace', element: <Navigate to="/" replace /> },
   { path: '/workspace/*', element: <Navigate to="/" replace /> },
 ])
