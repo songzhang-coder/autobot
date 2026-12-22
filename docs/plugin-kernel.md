@@ -342,3 +342,21 @@ func (b Bundle) Allow(caller string, cap Capability, target string) error
 | 网关与插件版本必须同步，间隔期功能缺失 | 每阶段先发布插件并立即回归；网关与插件连续发布，随后提示用户在插件中心点「更新」 |
 | `turn.started` 同步执行增加每轮时延 | llm 脚本只在 `LLM_PROVIDER_ID` 或 `LLM_PROVIDERS` 变化时写入；回归时记录每轮开始前耗时 |
 | 生产数据迁移 | 迁移前 `docker exec autoai-postgres pg_dump` 备份 `user_plugin_settings` 与 `session_overrides` |
+
+### 第一方 IM（Telegram）listen 插件示例
+
+R12 提供可跑的 mock 骨架 `scripts/mock-im/telegram_channel_plugin.py`（纯 Python 3 标准库），
+生产版按同一形态声明 `autoai.runtime.listen` 动作即可：进程常驻，按 `AUTOAI_CHANNEL_BINDINGS`
+找到绑定的助手，把入站转给网关，出站读 `channel.reply` 回写 IM。
+
+| 项 | 约定 |
+|---|---|
+| 触发 | 插件清单 `autoai.runtime.listen`；动作随助手绑定保持运行（退出再拉起） |
+| 入站 | `POST {gateway}/api/channel/im/inbound`，身份用 Runner 的 `X-AutoAI-Session-Id` 或 Web 会话 Cookie；载荷 `{channel:"telegram", botId, senderId, messageId, chatId, text}`，`messageId` 用 `update_id` 保证幂等 |
+| 出站 | 订阅/读取本通道 `channel.reply`（mock 用 `--reply-file` JSONL 模拟），调用 Telegram `sendMessage` 回同一 `chat_id` |
+| 凭据字段 | `TELEGRAM_BOT_TOKEN`（必需，**加密插件环境变量**，写入 `user_plugin_settings` 密文，不落明文盘、不打印、不进 argv；测试用占位符）；`TELEGRAM_API_BASE`（可选，默认 `https://api.telegram.org`）；`HTTPS_PROXY`（可选） |
+| 配对/白名单 | 网关侧完成：未配对回 202 + 配对码，主人经 `POST /api/channel/im/pairing/approve` 批准后放行；撤销后 403 `blocked`；超频 429 `rate_limited`；审计表只存哈希 |
+| 本地示例 | `python3 scripts/mock-im/telegram_channel_plugin.py --mock-url http://127.0.0.1:<mock端口> --gateway-url http://127.0.0.1:<网关端口> --bot-id <botId> --token-file /tmp/r12-*.token --cookie-file /tmp/r12-*.cookie --reply-file /tmp/r12-replies.jsonl` |
+
+真实 Telegram 联调阻塞：**Telegram Bot Token**；到达后只需把 `--mock-url` 换成真实 API 基址并注入
+`TELEGRAM_BOT_TOKEN`，其余信任链与审计复用网关现有实现（详见 `docs/v2.md` §25）。
