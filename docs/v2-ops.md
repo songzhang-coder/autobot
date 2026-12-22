@@ -607,7 +607,7 @@ autoai-runtime --v2-memory export --json --config ~/.autoai/v2.json
 - `write=ask`（默认）：必须经 `node/permission.rs` 的浏览器确认门——agent 把 memory 工具调用交给
   `PermissionGate::authorize_ask(...)`（强制走浏览器 `permission.request` 确认，不经节点侧白名单直通），
   用户批准后才落库；被拒/超时/无确认通道（如未连 v2-node 或本地 `--v2-selftest`）一律**不写入**，工具结果返回中文说明。
-  确认请求里的 `args` 摘要只保留 `layer/key` 或 `id`/`layer+key`，**不发送记忆正文**（`redact_args`）。
+  确认请求里的 `args` 摘要只保留 `layer/key` 或 `id`/`layer+key`，**不发送记忆正文**（由 `permission_argv` 生成）。
 - `write=allow`：无需确认直接落库（只对可信 bot 开启）。
 - `write=deny`：不暴露工具；伪造调用返回 `tool memory_add is disabled (tools.memory.write=deny)`。
 - 落库来源：agent 写入记为 `source=agent`（可带 `provenance`）；`memory_forget` 按 `id` 或 `layer+key` 软删，
