@@ -745,3 +745,30 @@ fn t6_session_loop_sync_push_ack_resend_and_hello_cursor() {
 
     cleanup(&cfg_path);
 }
+
+#[test]
+fn t7_prompt_honors_caller_run_id() {
+    let (_mock, cfg, db_path) = setup(
+        "t7",
+        vec![MockReply::ok(json!({
+            "choices": [{"message": {"role": "assistant", "content": "已按指定 runId 完成"}}]
+        }))],
+    );
+    let db = open_with_bot(&cfg, &db_path);
+    let active: ActiveRuns = Arc::new(Mutex::new(HashMap::new()));
+    let mut prompt = fixture("turn_prompt.json");
+    prompt.data["runId"] = json!("gw-run-fixed-1");
+    let outcome =
+        handle_turn_prompt(&db, &cfg, TOKEN, &active, &prompt, now_secs()).expect("prompt");
+    assert_eq!(outcome.action, PromptAction::Accepted);
+    assert_eq!(outcome.run_id.as_deref(), Some("gw-run-fixed-1"));
+    let rows = wait_for_terminal(&db, Duration::from_secs(5));
+    let last = payload_of(rows.last().unwrap());
+    assert_eq!(last["kind"], "terminal");
+    assert_eq!(last["runId"], "gw-run-fixed-1");
+    assert_eq!(last["data"]["status"], "ok");
+    assert!(rows
+        .iter()
+        .all(|r| payload_of(r)["runId"] == "gw-run-fixed-1"));
+    cleanup(&db_path);
+}

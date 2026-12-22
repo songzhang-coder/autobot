@@ -321,7 +321,10 @@ class Handler(BaseHTTPRequestHandler):
         else:
             auth_kind = "none"
         msgs = body.get("messages") or []
-        text = " ".join(str(m.get("content", "")) for m in msgs if isinstance(m, dict))
+        # 只看最后一条消息：同会话历史里已有 "slow-marker" 时，若按整段文本判定，
+        # 后续每一轮都会被当成慢请求而阻塞（M4.2 浏览器 prompt 曾因此等不到终态）。
+        last = msgs[-1] if msgs else {}
+        text = str(last.get("content", "")) if isinstance(last, dict) else ""
         markers = []
         for name, needle in (
             ("hello", "hello e2e marker"),
@@ -717,8 +720,12 @@ check "网关审计有 turn.prompt.ack（terminal 带幂等键触发 ack）" tes
 # ---------- 10.1 M4.1 网关事件持久化、会话绑定与回放 ----------
 EVENT_ROWS="$(pg_sql "SELECT count(*) FROM agent.v2_node_events WHERE bot_id='bot-e2e'")"
 check "M4.1 v2_node_events 6 行（一次 turn 的事件全部落库）" test "$EVENT_ROWS" = "6"
+DELTA_ROWS="$(pg_sql "SELECT count(*) FROM agent.v2_node_events WHERE bot_id='bot-e2e' AND kind='delta'")"
+NON_DELTA_ROWS="$(pg_sql "SELECT count(*) FROM agent.v2_node_events WHERE bot_id='bot-e2e' AND kind<>'delta'")"
 PROJ_ROWS="$(pg_sql "SELECT count(*) FROM agent.session_events WHERE session_id='sess-e2e-1' AND id LIKE 'v2:%'")"
-check "M4.1 session_events 投影 6 行（id=v2:<eventId>）" test "$PROJ_ROWS" = "6"
+note "event rows: total=$EVENT_ROWS delta=$DELTA_ROWS non_delta=$NON_DELTA_ROWS projection=$PROJ_ROWS"
+check "M4.2 live-only：session_events 只投影非 delta 事件（投影 $PROJ_ROWS = 非 delta $NON_DELTA_ROWS，delta $DELTA_ROWS 只推 WS）" \
+  test "$PROJ_ROWS" = "$NON_DELTA_ROWS" -a "$DELTA_ROWS" -ge 1
 SESSION_OWNER="$(pg_sql "SELECT owner_user_id || '|' || bot_id FROM agent.sessions WHERE id='sess-e2e-1'")"
 check "M4.1 会话绑定 sessions 行（owner|botId）" test "$SESSION_OWNER" = "local|bot-e2e"
 V2_SESSION_ROWS="$(pg_sql "SELECT count(*) FROM agent.v2_node_sessions WHERE session_id='sess-e2e-1' AND node_id='$NODE_ID' AND bot_id='bot-e2e' AND runtime_session_id='sess-e2e-1'")"
@@ -743,16 +750,21 @@ raw = json.dumps(doc)
 assert "nt_" not in raw and "nv1:" not in raw and "sk-" not in raw
 PY
 gw_api "$GW_PORT" GET "/api/sessions/replay?sessionId=sess-e2e-1&compact=0" > "$EVIDENCE_DIR/checks/m4.1-session-replay.json"
-check "M4.1 会话历史接口读到 6 条 v2: 事件（source=db）" python3 - "$EVIDENCE_DIR/checks/m4.1-session-replay.json" <<'PY'
+check "M4.2 会话历史接口只读到非 delta 的 $NON_DELTA_ROWS 条 v2: 事件（source=db，delta 只推 WS 不落库）" python3 - "$EVIDENCE_DIR/checks/m4.1-session-replay.json" "$NON_DELTA_ROWS" <<'PY'
 import json, sys
 doc = json.load(open(sys.argv[1], encoding="utf-8"))
+want = int(sys.argv[2])
 assert doc.get("ok") is True, doc
 data = doc["data"]
 envs = data.get("envelopes") or []
-assert len(envs) == 6, len(envs)
-assert data.get("compact") is False and data.get("envelopeCount") == 6, data
-assert data.get("source") == "db" and data.get("messageCount") == 6, data
-assert all(e.get("eventId") and e.get("sessionId") == "sess-e2e-1" and e.get("seq") == i + 1 for i, e in enumerate(envs)), envs
+assert len(envs) == want, (len(envs), want)
+assert data.get("compact") is False and data.get("envelopeCount") == want, data
+assert data.get("source") == "db" and data.get("messageCount") == want, data
+assert not any(e.get("type") == "item.delta" for e in envs), [e.get("type") for e in envs]
+seqs = [e.get("seq") for e in envs]
+assert all(isinstance(x, int) and x >= 1 for x in seqs), seqs
+assert seqs == sorted(set(seqs)), seqs
+assert all(e.get("eventId") and e.get("sessionId") == "sess-e2e-1" for e in envs), envs
 assert any(e.get("kind") == "terminal" and (e.get("data") or {}).get("status") == "ok" for e in envs), envs
 PY
 
@@ -1050,7 +1062,9 @@ sys.exit(1 if bad else 0)
 PY
 check "网关 node_audit detail 无 token/provider key/fallback key 明文" grep -q "audit_plaintext_hits=0" "$EVIDENCE_DIR/checks/plaintext-scan-audit.txt"
 
-# ---------- 12. 旧 runtime /ws/device 回归 + 反向开关 WS_V2_NODE 未开启 ----------
+# ---------- 11.1.5 旧 runtime /ws/device 上线（为浏览器入口提供可解析的工作环境） ----------
+# 隔离网关 WS_CLOUD_DESKTOP=0 且无 Docker，浏览器 attach 会回退到「用户自己添加且在线」的终端；
+# 这里先起一个旧 runtime 设备（/ws/device，与 v2 节点无关），让 M4.2 的浏览器等价 WS 客户端能真正附着会话。
 printf '{"label":"e2e-legacy","osHint":"linux"}' > "$WORK/req-device1.json"
 gw_api "$GW_PORT" POST /api/runtime/devices "$WORK/req-device1.json" > "$WORK/resp-device1.json"
 check "POST /api/runtime/devices 签发旧设备令牌" jq -e '.ok == true and (.data.token | length > 10)' "$WORK/resp-device1.json"
@@ -1060,6 +1074,463 @@ mkdir -p "$WORK/legacy-workspace"
 runtime_env "$WORK/legacy-home" "$RUNTIME_BIN" --config "$WORK/legacy-config.json" >> "$LEGACY_LOG" 2>&1 &
 LEGACY_PID=$!
 if wait_for 20 grep -q "connected deviceId=$LEGACY_ID" "$LEGACY_LOG"; then ok "旧 runtime 默认模式连接新网关 /ws/device 成功（connected deviceId=$LEGACY_ID）"; else bad "旧 runtime /ws/device 连接失败"; fi
+legacy_bound() {
+  gw_api "$GW_PORT" GET /api/runtime/devices | jq -e --arg id "$LEGACY_ID" '.ok == true and any(.data.devices[]; .deviceId == $id)' >/dev/null 2>&1
+}
+if wait_for 15 legacy_bound; then ok "旧设备经 /ws/device 完成 register+claim（设备列表含 deviceId=$LEGACY_ID）"; else bad "旧设备未在网关登记"; fi
+
+# ---------- 11.2 M4.2 浏览器等价 WS 客户端：实时桥接 v4 ↔ v2 / 重复幂等 / 重连历史 / abort 取消 ----------
+# 用 python3 标准库裸 WebSocket（同浏览器 /ws 握手：Cookie + 同源 Origin），不引入外部依赖。
+WS_PROMPT_CLIENT_ID="ws-browser-1"
+WS_ABORT_CLIENT_ID="ws-abort-1"
+WS_JSON="$EVIDENCE_DIR/checks/m4.2-browser-ws.json"
+WS_DEBUG="$EVIDENCE_DIR/checks/m4.2-browser-ws-debug.txt"
+: > "$WS_DEBUG"
+BOT_SEQ_BEFORE_WS="$(pg_sql "SELECT COALESCE(max(bot_seq),0) FROM agent.v2_node_events WHERE bot_id='bot-e2e'")"
+REPLAY_BEFORE_WS="$(pg_sql "SELECT count(*) FROM agent.session_events WHERE session_id='sess-e2e-1' AND id LIKE 'v2:%'")"
+MOCK_BEFORE_WS="$(jq -s 'map(select(.event=="request")) | length' "$MOCK_LOG")"
+rm -f "$WORK/mock/release.flag" "$WORK/mock/slow.waiting"
+WS_STDERR="$EVIDENCE_DIR/checks/m4.2-browser-ws-stderr.txt"
+: > "$WS_STDERR"
+if python3 - "$GW_PORT" "$WORK/cookie-$GW_PORT.jar" "$WS_PROMPT_CLIENT_ID" "$WS_ABORT_CLIENT_ID" \
+  "$MOCK_LOG" "$WORK/mock/slow.waiting" "$WORK/mock/release.flag" "$WS_JSON" "$WS_DEBUG" <<'PY' >/dev/null 2>"$WS_STDERR"
+import base64, json, os, socket, struct, sys, time
+
+port = int(sys.argv[1])
+jar = sys.argv[2]
+prompt_client_id = sys.argv[3]
+abort_client_id = sys.argv[4]
+mock_log = sys.argv[5]
+slow_wait = sys.argv[6]
+release_flag = sys.argv[7]
+out_path = sys.argv[8]
+debug_path = sys.argv[9]
+SESSION = "sess-e2e-1"
+BOT = "bot-e2e"
+PROMPT_TEXT = "ws-browser e2e turn"
+ABORT_TEXT = "slow-marker ws abort e2e"
+CRLF = "\r\n"
+BOT_TYPES = ("item.started", "item.delta", "item.completed", "turn.terminal")
+state = {"phase": "init"}
+
+
+def debug(msg):
+    with open(debug_path, "a", encoding="utf-8") as f:
+        f.write(f"[{state['phase']}] {msg}\n")
+
+
+try:
+    jar_text = open(jar, encoding="utf-8").read()
+except OSError as exc:
+    debug("cookie jar unreadable: %s" % type(exc).__name__)
+    raise
+debug("cookie jar path=" + jar + " bytes=" + str(len(jar_text)))
+cookies = []
+for raw in jar_text.splitlines(True):
+    line = raw.rstrip("\r\n")
+    if line.startswith("#HttpOnly_"):
+        line = line[len("#HttpOnly_"):]
+    elif line.startswith("#") or not line.strip():
+        continue
+    parts = line.split("\t")
+    if len(parts) >= 7:
+        cookies.append(parts[5] + "=" + parts[6])
+assert cookies, "login cookie jar empty"
+
+
+def count_requests():
+    n = 0
+    with open(mock_log, encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rec = json.loads(line)
+            except Exception:
+                continue
+            if rec.get("event") == "request":
+                n += 1
+    return n
+
+
+class WS:
+    def __init__(self):
+        self.pending = bytearray()
+        self.sock = socket.create_connection(("127.0.0.1", port), timeout=30)
+        key = base64.b64encode(os.urandom(16)).decode()
+        req = CRLF.join([
+            "GET /ws?userId=local&channel=web HTTP/1.1",
+            "Host: 127.0.0.1:%d" % port,
+            "Origin: http://127.0.0.1:%d" % port,
+            "Upgrade: websocket",
+            "Connection: Upgrade",
+            "Sec-WebSocket-Key: " + key,
+            "Sec-WebSocket-Version: 13",
+            "Cookie: " + "; ".join(cookies),
+            "",
+            "",
+        ])
+        self.sock.sendall(req.encode())
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise AssertionError("ws handshake closed")
+            buf += chunk
+        head, rest = buf.split(b"\r\n\r\n", 1)
+        assert head.startswith(b"HTTP/1.1 101"), head[:160]
+        self.pending.extend(rest)
+
+    def _read(self, n, deadline):
+        while len(self.pending) < n:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                raise socket.timeout("deadline")
+            self.sock.settimeout(remaining)
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise AssertionError("ws closed")
+            self.pending.extend(chunk)
+        out = bytes(self.pending[:n])
+        del self.pending[:n]
+        return out
+
+    def _send(self, obj):
+        data = json.dumps(obj, separators=(",", ":")).encode()
+        header = bytearray([0x81])
+        if len(data) < 126:
+            header.append(0x80 | len(data))
+        elif len(data) < 65536:
+            header.append(0x80 | 126)
+            header.extend(struct.pack("!H", len(data)))
+        else:
+            header.append(0x80 | 127)
+            header.extend(struct.pack("!Q", len(data)))
+        mask = os.urandom(4)
+        header.extend(mask)
+        self.sock.sendall(bytes(header) + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+    def recv(self, timeout):
+        deadline = time.time() + timeout
+        while True:
+            b1, b2 = self._read(2, deadline)
+            opcode = b1 & 0x0F
+            n = b2 & 0x7F
+            masked = bool(b2 & 0x80)
+            if n == 126:
+                n = struct.unpack("!H", self._read(2, deadline))[0]
+            elif n == 127:
+                n = struct.unpack("!Q", self._read(8, deadline))[0]
+            mask = self._read(4, deadline) if masked else b""
+            data = self._read(n, deadline)
+            if masked:
+                data = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+            if opcode == 1:
+                return json.loads(data.decode())
+            if opcode == 8:
+                raise AssertionError("server closed ws")
+            if opcode == 9:
+                pong = bytearray([0x8A])
+                pong.append(0x80 | len(data))
+                pong.extend(struct.pack("!B", 0))
+                self.sock.sendall(bytes(pong))
+            continue
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def collect(ws, stop, idle=20.0, total=120.0):
+    got = []
+    deadline = time.time() + total
+    while time.time() < deadline:
+        try:
+            env = ws.recv(min(idle, max(0.1, deadline - time.time())))
+        except socket.timeout:
+            break
+        if env is None:
+            continue
+        got.append(env)
+        if stop(env):
+            return got, True
+    return got, False
+
+
+def attach(ws):
+    ready, okready = collect(ws, lambda e: e.get("type") == "channel.ready", idle=15, total=20)
+    if not okready:
+        debug("ready frames=" + json.dumps(ready, ensure_ascii=False)[:1200])
+        raise AssertionError("no channel.ready")
+    assert any(e.get("protocolVersion") == 4 for e in ready), "channel.ready not v4"
+    ws._send({"type": "listen", "sessionId": SESSION})
+    att, okatt = collect(
+        ws,
+        lambda e: e.get("type") == "session.ready" and e.get("sessionId") == SESSION,
+        idle=20, total=25,
+    )
+    if not okatt:
+        debug("attach frames=" + json.dumps(att, ensure_ascii=False)[:1200])
+        raise AssertionError("no session.ready for " + SESSION)
+    snap = [e for e in ready + att if e.get("type") == "session.snapshot" and e.get("sessionId") == SESSION]
+    assert snap, "no session.snapshot on attach"
+    return ready + att
+
+
+def bot_events(envs):
+    return [e for e in envs if e.get("sessionId") == SESSION and e.get("type") in BOT_TYPES]
+
+
+def check_stream(evs, want_prompt_key):
+    assert evs, "no bot events"
+    pv = sorted({e.get("protocolVersion") for e in evs})
+    assert pv == [4], pv
+    assert all(e.get("sessionId") == SESSION for e in evs)
+    run_ids = sorted({e.get("runId") for e in evs})
+    assert len(run_ids) == 1, run_ids
+    run_id = run_ids[0]
+    assert run_id.startswith("gw-"), run_id
+    seqs = [e.get("seq") for e in evs]
+    assert all(isinstance(s, int) and s >= 1 for s in seqs), seqs
+    assert seqs == sorted(set(seqs)), seqs
+    event_ids = [e.get("eventId") for e in evs]
+    assert len(event_ids) == len(set(event_ids)), "dup eventId"
+    types = [e.get("type") for e in evs]
+    assert "item.started" in types and "item.completed" in types, types
+    assert "item.delta" in types, types
+    assert all((e.get("kind") == "delta") == (e.get("type") == "item.delta") for e in evs), [
+        (e.get("type"), e.get("kind")) for e in evs
+    ]
+    terms = [e for e in evs if e.get("type") == "turn.terminal"]
+    assert len(terms) == 1, types
+    tdata = terms[0].get("data") or {}
+    key = tdata.get("promptIdempotencyKey") or tdata.get("idempotencyKey")
+    assert key == want_prompt_key, (key, want_prompt_key)
+    return run_id, seqs, types, tdata
+
+
+doc = {"session": SESSION, "bot": BOT}
+try:
+    # --- A. prompt → v4 实时帧（runId 一致、seq 单调、terminal status=ok） ---
+    state["phase"] = "prompt"
+    ws = WS()
+    attach(ws)
+    want_key = f"{BOT}:{SESSION}:{prompt_client_id}"
+    ws._send({"type": "prompt", "sessionId": SESSION, "text": PROMPT_TEXT, "clientMsgId": prompt_client_id})
+    envs, done = collect(
+        ws, lambda e: e.get("type") == "turn.terminal" and e.get("sessionId") == SESSION, idle=30, total=120
+    )
+    state["frames"] = envs
+    assert done, "prompt turn.terminal timeout"
+    evs = bot_events(envs)
+    run_id, seqs, types, tdata = check_stream(evs, want_key)
+    assert (tdata.get("status") or "") == "ok", tdata
+    errors = [e for e in envs if e.get("type") == "session.error"]
+    assert not errors, [e.get("data") for e in errors]
+    doc["prompt"] = {
+        "clientMsgId": prompt_client_id,
+        "runId": run_id,
+        "protocolVersions": sorted({e.get("protocolVersion") for e in evs}),
+        "seqs": seqs,
+        "types": types,
+        "kinds": [e.get("kind") for e in evs],
+        "eventIds": [e.get("eventId") for e in evs],
+        "count": len(evs),
+        "started": types.count("item.started"),
+        "completed": types.count("item.completed"),
+        "delta": types.count("item.delta"),
+        "terminalStatus": tdata.get("status"),
+        "terminalReason": str(tdata.get("reason") or ""),
+        "promptKey": tdata.get("promptIdempotencyKey") or tdata.get("idempotencyKey"),
+    }
+
+    # --- B. 客户端重复发送同一 prompt（同一 clientMsgId）不再触发模型调用、不再推帧 ---
+    state["phase"] = "duplicate"
+    mock_before = count_requests()
+    ws._send({"type": "prompt", "sessionId": SESSION, "text": PROMPT_TEXT, "clientMsgId": prompt_client_id})
+    dup_envs = []
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        try:
+            env = ws.recv(min(2.0, max(0.1, deadline - time.time())))
+        except socket.timeout:
+            break
+        if env is None:
+            continue
+        if env.get("sessionId") == SESSION and env.get("type") in BOT_TYPES + ("session.error",):
+            dup_envs.append(env)
+    mock_after = count_requests()
+    assert not dup_envs, [e.get("type") for e in dup_envs]
+    assert mock_before == mock_after, (mock_before, mock_after)
+    doc["duplicate"] = {"mockBefore": mock_before, "mockAfter": mock_after, "newEvents": len(dup_envs)}
+    ws.close()
+
+    # --- C. 刷新/重连：新连接重新 attach，会话历史（replay 由 bash 侧断言）仍可读 ---
+    state["phase"] = "reconnect"
+    ws2 = WS()
+    attach(ws2)
+    ws2.close()
+
+    # --- D. abort：慢 turn 在跑时取消，terminal status=cancelled（协作式取消 + release 释放） ---
+    state["phase"] = "abort"
+    for p in (release_flag, slow_wait):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+    ws3 = WS()
+    attach(ws3)
+    ws3._send({"type": "prompt", "sessionId": SESSION, "text": ABORT_TEXT, "clientMsgId": abort_client_id})
+    seen = []
+    deadline = time.time() + 60
+    blocked = False
+    while time.time() < deadline:
+        if os.path.exists(slow_wait):
+            blocked = True
+            break
+        try:
+            env = ws3.recv(0.3)
+        except socket.timeout:
+            env = None
+        if env is not None:
+            seen.append(env)
+    assert blocked, "mock slow request never blocked (abort race)"
+    ws3._send({"type": "abort", "sessionId": SESSION})
+    prog, got_cancel = collect(
+        ws3,
+        lambda e: e.get("type") == "turn.progress" and (e.get("data") or {}).get("phase") == "cancelling",
+        idle=15, total=25,
+    )
+    assert got_cancel, [e.get("type") for e in prog]
+    with open(release_flag, "w", encoding="utf-8") as f:
+        f.write("ws-browser\n")
+    tail, done = collect(
+        ws3, lambda e: e.get("type") == "turn.terminal" and e.get("sessionId") == SESSION, idle=30, total=120
+    )
+    assert done, "abort terminal timeout"
+    avs = bot_events(seen + prog + tail)
+    abort_run = sorted({e.get("runId") for e in avs})
+    assert len(abort_run) == 1 and abort_run[0].startswith("gw-"), abort_run
+    abort_run = abort_run[0]
+    assert abort_run != run_id, (abort_run, run_id)
+    aterms = [e for e in avs if e.get("type") == "turn.terminal"]
+    assert len(aterms) == 1, [e.get("type") for e in avs]
+    adata = aterms[0].get("data") or {}
+    assert (adata.get("status") or "") == "cancelled", adata
+    assert str(adata.get("reason") or "") == "cancelled", adata
+    assert all((e.get("kind") == "delta") == (e.get("type") == "item.delta") for e in avs)
+    aseq = [e.get("seq") for e in avs]
+    assert all(isinstance(s, int) and s >= 1 for s in aseq) and aseq == sorted(set(aseq)), aseq
+    offline = [
+        e for e in seen + prog + tail
+        if e.get("type") == "session.error" and (e.get("data") or {}).get("code") == "v2_node_offline"
+    ]
+    assert not offline, "unexpected v2_node_offline"
+    doc["abort"] = {
+        "clientMsgId": abort_client_id,
+        "runId": abort_run,
+        "cancellingProgress": True,
+        "progressRunId": next(
+            (e.get("runId") for e in prog if e.get("type") == "turn.progress"), None
+        ),
+        "types": [e.get("type") for e in avs],
+        "seqs": aseq,
+        "eventCount": len(avs),
+        "terminalStatus": adata.get("status"),
+        "terminalReason": str(adata.get("reason") or ""),
+        "promptKey": adata.get("promptIdempotencyKey") or adata.get("idempotencyKey"),
+    }
+    ws3.close()
+    doc["ok"] = True
+except Exception as exc:  # noqa: BLE001 - 失败时写调试摘要（不含凭据/正文）
+    doc["ok"] = False
+    doc["error"] = f"{type(exc).__name__}: {exc}"
+    debug("FAILED " + doc["error"] + " phase=" + str(state.get("phase")))
+    frames = state.get("frames") or []
+    doc["frames"] = [
+        {
+            "type": f.get("type"),
+            "kind": f.get("kind"),
+            "sessionId": f.get("sessionId"),
+            "runId": f.get("runId"),
+            "seq": f.get("seq"),
+            "error": f.get("error"),
+            "message": (f.get("message") or "")[:200] if isinstance(f.get("message"), str) else f.get("message"),
+            "code": (f.get("data") or {}).get("code") if isinstance(f.get("data"), dict) else None,
+        }
+        for f in frames[-40:]
+    ]
+    debug("frames=" + json.dumps(doc["frames"], ensure_ascii=False)[:4000])
+    try:
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(doc, f, ensure_ascii=False, indent=2)
+    except OSError:
+        pass
+    raise SystemExit(1)
+
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump(doc, f, ensure_ascii=False, indent=2)
+PY
+then
+  ok "M4.2 浏览器等价 WS 全链路（prompt 实时帧 / 重复幂等 / 重连历史 / abort 取消）"
+else
+  bad "M4.2 浏览器等价 WS 全链路（prompt 实时帧 / 重复幂等 / 重连历史 / abort 取消）"
+fi
+
+WS_RUN_ID="$(jq -r '.prompt.runId // ""' "$WS_JSON" 2>/dev/null || true)"
+ABORT_RUN_ID="$(jq -r '.abort.runId // ""' "$WS_JSON" 2>/dev/null || true)"
+note "M4.2 browser ws: prompt_run=$WS_RUN_ID abort_run=$ABORT_RUN_ID prompt_seq=$(jq -c '.prompt.seqs' "$WS_JSON" 2>/dev/null || echo null)"
+check "M4.2 浏览器 prompt 帧均为 v4、runId 以 gw- 开头（网关生成下发）" jq -e '.ok == true and (.prompt.protocolVersions == [4]) and (.prompt.runId | startswith("gw-"))' "$WS_JSON"
+check "M4.2 prompt 收到 item.delta（kind=delta，只推 WS）与 item.started/item.completed 快照" jq -e '.prompt.delta >= 1 and .prompt.started >= 1 and .prompt.completed >= 1 and .prompt.terminalStatus == "ok"' "$WS_JSON"
+check "M4.2 prompt 的 6 条 turn.event 全部落 v2_node_events（同一 runId）" test "$(pg_sql "SELECT count(*) FROM agent.v2_node_events WHERE run_id='$WS_RUN_ID'")" = "6"
+WS_PROMPT_ND="$(pg_sql "SELECT count(*) FROM agent.v2_node_events WHERE run_id='$WS_RUN_ID' AND kind<>'delta'")"
+WS_PROMPT_PROJ="$(pg_sql "SELECT count(*) FROM agent.session_events se JOIN agent.v2_node_events e ON se.id='v2:'||e.event_id WHERE e.run_id='$WS_RUN_ID' AND e.kind<>'delta'")"
+WS_PROMPT_DELTA_PROJ="$(pg_sql "SELECT count(*) FROM agent.session_events se JOIN agent.v2_node_events e ON se.id='v2:'||e.event_id WHERE e.run_id='$WS_RUN_ID' AND e.kind='delta'")"
+note "M4.2 prompt projection: non_delta=$WS_PROMPT_ND projected=$WS_PROMPT_PROJ delta_projected=$WS_PROMPT_DELTA_PROJ"
+check "M4.2 prompt 的非 delta 事件全部投影到 session_events（delta 一条都不落库）" test "$WS_PROMPT_PROJ" = "$WS_PROMPT_ND" -a "$WS_PROMPT_DELTA_PROJ" = "0" -a "$WS_PROMPT_ND" -ge 3
+check "M4.2 重复 prompt（同一 clientMsgId）不触发第二次模型调用、不推新帧" jq -e '.duplicate.newEvents == 0 and .duplicate.mockBefore == .duplicate.mockAfter' "$WS_JSON"
+check "M4.2 重复 prompt 未重复下发节点（node_audit turn.prompt 计数=1）" test "$(pg_sql "SELECT count(*) FROM agent.node_audit WHERE event_type='turn.prompt' AND detail::jsonb->>'idempotencyKey'='bot-e2e:sess-e2e-1:$WS_PROMPT_CLIENT_ID'")" = "1"
+REPLAY_AFTER_WS="$(pg_sql "SELECT count(*) FROM agent.session_events WHERE session_id='sess-e2e-1' AND id LIKE 'v2:%'")"
+gw_api "$GW_PORT" GET "/api/sessions/replay?sessionId=sess-e2e-1&compact=0" > "$EVIDENCE_DIR/checks/m4.2-session-replay.json"
+check "M4.2 重连后会话历史可读（replay 含本次 terminal status=ok/runId，source=db，无 delta）" python3 - "$EVIDENCE_DIR/checks/m4.2-session-replay.json" "$WS_RUN_ID" "$REPLAY_AFTER_WS" <<'PY'
+import json, sys
+doc = json.load(open(sys.argv[1], encoding="utf-8"))
+run_id = sys.argv[2]
+want = int(sys.argv[3])
+assert doc.get("ok") is True, doc
+data = doc["data"]
+envs = data.get("envelopes") or []
+assert len(envs) == want, (len(envs), want)
+assert data.get("source") == "db" and data.get("compact") is False, data
+assert not any(e.get("type") == "item.delta" for e in envs)
+hit = [e for e in envs if e.get("runId") == run_id and e.get("kind") == "terminal" and (e.get("data") or {}).get("status") == "ok"]
+assert len(hit) == 1, hit
+raise SystemExit(0)
+PY
+WS_PROJECTED_TOTAL="$(pg_sql "SELECT count(*) FROM agent.session_events WHERE session_id='sess-e2e-1' AND id LIKE 'v2:%'")"
+ABORT_ND_PRE="$(pg_sql "SELECT count(*) FROM agent.v2_node_events WHERE run_id='$ABORT_RUN_ID' AND kind<>'delta'")"
+check "M4.2 重连后历史投影行数 = 前值 + prompt 非 delta + abort 非 delta（前值 $REPLAY_BEFORE_WS）" test "$WS_PROJECTED_TOTAL" = "$((REPLAY_BEFORE_WS + WS_PROMPT_PROJ + ABORT_ND_PRE))"
+ABORT_TERM="$(pg_sql "SELECT count(*) FROM agent.v2_node_events WHERE run_id='$ABORT_RUN_ID' AND kind='terminal' AND payload_json->'data'->>'status'='cancelled' AND payload_json->'data'->>'reason'='cancelled'")"
+check "M4.2 abort 的 terminal 落 v2_node_events（status=cancelled, reason=cancelled）" test "$ABORT_TERM" = "1"
+ABORT_AUDIT="$(pg_sql "SELECT count(*) FROM agent.node_audit WHERE event_type='turn.cancel' AND detail::jsonb->>'runId'='$ABORT_RUN_ID' AND (detail::jsonb->>'sent')='true'")"
+check "M4.2 abort 转发的 turn.cancel 审计带正确 runId 且 sent=true" test "$ABORT_AUDIT" = "1"
+ABORT_ND="$(pg_sql "SELECT count(*) FROM agent.v2_node_events WHERE run_id='$ABORT_RUN_ID' AND kind<>'delta'")"
+ABORT_PROJ="$(pg_sql "SELECT count(*) FROM agent.session_events se JOIN agent.v2_node_events e ON se.id='v2:'||e.event_id WHERE e.run_id='$ABORT_RUN_ID'")"
+check "M4.2 abort run 的非 delta 事件同样投影进 session_events" test "$ABORT_PROJ" = "$ABORT_ND" -a "$ABORT_ND" -ge 2
+BOT_SEQ_AFTER_WS="$(pg_sql "SELECT COALESCE(max(bot_seq),0) FROM agent.v2_node_events WHERE bot_id='bot-e2e'")"
+ABORT_ROWS="$(pg_sql "SELECT count(*) FROM agent.v2_node_events WHERE run_id='$ABORT_RUN_ID'")"
+check "M4.2 bot_seq 只被两条浏览器 turn 推进（+6 与 +$ABORT_ROWS，重复 prompt 0 条）" test "$BOT_SEQ_AFTER_WS" = "$((BOT_SEQ_BEFORE_WS + 6 + ABORT_ROWS))"
+MOCK_AFTER_WS="$(jq -s 'map(select(.event=="request")) | length' "$MOCK_LOG")"
+check "M4.2 浏览器两次真实开口共 2 次模型调用（重复 prompt 0 次）" test "$((MOCK_AFTER_WS - MOCK_BEFORE_WS))" = "2"
+check "M4.2 abort 路径无 v2_node_offline 误报、turn.progress(phase=cancelling) 已推给浏览器" jq -e '.abort.cancellingProgress == true and .abort.terminalStatus == "cancelled" and .abort.terminalReason == "cancelled"' "$WS_JSON"
+
+# ---------- 12. 旧 runtime /ws/device 回归 + 反向开关 WS_V2_NODE 未开启 ----------
+# 旧 runtime 已在 §11.1.5 启动并在线（供浏览器入口解析工作环境），这里只保留健康检查与收尾。
+legacy_alive() { kill -0 "$LEGACY_PID" 2>/dev/null; }
+if legacy_alive; then ok "旧 runtime /ws/device 仍在正向网关在线（deviceId=$LEGACY_ID）"; else bad "旧 runtime /ws/device 连接已退出"; fi
 legacy_bound() {
   gw_api "$GW_PORT" GET /api/runtime/devices | jq -e --arg id "$LEGACY_ID" '.ok == true and any(.data.devices[]; .deviceId == $id)' >/dev/null 2>&1
 }

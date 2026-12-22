@@ -46,6 +46,9 @@ func isWorkspaceUserIDCharSet(text string) bool {
 	return len(text) > 0
 }
 
+// ErrV2NotAssigned 表示助手未分配到 v2 节点，不能走节点路径（浏览器入口据此回 v2_not_assigned）。
+var ErrV2NotAssigned = errors.New("v2 node not assigned")
+
 // BotRuntimeSyncer 已装插件或用户级模型目录变化时，刷新这个 bot 的常驻运行时。
 type BotRuntimeSyncer interface {
 	SyncBotRuntime(ctx context.Context, user, botID string)

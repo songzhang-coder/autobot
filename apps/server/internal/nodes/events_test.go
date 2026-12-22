@@ -68,15 +68,16 @@ func TestV2EventsDedupAcrossRestart(t *testing.T) {
 	ctx := context.Background()
 	db := e.m.Store().db
 
-	f := eventFields("evt-restart-1", botID, "s-restart", "run-restart", turnEventKindDelta, "item.delta", 1)
-	out, err := e.m.ingestTurnEvent(ctx, nodeID, f, map[string]any{"delta": "x"})
+	// 用快照类事件做投影断言：item.delta 自 M4.2 起是 live-only，不再落 session_events。
+	f := eventFields("evt-restart-1", botID, "s-restart", "run-restart", turnEventKindSnap, "item.started", 1)
+	out, err := e.m.ingestTurnEvent(ctx, nodeID, f, map[string]any{"itemId": "i1"})
 	if err != nil {
 		t.Fatalf("first ingest: %v", err)
 	}
 	if out.Duplicate || out.OutOfOrder || !out.Accepted || out.BotSeq != 1 {
 		t.Fatalf("first outcome = %+v", out)
 	}
-	out2, err := e.m.ingestTurnEvent(ctx, nodeID, f, map[string]any{"delta": "x"})
+	out2, err := e.m.ingestTurnEvent(ctx, nodeID, f, map[string]any{"itemId": "i1"})
 	if err != nil || !out2.Duplicate || out2.BotSeq != 1 {
 		t.Fatalf("duplicate outcome = %+v err=%v", out2, err)
 	}
@@ -89,7 +90,7 @@ func TestV2EventsDedupAcrossRestart(t *testing.T) {
 
 	// 模拟网关重启：新 Module 共享同一 PG，仍应识别为 duplicate 且不新增行/不消耗 bot_seq。
 	restarted := restartModule(t, e)
-	out3, err := restarted.ingestTurnEvent(ctx, nodeID, f, map[string]any{"delta": "x"})
+	out3, err := restarted.ingestTurnEvent(ctx, nodeID, f, map[string]any{"itemId": "i1"})
 	if err != nil || !out3.Duplicate || out3.BotSeq != 1 {
 		t.Fatalf("restart duplicate = %+v err=%v", out3, err)
 	}
@@ -267,8 +268,8 @@ func TestV2EventsSessionBindingAndProjection(t *testing.T) {
 		t.Fatalf("prompt v2 session rows = %d", n)
 	}
 	// sync.push 事件 payload 未带 sessionId 时回退到该节点上该 bot 的最新绑定会话。
-	f3 := eventFields("evt-bind-3", botID, "", "run-bind-2", turnEventKindDelta, "item.delta", 1)
-	if out, err := e.m.ingestTurnEvent(ctx, nodeID, f3, map[string]any{"delta": "x"}); err != nil || !out.Accepted || out.SessionID != "s-bot-main" {
+	f3 := eventFields("evt-bind-3", botID, "", "run-bind-2", turnEventKindSnap, "item.started", 1)
+	if out, err := e.m.ingestTurnEvent(ctx, nodeID, f3, map[string]any{"itemId": "i1"}); err != nil || !out.Accepted || out.SessionID != "s-bot-main" {
 		t.Fatalf("fallback ingest: %+v err=%v", out, err)
 	}
 	if n := countRows(t, db, `SELECT COUNT(*) FROM v2_node_events WHERE event_id='evt-bind-3' AND session_id='s-bot-main'`); n != 1 {

@@ -293,26 +293,30 @@ func (m *Module) ingestTurnEvent(ctx context.Context, nodeID string, f turnEvent
 	}
 
 	// session_events 投影：id 加 v2: 前缀，payload 附带 v2/botId/nodeId 便于区分来源。
-	var projected map[string]any
-	if err := json.Unmarshal([]byte(payload), &projected); err != nil {
-		return out, err
-	}
-	if projected == nil {
-		projected = map[string]any{}
-	}
-	projected["v2"] = true
-	projected["botId"] = botID
-	projected["nodeId"] = nodeID
-	projectedRaw, err := json.Marshal(projected)
-	if err != nil {
-		return out, err
-	}
-	if _, err := tx.ExecContext(ctx, `
+	// live-only 规则沿用 v4：item.delta 只推 WS（M4.2），不落 session_events；
+	// 其余 item.started / item.completed / turn.terminal 推 + 落库。
+	if f.Kind != turnEventKindDelta {
+		var projected map[string]any
+		if err := json.Unmarshal([]byte(payload), &projected); err != nil {
+			return out, err
+		}
+		if projected == nil {
+			projected = map[string]any{}
+		}
+		projected["v2"] = true
+		projected["botId"] = botID
+		projected["nodeId"] = nodeID
+		projectedRaw, err := json.Marshal(projected)
+		if err != nil {
+			return out, err
+		}
+		if _, err := tx.ExecContext(ctx, `
 		INSERT INTO session_events (id, session_id, event_type, payload_json, created_at)
 		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (id) DO NOTHING`,
-		nodeEventIDPrefix+f.EventID, out.SessionID, f.Type, string(projectedRaw), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
-		return out, err
+			nodeEventIDPrefix+f.EventID, out.SessionID, f.Type, string(projectedRaw), time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
+			return out, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		if isUniqueViolation(err) {
@@ -324,6 +328,25 @@ func (m *Module) ingestTurnEvent(ctx context.Context, nodeID string, f turnEvent
 	}
 	out.Accepted = true
 	out.BotSeq = botSeq
+	// 实时推送：只推真正 accepted 的事件（重复/乱序不推）。落库已提交，推送失败不影响历史。
+	if m.eventSink != nil {
+		data := eventData
+		if data == nil {
+			data = map[string]any{}
+		}
+		_ = m.eventSink.PushNodeTurnEvent(NodeTurnEvent{
+			EventID:   f.EventID,
+			NodeID:    nodeID,
+			BotID:     botID,
+			SessionID: out.SessionID,
+			RunID:     f.RunID,
+			BotSeq:    botSeq,
+			Kind:      f.Kind,
+			Type:      f.Type,
+			Data:      data,
+			CreatedAt: time.Now().UTC(),
+		})
+	}
 	return out, nil
 }
 

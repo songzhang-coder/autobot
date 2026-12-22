@@ -128,9 +128,38 @@
 - M3 runtime 上送路径：`turn.event` 一律先写入本地 `outbox`（`type='turn.event'`，`eventId` 为唯一业务键），由 `sync.push` 批量上送；`:memory:` 测试库同步执行，文件库在独立线程用第二个 SQLite 连接执行，`turn.cancel` 可置位取消令牌（terminal `status:"cancelled"`）。
 - M4.1 网关持久化（PG 迁移 `070_v2_node_events.sql`）：直发 `turn.event` 与 `sync.push` 共用 `ingestTurnEvent`，写入 `v2_node_events`（主日志，`event_id` 主键 + `UNIQUE(bot_id,bot_seq)`）与 `v2_node_sessions` / `v2_node_bot_cursor`；`bot_seq` 由 `v2_node_bot_cursor` 行锁串行分配，重复 `eventId` 只返回 duplicate（跨网关重启仍成立）且不消耗 `bot_seq`；同 `(bot_id, run_id)` 的 `seq` 必须大于库内 `MAX(seq)`，否则 `seq_out_of_order` 拒绝。
 - 规范化 `payload_json`：`{eventId,runId,seq,kind,type,sessionId,data}`（`data` 为 runtime `turn.event.data.data` 原样；`botSeq` 为表列，回放 API 输出）；`session_events` 投影 `id="v2:"+eventId`、`session_id` 同网关会话、`event_type=type`、`payload` 额外加 `v2:true`/`botId`/`nodeId`，`ON CONFLICT (id) DO NOTHING`。
+- M4.2 live-only 投影：投影只写非 delta 事件（`item.started`/`item.completed`/`turn.terminal` 等，`kind<>"delta"`）；`item.delta`（`kind="delta"`）只经 WS 实时推给浏览器、不落 `session_events`（回放只读非 delta 聚合结果），`v2_node_events` 仍保存全量（含 delta）。
+- M4.2 `turn.prompt.data.runId`：网关派发时生成 `gw-<uuid>` 并写入 outbox 同一行（重投/重试 runId 不变），runtime 存在 `data.runId` 时直接采纳、缺省仍自行生成；浏览器 `abort` 只带 `sessionId`，网关从在途 `node_outbox`（`status='delivered' AND acked_at IS NULL`）或最新非 terminal 事件解析 runId 后发 `turn.cancel{runId}`。调用方（调试端点/外部渠道）可显式传 `runId`，不传由网关生成。
 - 会话绑定：`POST /api/runtime/nodes/<ref>/prompt` 未传 `sessionId` 时用 `bot.SessionID` 并确保 `sessions` 与 `v2_node_sessions` 行（标题回退 bot 名或「v2 会话 <时间>」）；事件未带 `sessionId`（如 `sync.push` 经 outbox 上送）时按以下顺序回退：事件正文 `data.sessionId` → 该节点该 bot 最新 `v2_node_sessions` 绑定 → `bots.session_id` → `"-"`。
 - 回放 API：`GET /api/runtime/nodes/<ref>/events?botId=&sessionId=&afterSeq=<botSeq>&limit=<1..200>`（Web 鉴权；`sessionId`/`botId` 至少一个必填、非本人 404；返回 `{items:[{eventId,botSeq,runId,seq,kind,type,sessionId,data,createdAt}],nextSeq,hasMore}`）；既有 `GET /api/sessions/replay` 通过 `session_events` 投影读到同一批 `v2:` 事件。
 - 审计仅保留元信息（`eventId/runId/seq/kind/type/botId/sessionId/via`），不写 `data` 正文或凭据；审计里的 `turn.event.duplicate` / `turn.event.rejected` 分别对应 DB 去重与乱序拒绝。
+
+### 8.1 `turn.event` ↔ v4 信封映射（M4.2）
+
+浏览器与节点共用同一批 v4 事件名；网关把已接受（非重复、非乱序）的 `turn.event` 原样映射成 v4 信封，
+经既有会话连接推送（`internal/channel/node_bridge.go` → `pushV2Envelope`，只推不二次落库）：
+
+| v4 字段 | 取值来源 | 说明 |
+|---|---|---|
+| `protocolVersion` | 常量 `4`（`wsx.ProtocolVersion`） | 与既有 v4 通道一致 |
+| `eventId` | `turn.event.data.eventId` | 与 `v2_node_events.event_id` 同值，重复 eventId 不再推送 |
+| `sessionId` | 网关会话 id（`sessions.id`） | 事件正文 `data.sessionId` 缺省时按绑定回退 |
+| `runId` / `turnId` | `turn.event.data.runId` | 同一 run 的所有事件一致（`gw-<uuid>` 由网关下发） |
+| `seq` | `v2_node_events.bot_seq` | 按 bot 单调递增（跨 run 连续），不是 run 内 `seq` |
+| `kind` | `delta` → `kind="delta"`；其余 → `snapshot` | 与既有 v4 Kind 口径一致 |
+| `type` | `turn.event.data.type` | `item.started`/`item.delta`/`item.completed`/`turn.terminal` 等 |
+| `data` | `turn.event.data.data` | 原样透传，不做字段改写 |
+| `ts` | 事件入库时间 `created_at` | UTC |
+
+- 推送范围：`item.delta` 只推 WS；`item.started`/`item.completed`/`turn.terminal` 既推 WS 也投影
+  `session_events`（浏览器刷新后从 `/api/sessions/replay` 读到聚合历史）。
+- 节点离线时 `turn.prompt` 入 `node_outbox`，浏览器先收到 `turn.progress{phase:"queued"}`；节点重连补发
+  事件后照常入库并推给仍在线的浏览器。
+- 浏览器 `abort`：在线且命中在途 run → 转发 `turn.cancel` 并回 `turn.progress{phase:"cancelling"}`，
+  终态为 `turn.terminal{status:"cancelled",reason:"cancelled"}`；节点离线/无在途 run → 只写审计并回
+  `session.error{code:"v2_node_offline"}`。
+- 入口错误码：空文本 `session.error{code:"invalid_prompt"}`、超 64 KiB `text_too_long`、bot 未分配节点
+  `v2_not_assigned`、内部失败 `v2_prompt_failed`/`v2_cancel_failed`/`v2_route_failed`。
 
 ## 9. 同步与幂等
 
@@ -204,3 +233,19 @@ mock LLM 18083）的实跑（`/home/autoai/v2-m41-evidence/e2e-run3`，**85 项 
 | 会话历史 | `GET /api/sessions/replay?sessionId=sess-e2e-1&compact=0` 读到 6 条 `v2:` 事件（`source="db"`、`messageCount=6`、`envelopeCount=6`、`compact=false`，每条 `sessionId=sess-e2e-1`、`seq` 1..6） |
 | 跨重启去重 | 停网关重启后以同一批事件重复 `sync.push` → `sync.ack` 实测 `{accepted:0, duplicate:19, rejected:0, cursor:19, ackedIds:[]}`；`v2_node_events` 行数与 `MAX(bot_seq)` 均不变；`node_audit` 的 `turn.event.duplicate` 计数等于重复事件数 |
 | 脱敏 | 回放 API 响应、会话历史响应、网关日志、审计与证据目录扫描 `nt_`/`nv1:`/`sk-` 明文 **0 命中** |
+
+## 14. M4.2 实测冻结（2026-12-22，隔离环境 e2e）
+
+取自 `scripts/v2-node-e2e.sh` §11.2「浏览器等价 WS 客户端」段落（python3 标准库裸 WebSocket 握手 + 文本帧，
+复用隔离网关 18082 本地登录 cookie 与同源 `Origin`）的实跑（`/home/autoai/v2-m42-evidence/e2e-run8`，
+**102 项 PASS / 0 FAIL**，含既有 M3 74 项、M4.1 11 项与本节 M4.2 17 项）：
+
+| 项 | 实测冻结值 |
+|---|---|
+| prompt 实时帧 | 单轮 prompt 收到 6 帧、`seq` 20..25 连续（= `bot_seq` 增量 +6）、`protocolVersion=4`、`runId=gw-<uuid>`（网关生成），类型 `item.started`×2 / `item.completed`×2 / `item.delta`×1 / `turn.terminal`×1，terminal `status=ok` |
+| live-only 投影 | 该轮 `v2_node_events` 6 行（同一 runId）；`session_events` 投影 5 行（非 delta 5 = 投影 5，`item.delta` 投影 0） |
+| 幂等 | 同一 `clientMsgId` 重复发送：mock LLM 请求计数不变（4 → 4）、新增帧 0、`node_audit` 的 `turn.prompt` 计数 = 1 |
+| 重连历史 | 重连后 `/api/sessions/replay` 读到本次 terminal（`source="db"`、`status=ok`、同一 runId、无 delta）；投影行数 = 前值 16 + prompt 非 delta 5 + abort 非 delta 2 = 23 |
+| abort | 慢 turn 的 `turn.cancel` 审计带正确 runId 且 `sent=true`；浏览器收到 `turn.progress{phase:"cancelling"}`；abort run 3 帧（`seq` 26..28 = +3），terminal `status=cancelled`/`reason=cancelled` 落 `v2_node_events` 并投影 |
+| 模型调用 | 两次真实开口共 2 次模型调用；重复 prompt 0 次；abort 路径无 `v2_node_offline` 误报 |
+| 脱敏 | 网关日志、审计、回放/历史响应与证据目录扫描 `nt_`/`nv1:`/`sk-` 明文 **0 命中**（假密钥为运行时生成，不落证据字面量） |
