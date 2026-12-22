@@ -7,12 +7,23 @@
 use super::config::V2BotConfig;
 use super::db::{BotRow, Db, MessageRow};
 use super::llm::ChatMessage;
+use super::memory::{self, MemoryFilter, MemoryRow};
 use super::tools;
 use super::{format_ts, V2Result};
 
 pub const DEFAULT_MAX_CHARS: usize = 24_000;
 pub const DEFAULT_TOOL_RESULT_CHARS: usize = 4_000;
 pub const DEFAULT_MEMORY_MAX_CHARS: usize = 4_000;
+/// R8 / O3b：分层记忆注入的默认预算（profile 常驻 / projects 按需 / episodic top-k）。
+pub const DEFAULT_MEMORY_PROFILE_MAX_CHARS: usize = 1_600;
+pub const DEFAULT_MEMORY_PROJECTS_MAX_CHARS: usize = 1_200;
+pub const DEFAULT_MEMORY_EPISODIC_MAX_CHARS: usize = 1_200;
+pub const DEFAULT_MEMORY_PROJECTS_TOP_K: usize = 3;
+pub const DEFAULT_MEMORY_EPISODIC_TOP_K: usize = 3;
+/// 分层 top-k 上限（clamp）。
+pub const LIMIT_MEMORY_TOP_K: usize = 20;
+/// 从唤醒文本/工作区名提取的关键词上限。
+pub const MEMORY_KEYWORDS_MAX: usize = 8;
 pub const DEFAULT_TITLE_MAX_CHARS: usize = 24;
 pub const DEFAULT_MEMORY_FILE: &str = "MEMORY.md";
 pub const LIMIT_MAX_CHARS: usize = 1_000_000;
@@ -27,8 +38,18 @@ pub struct ContextPolicy {
     pub max_chars: usize,
     /// 单个工具结果回灌上限（M1 的 4000 字符常量在此可配）。
     pub tool_result_chars: usize,
-    /// `MEMORY.md` 注入 system 的上限。
+    /// 记忆总注入上限（分层记忆 + 遗留 `MEMORY.md` 合计，字符）。
     pub memory_max_chars: usize,
+    /// R8：profile 层注入上限（字符）。
+    pub memory_profile_max_chars: usize,
+    /// R8：projects 层注入上限（字符）。
+    pub memory_projects_max_chars: usize,
+    /// R8：episodic 层注入上限（字符）。
+    pub memory_episodic_max_chars: usize,
+    /// R8：projects 层按关键词命中的 top-k。
+    pub memory_projects_top_k: usize,
+    /// R8：episodic 层按检索命中的 top-k。
+    pub memory_episodic_top_k: usize,
     /// 首轮 fallback 标题最大字符数。
     pub title_max_chars: usize,
     /// 配置里是否显式写了 `v2bot.context`；false 时回退 M1 `historyLimit` 按条数取历史。
@@ -41,6 +62,11 @@ impl Default for ContextPolicy {
             max_chars: DEFAULT_MAX_CHARS,
             tool_result_chars: DEFAULT_TOOL_RESULT_CHARS,
             memory_max_chars: DEFAULT_MEMORY_MAX_CHARS,
+            memory_profile_max_chars: DEFAULT_MEMORY_PROFILE_MAX_CHARS,
+            memory_projects_max_chars: DEFAULT_MEMORY_PROJECTS_MAX_CHARS,
+            memory_episodic_max_chars: DEFAULT_MEMORY_EPISODIC_MAX_CHARS,
+            memory_projects_top_k: DEFAULT_MEMORY_PROJECTS_TOP_K,
+            memory_episodic_top_k: DEFAULT_MEMORY_EPISODIC_TOP_K,
             title_max_chars: DEFAULT_TITLE_MAX_CHARS,
             explicit: false,
         }
@@ -154,9 +180,343 @@ pub fn read_memory_file(
     }
 }
 
-/// system 提示：bot 名/ID、当前唤醒时间、workspaceRoot、已启用工具名、`MEMORY.md`（截断）。
+/// R8：分层记忆注入统计（供测试/`--v2-status` 摘要；不含记忆正文）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemoryInjectionSummary {
+    pub budget_chars: usize,
+    /// 分层 DB 记忆注入字符数（含小节标题/标注）。
+    pub db_chars: usize,
+    /// 遗留 `MEMORY.md` 注入字符数。
+    pub legacy_file_chars: usize,
+    /// `db_chars + legacy_file_chars`，恒 ≤ `budget_chars`。
+    pub total_chars: usize,
+    pub profile_count: usize,
+    pub projects_count: usize,
+    pub episodic_count: usize,
+    pub truncated: bool,
+    pub keywords: Vec<String>,
+}
+
+/// 把文本拆成小写关键词（非字母数字/下划线视为分隔符；中文按连续字符块）。
+/// 过滤 1 字符词与常见英文停用词，去重保序。
+pub fn extract_keywords(text: &str) -> Vec<String> {
+    const STOP: [&str; 22] = [
+        "the", "and", "for", "with", "this", "that", "from", "please", "you", "your", "to", "of",
+        "in", "on", "is", "are", "it", "an", "a", "be", "or", "by",
+    ];
+    let mut out: Vec<String> = Vec::new();
+    for token in text.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+        let t: String = token.chars().take(64).collect();
+        let t = t.trim().trim_matches('_');
+        if t.chars().count() < 2 {
+            continue;
+        }
+        let lower = t.to_lowercase();
+        if STOP.contains(&lower.as_str()) {
+            continue;
+        }
+        if !out.iter().any(|k| k == &lower) {
+            out.push(lower);
+        }
+        if out.len() >= MEMORY_KEYWORDS_MAX {
+            break;
+        }
+    }
+    out
+}
+
+fn keywords_for_prompt(prompt_hint: &str, workspace_root: &str) -> Vec<String> {
+    let mut keywords = extract_keywords(prompt_hint);
+    // 当前 workspace 目录名也作为 projects 层的按需关键词（如 zebra-flow → zebra/flow）。
+    let ws_name = std::path::Path::new(workspace_root)
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    for kw in extract_keywords(&ws_name) {
+        if !keywords.iter().any(|k| k == &kw) {
+            keywords.push(kw);
+        }
+        if keywords.len() >= MEMORY_KEYWORDS_MAX {
+            break;
+        }
+    }
+    keywords
+}
+
+fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 单条记忆注入行：带 `id`/层/`source`/更新时间标注（正文压成单行）。
+fn memory_line(row: &MemoryRow, content: &str) -> String {
+    let key = if row.key.is_empty() {
+        "-"
+    } else {
+        row.key.as_str()
+    };
+    let prov = if row.provenance.trim().is_empty() {
+        String::new()
+    } else {
+        format!(" provenance={}", one_line(&row.provenance))
+    };
+    format!(
+        "- id={} layer={} key={} source={}{} updatedAt={}: {}",
+        row.id,
+        row.layer,
+        key,
+        row.source,
+        prov,
+        format_ts(row.updated_at),
+        content
+    )
+}
+
+/// 在剩余预算内放一行；必要时截断正文并加 `…`。返回 `(行文本, 是否截断)`。
+fn fit_memory_line(row: &MemoryRow, remaining: usize) -> Option<(String, bool)> {
+    if remaining < 24 {
+        return None;
+    }
+    let raw = one_line(&row.content);
+    let full = memory_line(row, &raw);
+    if full.chars().count() <= remaining {
+        return Some((full, false));
+    }
+    // 先估算不含正文的前缀长度：构造带占位空正文的行再减 2（": " 与 … 的余量）。
+    let prefix_len = memory_line(row, "").chars().count();
+    let room = remaining.saturating_sub(prefix_len + 1);
+    if room < 4 {
+        return None;
+    }
+    let cut: String = raw.chars().take(room).collect();
+    let line = memory_line(row, &format!("{cut}…"));
+    if line.chars().count() <= remaining {
+        Some((line, true))
+    } else {
+        None
+    }
+}
+
+fn render_memory_section(
+    title: &str,
+    rows: &[MemoryRow],
+    cap: usize,
+    remaining: &mut usize,
+    count: &mut usize,
+    truncated: &mut bool,
+) -> String {
+    if rows.is_empty() || *remaining == 0 || cap == 0 {
+        return String::new();
+    }
+    let avail = cap.min(*remaining);
+    let header = format!("{title}\n");
+    let header_len = header.chars().count();
+    if avail <= header_len + 24 {
+        return String::new();
+    }
+    let mut lines: Vec<String> = Vec::new();
+    let mut used = header_len;
+    for row in rows {
+        let Some((line, cut)) = fit_memory_line(row, avail - used) else {
+            *truncated = true;
+            break;
+        };
+        let line_len = line.chars().count();
+        used += line_len + 1; // 含换行
+        lines.push(line);
+        *count += 1;
+        if cut {
+            *truncated = true;
+            break;
+        }
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut out = header;
+    for line in &lines {
+        out.push_str(line);
+        out.push('\n');
+    }
+    // 重新按实际字符数结算剩余预算（行间换行也计入）。
+    let consumed = out.chars().count();
+    if consumed > *remaining {
+        return String::new();
+    }
+    *remaining -= consumed;
+    out
+}
+
+/// R8：三层记忆按预算注入。
+///
+/// 顺序：profile（常驻，最新在前）→ projects（关键词命中 top-k，按需）→ episodic（检索合并去重 top-k）。
+/// 仅返回 DB 分层块；遗留 `MEMORY.md` 由 [`build_system_prompt_with_memory_and_summary`] 用剩余预算注入。
+/// 注入总量（DB 块）恒 ≤ `cfg.context.memory_max_chars`；无命中时返回空串（不输出空标题）。
+pub fn build_memory_injection(
+    db: &Db,
+    cfg: &V2BotConfig,
+    bot: &BotRow,
+    prompt_hint: &str,
+) -> (String, MemoryInjectionSummary) {
+    let budget = cfg.context.memory_max_chars;
+    let mut summary = MemoryInjectionSummary {
+        budget_chars: budget,
+        ..Default::default()
+    };
+    if budget == 0 {
+        return (String::new(), summary);
+    }
+    let keywords = keywords_for_prompt(prompt_hint, &cfg.workspace_root);
+    summary.keywords = keywords.clone();
+
+    let profile_rows = memory::list(
+        db,
+        &MemoryFilter::new(Some(&bot.bot_id), Some("profile")),
+        100,
+    )
+    .unwrap_or_default();
+    let project_rows: Vec<MemoryRow> = {
+        let top_k = cfg.context.memory_projects_top_k;
+        if top_k == 0 || keywords.is_empty() {
+            Vec::new()
+        } else {
+            let mut rows: Vec<(usize, MemoryRow)> = memory::list(
+                db,
+                &MemoryFilter::new(Some(&bot.bot_id), Some("projects")),
+                200,
+            )
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|row| {
+                let hay = format!("{} {}", row.key, row.content).to_lowercase();
+                let hits = keywords.iter().filter(|k| hay.contains(k.as_str())).count();
+                (hits > 0).then_some((hits, row))
+            })
+            .collect();
+            rows.sort_by(|a, b| {
+                b.0.cmp(&a.0)
+                    .then_with(|| b.1.updated_at.cmp(&a.1.updated_at))
+                    .then_with(|| a.1.id.cmp(&b.1.id))
+            });
+            rows.truncate(top_k);
+            rows.into_iter().map(|(_, r)| r).collect()
+        }
+    };
+    let episodic_rows: Vec<MemoryRow> = {
+        let top_k = cfg.context.memory_episodic_top_k;
+        if top_k == 0 || keywords.is_empty() {
+            Vec::new()
+        } else {
+            let filter = MemoryFilter::new(Some(&bot.bot_id), Some("episodic"));
+            let mut picked: Vec<MemoryRow> = Vec::new();
+            for kw in &keywords {
+                if picked.len() >= top_k {
+                    break;
+                }
+                for row in memory::search(db, &filter, kw, top_k).unwrap_or_default() {
+                    if picked.len() >= top_k {
+                        break;
+                    }
+                    if !picked.iter().any(|p| p.id == row.id) {
+                        picked.push(row);
+                    }
+                }
+            }
+            picked
+        }
+    };
+
+    if profile_rows.is_empty() && project_rows.is_empty() && episodic_rows.is_empty() {
+        return (String::new(), summary);
+    }
+
+    let header = format!("长期记忆（分层注入；预算 memoryMaxChars={budget} 字符）：\n");
+    let header_len = header.chars().count();
+    if budget <= header_len + 24 {
+        summary.truncated = true;
+        return (String::new(), summary);
+    }
+    let mut remaining = budget - header_len;
+    let mut body = String::new();
+
+    let profile_cap = cfg.context.memory_profile_max_chars.min(budget);
+    body.push_str(&render_memory_section(
+        "### profile（常驻）",
+        &profile_rows,
+        profile_cap,
+        &mut remaining,
+        &mut summary.profile_count,
+        &mut summary.truncated,
+    ));
+    let projects_cap = cfg.context.memory_projects_max_chars.min(budget);
+    // 标题保持紧凑：关键词清单写入统计（summary.keywords），标题只给数量，避免挤占正文预算。
+    let proj_title = if summary.keywords.is_empty() {
+        "### projects（按需；本次无关键词）".to_string()
+    } else {
+        format!(
+            "### projects（按需；关键词 {} 个；top-k={}）",
+            summary.keywords.len(),
+            cfg.context.memory_projects_top_k
+        )
+    };
+    body.push_str(&render_memory_section(
+        &proj_title,
+        &project_rows,
+        projects_cap,
+        &mut remaining,
+        &mut summary.projects_count,
+        &mut summary.truncated,
+    ));
+    let episodic_cap = cfg.context.memory_episodic_max_chars.min(budget);
+    let ep_title = if summary.keywords.is_empty() {
+        "### episodic（检索 top-k；本次无关键词）".to_string()
+    } else {
+        format!(
+            "### episodic（检索 top-k={}；关键词 {} 个）",
+            cfg.context.memory_episodic_top_k,
+            summary.keywords.len()
+        )
+    };
+    body.push_str(&render_memory_section(
+        &ep_title,
+        &episodic_rows,
+        episodic_cap,
+        &mut remaining,
+        &mut summary.episodic_count,
+        &mut summary.truncated,
+    ));
+
+    if body.is_empty() {
+        summary.truncated = true;
+        return (String::new(), summary);
+    }
+    let mut out = header;
+    out.push_str(&body);
+    let db_chars = out.chars().count();
+    if db_chars > budget {
+        // 兜底（理论不可达）：返回空，不越过预算。
+        summary.truncated = true;
+        return (String::new(), summary);
+    }
+    summary.db_chars = db_chars;
+    summary.total_chars = db_chars;
+    (out, summary)
+}
+
+/// system 提示（兼容旧签名）：无 DB 分层注入，仅读 `MEMORY.md`（截断到 `memoryMaxChars`）。
 /// 不包含模型密钥。
 pub fn build_system_prompt(bot: &BotRow, cfg: &V2BotConfig, now: i64) -> String {
+    build_system_prompt_with_memory_and_summary(None, bot, cfg, now, "").0
+}
+
+/// R8：system 提示 + 分层记忆注入 + 遗留 `MEMORY.md`（共享同一 `memoryMaxChars` 预算）。
+/// 返回 `(system 文本, 注入统计)`；不含模型密钥。
+pub fn build_system_prompt_with_memory_and_summary(
+    db: Option<&Db>,
+    bot: &BotRow,
+    cfg: &V2BotConfig,
+    now: i64,
+    prompt_hint: &str,
+) -> (String, MemoryInjectionSummary) {
     let name = if bot.name.trim().is_empty() {
         bot.bot_id.as_str()
     } else {
@@ -184,21 +544,55 @@ pub fn build_system_prompt(bot: &BotRow, cfg: &V2BotConfig, now: i64) -> String 
         cfg.workspace_root,
         tools_line
     );
-    if let Some((mem, truncated)) = read_memory_file(
-        &cfg.workspace_root,
-        &cfg.memory_file,
-        cfg.context.memory_max_chars,
-    ) {
-        prompt.push_str(&format!("工作区记忆（{}）：\n{}\n", cfg.memory_file, mem));
-        if truncated {
-            prompt.push_str(&format!(
-                "（记忆已截断到 memoryMaxChars={} 字符）\n",
-                cfg.context.memory_max_chars
-            ));
+    let budget = cfg.context.memory_max_chars;
+    let mut summary = MemoryInjectionSummary {
+        budget_chars: budget,
+        ..Default::default()
+    };
+    let mut db_block = String::new();
+    if let Some(db) = db {
+        let (block, s) = build_memory_injection(db, cfg, bot, prompt_hint);
+        summary.profile_count = s.profile_count;
+        summary.projects_count = s.projects_count;
+        summary.episodic_count = s.episodic_count;
+        summary.keywords = s.keywords;
+        summary.truncated = s.truncated;
+        summary.db_chars = s.db_chars;
+        db_block = block;
+    }
+    if !db_block.is_empty() {
+        prompt.push_str(&db_block);
+    }
+    let legacy_budget = budget.saturating_sub(db_block.chars().count());
+    if legacy_budget > 0 {
+        if let Some((mem, truncated)) =
+            read_memory_file(&cfg.workspace_root, &cfg.memory_file, legacy_budget)
+        {
+            prompt.push_str(&format!("工作区记忆（{}）：\n{}\n", cfg.memory_file, mem));
+            summary.legacy_file_chars = mem.chars().count();
+            if truncated {
+                summary.truncated = true;
+                prompt.push_str(&format!(
+                    "（记忆已截断到 memoryMaxChars={} 字符）\n",
+                    cfg.context.memory_max_chars
+                ));
+            }
         }
     }
+    summary.total_chars = summary.db_chars + summary.legacy_file_chars;
     prompt.push_str("没有可做的事就简短说明本轮做了什么，不要编造。");
-    prompt
+    (prompt, summary)
+}
+
+/// 兼容包装：同 [`build_system_prompt_with_memory_and_summary`]，只返回 system 文本。
+pub fn build_system_prompt_with_memory(
+    db: Option<&Db>,
+    bot: &BotRow,
+    cfg: &V2BotConfig,
+    now: i64,
+    prompt_hint: &str,
+) -> String {
+    build_system_prompt_with_memory_and_summary(db, bot, cfg, now, prompt_hint).0
 }
 
 /// `MessageRow` → `ChatMessage`（解析 `tool_calls` JSON）。
@@ -229,7 +623,19 @@ pub fn build_context(
     session_id: &str,
     now: i64,
 ) -> V2Result<(String, Vec<ChatMessage>)> {
-    let system = build_system_prompt(bot, cfg, now);
+    build_context_with_prompt(db, cfg, bot, session_id, now, "")
+}
+
+/// R8：同 [`build_context`]，并带入本轮 prompt 作为记忆分层注入的关键词来源。
+pub fn build_context_with_prompt(
+    db: &Db,
+    cfg: &V2BotConfig,
+    bot: &BotRow,
+    session_id: &str,
+    now: i64,
+    prompt_hint: &str,
+) -> V2Result<(String, Vec<ChatMessage>)> {
+    let system = build_system_prompt_with_memory(Some(db), bot, cfg, now, prompt_hint);
     let history = if cfg.context.explicit {
         db.messages_window(session_id, cfg.context.max_chars)?
     } else {

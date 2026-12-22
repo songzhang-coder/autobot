@@ -563,7 +563,7 @@ fn print_usage() {
     eprintln!("  --v2-doctor [--config PATH]  离线自检（配置/DB/workspace/curl/LLM/锁/凭据到期/outbox 积压），全 PASS 退出 0，否则 1");
     eprintln!("  --v2-security-audit [--json] [--config PATH]  分级安全检查（只读；PASS/WARN/FAIL + 中文修法；0=无 FAIL、1=有 FAIL、2=配置错误）");
     eprintln!("  --v2-import --from <jsonl> [--dry-run] [--bot ID] [--config PATH]  从 PG 导出的 JSONL 迁移到本地库（单事务、幂等、失败回滚）");
-    eprintln!("  --v2-memory list|search|add|forget|export [--bot ID] [--layer L] [--limit N] [--json] [--key K --content TEXT --source S --provenance P] --config PATH  本地三层记忆（profile|projects|episodic；只读子命令不建库）");
+    eprintln!("  --v2-memory list|search|add|forget|export|stats [--bot ID] [--layer L] [--limit N] [--json] [--key K --content TEXT --source S --provenance P] --config PATH  本地三层记忆（profile|projects|episodic；只读子命令不建库）");
     eprintln!("  --v2-log-json  把 v2bot 唤醒日志输出为单行 JSON（等价 v2bot.logJson=true；不打印密钥）");
   }
   #[cfg(feature = "v2-node")]
@@ -1157,16 +1157,17 @@ fn dispatch_memory(cli: &CliOptions) -> ! {
   use autoai_runtime::v2bot::config::V2BotConfig;
   use autoai_runtime::v2bot::db::{Db, SCHEMA_VERSION};
   use autoai_runtime::v2bot::memory::{self, MemoryFilter, MemoryRow, NewMemory};
+  use autoai_runtime::v2bot::status::MemoryStatus;
 
   let Some(action) = cli.memory_action.as_deref() else {
     eprintln!(
-      "autoai-runtime: --v2-memory 缺少动作词（支持 list|search|add|forget|export）"
+      "autoai-runtime: --v2-memory 缺少动作词（支持 list|search|add|forget|export|stats）"
     );
     std::process::exit(2);
   };
-  if !matches!(action, "list" | "search" | "add" | "forget" | "export") {
+  if !matches!(action, "list" | "search" | "add" | "forget" | "export" | "stats") {
     eprintln!(
-      "autoai-runtime: --v2-memory 动作词非法: {action}（支持 list|search|add|forget|export）"
+      "autoai-runtime: --v2-memory 动作词非法: {action}（支持 list|search|add|forget|export|stats）"
     );
     std::process::exit(2);
   }
@@ -1182,6 +1183,76 @@ fn dispatch_memory(cli: &CliOptions) -> ! {
       std::process::exit(2);
     }
   };
+  // R8：`--v2-memory stats` —— 只读预算/分层计数摘要（库不存在时输出 0 且不建库）。
+  if action == "stats" {
+    let mut mem = MemoryStatus::from_config(&cfg);
+    let mut schema_version = 0i64;
+    let db_exists = cfg.db_path == ":memory:" || std::path::Path::new(&cfg.db_path).exists();
+    if db_exists && cfg.db_path != ":memory:" {
+      let db = match Db::open_readonly(&cfg.db_path) {
+        Ok(db) => db,
+        Err(err) => {
+          eprintln!("autoai-runtime: --v2-memory 只读打开本地库失败: {err}");
+          std::process::exit(1);
+        }
+      };
+      let ver = match db.schema_version() {
+        Ok(v) => v,
+        Err(err) => {
+          eprintln!("autoai-runtime: --v2-memory 读取 schema 版本失败: {err}");
+          std::process::exit(1);
+        }
+      };
+      if ver > SCHEMA_VERSION {
+        eprintln!("autoai-runtime: --v2-memory stats 本地库 schema 版本 {ver} 高于支持的 {SCHEMA_VERSION}");
+        std::process::exit(1);
+      }
+      schema_version = ver;
+      // 仅当 schema 已是最新（memories 表存在）时统计；旧 schema 不迁移，按全 0 输出。
+      if ver == SCHEMA_VERSION {
+        match memory::layer_stats(&db) {
+          Ok(layers) => mem.layers = layers,
+          Err(err) => {
+            eprintln!("autoai-runtime: --v2-memory stats 失败: {err}");
+            std::process::exit(2);
+          }
+        }
+      }
+    }
+    if cli.sessions_json {
+      let mut value = mem.to_value();
+      value["schemaVersion"] = serde_json::json!(schema_version);
+      match serde_json::to_string_pretty(&value) {
+        Ok(text) => println!("{text}"),
+        Err(err) => {
+          eprintln!("autoai-runtime: --v2-memory JSON 输出失败: {err}");
+          std::process::exit(1);
+        }
+      }
+    } else {
+      println!("schemaVersion={schema_version}");
+      println!(
+        "budgetChars={} profileMaxChars={} projectsMaxChars={} episodicMaxChars={} projectsTopK={} episodicTopK={} toolsEnabled={} writePolicy={}",
+        mem.budget_chars,
+        mem.profile_max_chars,
+        mem.projects_max_chars,
+        mem.episodic_max_chars,
+        mem.projects_top_k,
+        mem.episodic_top_k,
+        mem.tools_enabled,
+        mem.write_policy,
+      );
+      println!(
+        "layers: profile={} projects={} episodic={} total={} totalChars={}",
+        mem.layers.profile,
+        mem.layers.projects,
+        mem.layers.episodic,
+        mem.layers.total,
+        mem.layers.total_chars,
+      );
+    }
+    std::process::exit(0);
+  }
   let filter = MemoryFilter::new(cli.sessions_bot.as_deref(), cli.memory_layer.as_deref());
   let limit = cli.limit.unwrap_or(50).clamp(1, memory::MAX_LIMIT);
   let print_json = |rows: &[MemoryRow]| {

@@ -530,6 +530,44 @@ fn char_lower(c: char) -> char {
 }
 
 /// 内容片段：以首个命中为中心取 `width` 字符窗口（ASCII 大小写不敏感），两端截断处加 `…`。
+/// R8：活记忆按层统计（`--v2-memory stats` 与 `--v2-status` 记忆摘要用；不含正文）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemoryLayerStats {
+    pub profile: i64,
+    pub projects: i64,
+    pub episodic: i64,
+    pub total: i64,
+    /// 活记忆正文字符数合计（SQLite `LENGTH(content)`，按字符计）。
+    pub total_chars: i64,
+}
+
+pub fn layer_stats(db: &Db) -> V2Result<MemoryLayerStats> {
+    let mut stats = MemoryLayerStats::default();
+    let mut stmt = db.conn().prepare(
+        "SELECT layer, COUNT(*), COALESCE(SUM(LENGTH(content)), 0) FROM memories
+         WHERE deleted_at IS NULL GROUP BY layer",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (layer, count, chars) = row?;
+        match layer.as_str() {
+            "profile" => stats.profile = count,
+            "projects" => stats.projects = count,
+            "episodic" => stats.episodic = count,
+            _ => {}
+        }
+        stats.total += count;
+        stats.total_chars += chars;
+    }
+    Ok(stats)
+}
+
 pub fn snippet(content: &str, needle: &str, width: usize) -> String {
     let chars: Vec<char> = content.chars().collect();
     let needle_chars: Vec<char> = needle.trim().chars().collect();

@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 
 use super::config::V2BotConfig;
 use super::db::{self, BotRow, Db, OutboxCounts, WakeRunRow};
+use super::memory::{self, MemoryLayerStats};
 #[cfg(feature = "v2-node")]
 use super::node::tls::{cert_expiry, normalize_mode, TLS_MODE_OFF, TLS_MODE_REQUIRED};
 use super::{format_ts, V2Error, V2Result};
@@ -82,6 +83,58 @@ impl NodeStatus {
     }
 }
 
+/// R8：`--v2-status` / `--v2-memory stats` 的只读记忆摘要（预算/分层计数；不含正文）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryStatus {
+    pub budget_chars: usize,
+    pub profile_max_chars: usize,
+    pub projects_max_chars: usize,
+    pub episodic_max_chars: usize,
+    pub projects_top_k: usize,
+    pub episodic_top_k: usize,
+    pub tools_enabled: bool,
+    pub write_policy: String,
+    pub layers: MemoryLayerStats,
+}
+
+impl MemoryStatus {
+    /// 从配置构造（layers 先置零；有 DB 时由 `collect_status` 填充）。
+    pub fn from_config(cfg: &V2BotConfig) -> Self {
+        Self {
+            budget_chars: cfg.context.memory_max_chars,
+            profile_max_chars: cfg.context.memory_profile_max_chars,
+            projects_max_chars: cfg.context.memory_projects_max_chars,
+            episodic_max_chars: cfg.context.memory_episodic_max_chars,
+            projects_top_k: cfg.context.memory_projects_top_k,
+            episodic_top_k: cfg.context.memory_episodic_top_k,
+            tools_enabled: cfg.tools.memory.enabled,
+            write_policy: cfg.tools.memory.write.as_str().to_string(),
+            layers: MemoryLayerStats::default(),
+        }
+    }
+
+    /// `stats` / `StatusReport::to_value` 共用的 JSON 形状（只新增键，不改既有键）。
+    pub fn to_value(&self) -> Value {
+        json!({
+            "budgetChars": self.budget_chars,
+            "profileMaxChars": self.profile_max_chars,
+            "projectsMaxChars": self.projects_max_chars,
+            "episodicMaxChars": self.episodic_max_chars,
+            "projectsTopK": self.projects_top_k,
+            "episodicTopK": self.episodic_top_k,
+            "toolsEnabled": self.tools_enabled,
+            "writePolicy": self.write_policy,
+            "layers": {
+                "profile": self.layers.profile,
+                "projects": self.layers.projects,
+                "episodic": self.layers.episodic,
+            },
+            "total": self.layers.total,
+            "totalChars": self.layers.total_chars,
+        })
+    }
+}
+
 /// `--v2-status` 的只读摘要（JSON 键见 `to_value`）。
 #[derive(Debug, Clone)]
 pub struct StatusReport {
@@ -101,6 +154,8 @@ pub struct StatusReport {
     pub node: Option<NodeStatus>,
     /// M3.4：本地 `providers` 表已启用的 provider id（只列 id，不含凭据/密文）。
     pub providers: Vec<String>,
+    /// R8：记忆注入预算与分层计数摘要。
+    pub memory: MemoryStatus,
 }
 
 impl StatusReport {
@@ -177,6 +232,7 @@ impl StatusReport {
                 }),
                 None => Value::Null,
             },
+            "memory": self.memory.to_value(),
         })
     }
 
@@ -241,6 +297,24 @@ impl StatusReport {
                 n.protocol_version,
             ));
         }
+        lines.push(format!(
+            "memory: budgetChars={} profileMaxChars={} projectsMaxChars={} episodicMaxChars={} projectsTopK={} episodicTopK={} toolsEnabled={} writePolicy={}",
+            self.memory.budget_chars,
+            self.memory.profile_max_chars,
+            self.memory.projects_max_chars,
+            self.memory.episodic_max_chars,
+            self.memory.projects_top_k,
+            self.memory.episodic_top_k,
+            self.memory.tools_enabled,
+            self.memory.write_policy,
+        ));
+        lines.push(format!(
+            "layers: profile={} projects={} episodic={} total={}",
+            self.memory.layers.profile,
+            self.memory.layers.projects,
+            self.memory.layers.episodic,
+            self.memory.layers.total,
+        ));
         lines.push(format!("recentWakeRuns: {}", self.recent_wake_runs.len()));
         for r in &self.recent_wake_runs {
             lines.push(format!(
@@ -297,6 +371,7 @@ pub fn collect_status(config_path: &str, cfg: &V2BotConfig) -> V2Result<StatusRe
         api_key_configured: !cfg.llm.api_key.is_empty(),
         node: Some(NodeStatus::from_config(cfg)),
         providers: Vec::new(),
+        memory: MemoryStatus::from_config(cfg),
     };
     if db_path == ":memory:" || !Path::new(&db_path).exists() {
         return Ok(report);
@@ -330,6 +405,8 @@ pub fn collect_status(config_path: &str, cfg: &V2BotConfig) -> V2Result<StatusRe
     report.outbox = db.outbox_summary()?;
     report.recent_wake_runs = db.latest_wake_runs(RECENT_WAKE_RUNS_LIMIT)?;
     report.providers = db.provider_ids(true)?;
+    // R8：记忆分层计数（schema 已确认 == SCHEMA_VERSION，memories 表存在）。
+    report.memory.layers = memory::layer_stats(&db)?;
     Ok(report)
 }
 
@@ -901,6 +978,17 @@ mod tests {
             api_key_configured: true,
             node: None,
             providers: Vec::new(),
+            memory: MemoryStatus {
+                budget_chars: 4000,
+                profile_max_chars: 1600,
+                projects_max_chars: 1200,
+                episodic_max_chars: 1200,
+                projects_top_k: 3,
+                episodic_top_k: 3,
+                tools_enabled: false,
+                write_policy: "ask".into(),
+                layers: MemoryLayerStats::default(),
+            },
         };
         let value = report.to_value();
         for key in [
@@ -914,6 +1002,7 @@ mod tests {
             "lockPresent",
             "configSource",
             "llm",
+            "memory",
         ] {
             assert!(value.get(key).is_some(), "missing key {key}");
         }
