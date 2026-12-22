@@ -1,6 +1,6 @@
 //! R8 / O3b：记忆注入预算分层 + 记忆写入确认（ask 权限 gate）。
 //!
-//! 全部离线：mock LLM、临时 DB/工作区；DB 用当前 schema v11（memory 表 + llm_usage）。
+//! 全部离线：mock LLM、临时 DB/工作区；DB 用当前 schema v12（memory 表 + llm_usage + 事件唤醒）。
 //! 覆盖：总注入预算上限、三层各自策略、忘记后不注入、ask 被拒/获批、allow/deny、
 //! 默认配置回退与 CLI/status 记忆摘要。
 
@@ -651,7 +651,7 @@ fn r7_cli_memory_stats_and_status_memory_summary() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stats: Value = serde_json::from_slice(&out.stdout).expect("stats json");
-    assert_eq!(stats["schemaVersion"], 11, "{stats}");
+    assert_eq!(stats["schemaVersion"], 12, "{stats}");
     assert_eq!(stats["budgetChars"], 4000, "{stats}");
     assert_eq!(stats["profileMaxChars"], 1600);
     assert_eq!(stats["projectsMaxChars"], 1200);
@@ -700,7 +700,7 @@ fn r7_cli_memory_stats_and_status_memory_summary() {
     assert_eq!(report["memory"]["layers"]["episodic"], 2);
     assert_eq!(report["memory"]["total"], 4);
     // 既有键语义不变。
-    assert_eq!(report["schemaVersion"], 11);
+    assert_eq!(report["schemaVersion"], 12);
     assert!(report["counts"]["sessions"].is_number());
 
     let status_text = run_cli(&["--v2-status", "--config", cfg_path.to_str().unwrap()]);

@@ -618,6 +618,10 @@ struct CliOptions {
   #[cfg(feature = "v2-bot")]
   import_dry_run: bool,
   #[cfg(feature = "v2-bot")]
+  wake_id: Option<String>,
+  #[cfg(feature = "v2-bot")]
+  pause_reason: Option<String>,
+  #[cfg(feature = "v2-bot")]
   usage_day: Option<u32>,
   #[cfg(feature = "v2-bot")]
   usage_month: Option<u32>,
@@ -651,7 +655,9 @@ fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
       }
       #[cfg(feature = "v2-bot")]
       "--v2-init" | "--v2-check-config" | "--v2-daemon" | "--v2-sessions" | "--v2-status"
-      | "--v2-usage" | "--v2-metrics" | "--v2-doctor" | "--v2-security-audit" | "--v2-import" => {
+      | "--v2-usage" | "--v2-metrics" | "--v2-doctor" | "--v2-security-audit" | "--v2-import"
+      | "--v2-runs" | "--v2-events" | "--v2-pause" | "--v2-resume" | "--v2-rerun"
+      | "--v2-wake-once" => {
         out.command = Some(arg.to_string());
       }
       #[cfg(feature = "v2-bot")]
@@ -765,6 +771,22 @@ fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
           return Err("--limit requires a non-negative integer".into());
         };
         out.limit = Some(value);
+      }
+      #[cfg(feature = "v2-bot")]
+      "--wake-id" => {
+        i += 1;
+        let Some(value) = args.get(i).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+          return Err("--wake-id requires a value".into());
+        };
+        out.wake_id = Some(value.to_string());
+      }
+      #[cfg(feature = "v2-bot")]
+      "--reason" => {
+        i += 1;
+        let Some(value) = args.get(i) else {
+          return Err("--reason requires text".into());
+        };
+        out.pause_reason = Some(value.trim().to_string());
       }
       #[cfg(feature = "v2-bot")]
       "--status" => {
@@ -977,6 +999,347 @@ fn dispatch_usage(cli: &CliOptions) -> ! {
       std::process::exit(1);
     }
   }
+}
+
+#[cfg(feature = "v2-bot")]
+fn dispatch_runs(cli: &CliOptions) -> ! {
+  use autoai_runtime::v2bot::{config::V2BotConfig, db::Db};
+
+  let path = config_path(cli);
+  let cfg = match V2BotConfig::load_from_file_lenient(&path, false) {
+    Ok(Some(cfg)) => cfg,
+    Ok(None) => {
+      eprintln!("autoai-runtime: --v2-runs 配置缺少 v2bot 段: {}", path.display());
+      std::process::exit(2);
+    }
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-runs 读取配置失败: {err}");
+      std::process::exit(2);
+    }
+  };
+  let db_exists = cfg.db_path == ":memory:" || std::path::Path::new(&cfg.db_path).exists();
+  let limit = cli.limit.unwrap_or(50);
+  let rows = if !db_exists {
+    Vec::new()
+  } else {
+    let db = match Db::open(&cfg.db_path) {
+      Ok(db) => db,
+      Err(err) => {
+        eprintln!("autoai-runtime: --v2-runs 打开本地库失败: {err}");
+        std::process::exit(1);
+      }
+    };
+    let result = match cli.sessions_bot.as_deref() {
+      Some(bot) => db.list_wake_runs(bot).map(|mut rows| {
+        if rows.len() > limit {
+          rows.drain(0..rows.len() - limit);
+        }
+        rows
+      }),
+      None => db.latest_wake_runs(limit),
+    };
+    match result {
+      Ok(rows) => rows,
+      Err(err) => {
+        eprintln!("autoai-runtime: --v2-runs 读取唤醒记录失败: {err}");
+        std::process::exit(1);
+      }
+    }
+  };
+  if cli.sessions_json {
+    let items: Vec<serde_json::Value> = rows
+      .iter()
+      .map(|r| {
+        serde_json::json!({
+          "wakeId": r.wake_id,
+          "botId": r.bot_id,
+          "sessionId": r.session_id,
+          "trigger": r.trigger,
+          "eventId": r.event_id,
+          "rerunOf": r.rerun_of,
+          "status": r.status,
+          "attempt": r.attempt,
+          "scheduledAt": r.scheduled_at,
+          "startedAt": r.started_at,
+          "finishedAt": r.finished_at,
+          "lastError": r.last_error,
+        })
+      })
+      .collect();
+    match serde_json::to_string_pretty(&serde_json::Value::Array(items)) {
+      Ok(text) => println!("{text}"),
+      Err(err) => {
+        eprintln!("autoai-runtime: --v2-runs JSON 输出失败: {err}");
+        std::process::exit(1);
+      }
+    }
+  } else if rows.is_empty() {
+    println!("runs: 0");
+  } else {
+    println!("runs: {}", rows.len());
+    for r in &rows {
+      println!(
+        "{} bot={} trigger={} eventId={} rerunOf={} status={} attempt={} startedAt={}",
+        r.wake_id,
+        r.bot_id,
+        r.trigger,
+        r.event_id.as_deref().unwrap_or("-"),
+        r.rerun_of.as_deref().unwrap_or("-"),
+        r.status,
+        r.attempt,
+        autoai_runtime::v2bot::format_ts(r.started_at)
+      );
+    }
+  }
+  std::process::exit(0);
+}
+
+#[cfg(feature = "v2-bot")]
+fn dispatch_events(cli: &CliOptions) -> ! {
+  use autoai_runtime::v2bot::{config::V2BotConfig, db::Db};
+
+  let path = config_path(cli);
+  let cfg = match V2BotConfig::load_from_file_lenient(&path, false) {
+    Ok(Some(cfg)) => cfg,
+    Ok(None) => {
+      eprintln!("autoai-runtime: --v2-events 配置缺少 v2bot 段: {}", path.display());
+      std::process::exit(2);
+    }
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-events 读取配置失败: {err}");
+      std::process::exit(2);
+    }
+  };
+  let db_exists = cfg.db_path == ":memory:" || std::path::Path::new(&cfg.db_path).exists();
+  let limit = cli.limit.unwrap_or(50);
+  let rows = if !db_exists {
+    Vec::new()
+  } else {
+    let db = match Db::open(&cfg.db_path) {
+      Ok(db) => db,
+      Err(err) => {
+        eprintln!("autoai-runtime: --v2-events 打开本地库失败: {err}");
+        std::process::exit(1);
+      }
+    };
+    let result = match cli.sessions_bot.as_deref() {
+      Some(bot) => db.list_wake_queue(bot, cli.outbox_status.as_deref(), limit),
+      None => db.list_wake_queue_all(cli.outbox_status.as_deref(), limit),
+    };
+    match result {
+      Ok(rows) => rows,
+      Err(err) => {
+        eprintln!("autoai-runtime: --v2-events 读取排队事件失败: {err}");
+        std::process::exit(1);
+      }
+    }
+  };
+  if cli.sessions_json {
+    let items: Vec<serde_json::Value> = rows
+      .iter()
+      .map(|r| {
+        serde_json::json!({
+          "queueId": r.queue_id,
+          "botId": r.bot_id,
+          "trigger": r.trigger,
+          "eventId": r.event_id,
+          "rerunOf": r.rerun_of,
+          "status": r.status,
+          "createdAt": r.created_at,
+          "consumedAt": r.consumed_at,
+        })
+      })
+      .collect();
+    match serde_json::to_string_pretty(&serde_json::Value::Array(items)) {
+      Ok(text) => println!("{text}"),
+      Err(err) => {
+        eprintln!("autoai-runtime: --v2-events JSON 输出失败: {err}");
+        std::process::exit(1);
+      }
+    }
+  } else if rows.is_empty() {
+    println!("events: 0");
+  } else {
+    println!("events: {}", rows.len());
+    for r in &rows {
+      println!(
+        "{} bot={} trigger={} eventId={} rerunOf={} status={} createdAt={}",
+        r.queue_id,
+        r.bot_id,
+        r.trigger,
+        r.event_id.as_deref().unwrap_or("-"),
+        r.rerun_of.as_deref().unwrap_or("-"),
+        r.status,
+        autoai_runtime::v2bot::format_ts(r.created_at)
+      );
+    }
+  }
+  std::process::exit(0);
+}
+
+#[cfg(feature = "v2-bot")]
+fn dispatch_pause(cli: &CliOptions, paused: bool) -> ! {
+  use autoai_runtime::v2bot::{config::V2BotConfig, db::Db, now_secs};
+
+  let cmd = if paused { "--v2-pause" } else { "--v2-resume" };
+  let Some(bot_id) = cli.sessions_bot.as_deref() else {
+    eprintln!("autoai-runtime: {cmd} requires --bot ID");
+    std::process::exit(2);
+  };
+  let path = config_path(cli);
+  let cfg = match V2BotConfig::load_from_file_lenient(&path, false) {
+    Ok(Some(cfg)) => cfg,
+    Ok(None) => {
+      eprintln!("autoai-runtime: {cmd} 配置缺少 v2bot 段: {}", path.display());
+      std::process::exit(2);
+    }
+    Err(err) => {
+      eprintln!("autoai-runtime: {cmd} 读取配置失败: {err}");
+      std::process::exit(2);
+    }
+  };
+  let db = match Db::open(&cfg.db_path) {
+    Ok(db) => db,
+    Err(err) => {
+      eprintln!("autoai-runtime: {cmd} 打开本地库失败: {err}");
+      std::process::exit(1);
+    }
+  };
+  match db.get_bot(bot_id) {
+    Ok(Some(_)) => {}
+    Ok(None) => {
+      eprintln!("autoai-runtime: {cmd} 本地没有 bot {bot_id}");
+      std::process::exit(1);
+    }
+    Err(err) => {
+      eprintln!("autoai-runtime: {cmd} 读取 bot 失败: {err}");
+      std::process::exit(1);
+    }
+  }
+  let changed = match db.set_bot_paused(bot_id, paused, cli.pause_reason.as_deref().unwrap_or(""), now_secs()) {
+    Ok(changed) => changed,
+    Err(err) => {
+      eprintln!("autoai-runtime: {cmd} 更新暂停状态失败: {err}");
+      std::process::exit(1);
+    }
+  };
+  println!(
+    "bot={bot_id} paused={} changed={changed}",
+    if paused { "true" } else { "false" }
+  );
+  if paused {
+    println!("提示：暂停后新事件只入队（wake_queue），--v2-resume 恢复后由 --v2-wake-once / daemon drain。");
+  }
+  std::process::exit(0);
+}
+
+#[cfg(feature = "v2-bot")]
+fn dispatch_rerun(cli: &CliOptions) -> ! {
+  use autoai_runtime::v2bot::{config::V2BotConfig, db::Db, now_secs};
+
+  let Some(wake_id) = cli.wake_id.as_deref() else {
+    eprintln!("autoai-runtime: --v2-rerun requires --wake-id ID");
+    std::process::exit(2);
+  };
+  let path = config_path(cli);
+  let cfg = match V2BotConfig::load_from_file_lenient(&path, false) {
+    Ok(Some(cfg)) => cfg,
+    Ok(None) => {
+      eprintln!("autoai-runtime: --v2-rerun 配置缺少 v2bot 段: {}", path.display());
+      std::process::exit(2);
+    }
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-rerun 读取配置失败: {err}");
+      std::process::exit(2);
+    }
+  };
+  let db = match Db::open(&cfg.db_path) {
+    Ok(db) => db,
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-rerun 打开本地库失败: {err}");
+      std::process::exit(1);
+    }
+  };
+  let run = match db.get_wake_run(wake_id) {
+    Ok(Some(run)) => run,
+    Ok(None) => {
+      eprintln!("autoai-runtime: --v2-rerun 找不到唤醒记录 {wake_id}");
+      std::process::exit(1);
+    }
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-rerun 读取唤醒记录失败: {err}");
+      std::process::exit(1);
+    }
+  };
+  let bot_id = run.bot_id.clone();
+  let text = run.trigger_text.clone().unwrap_or_default();
+  let queue_id = format!("{}:rq:{}:{}", bot_id, now_secs(), wake_id);
+  match db.enqueue_wake(&queue_id, &bot_id, "rerun", None, &text, Some(wake_id), now_secs()) {
+    Ok(true) => {}
+    Ok(false) => {
+      eprintln!("autoai-runtime: --v2-rerun 队列已存在 {queue_id}（幂等跳过）");
+      std::process::exit(1);
+    }
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-rerun 入队失败: {err}");
+      std::process::exit(1);
+    }
+  }
+  println!("queued={queue_id} bot={bot_id} rerunOf={wake_id}");
+  println!("提示：bot 未暂停时下一次 daemon tick 或 --v2-wake-once 会执行该重跑。");
+  std::process::exit(0);
+}
+
+#[cfg(feature = "v2-bot")]
+fn dispatch_wake_once(cli: &CliOptions) -> ! {
+  use autoai_runtime::v2bot::{config::V2BotConfig, db::Db, events, now_secs, scheduler};
+
+  let path = config_path(cli);
+  let cfg = match V2BotConfig::load_from_file_lenient(&path, false) {
+    Ok(Some(cfg)) => cfg,
+    Ok(None) => {
+      eprintln!("autoai-runtime: --v2-wake-once 配置缺少 v2bot 段: {}", path.display());
+      std::process::exit(2);
+    }
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-wake-once 读取配置失败: {err}");
+      std::process::exit(2);
+    }
+  };
+  let db = match Db::open(&cfg.db_path) {
+    Ok(db) => db,
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-wake-once 打开本地库失败: {err}");
+      std::process::exit(1);
+    }
+  };
+  let now = now_secs();
+  let due = match scheduler::run_due_wakes_once(&db, &cfg, now) {
+    Ok(report) => report,
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-wake-once 定时唤醒失败: {err}");
+      std::process::exit(1);
+    }
+  };
+  let queued = match events::run_queued_wakes_once(&db, &cfg, now, 4) {
+    Ok(report) => report,
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-wake-once 队列 drain 失败: {err}");
+      std::process::exit(1);
+    }
+  };
+  let payload = serde_json::json!({
+    "due": {"due": due.due, "ran": due.ran, "skipped": due.skipped, "failed": due.failed},
+    "queue": {"picked": queued.picked, "ran": queued.ran, "skipped": queued.skipped, "failed": queued.failed},
+  });
+  match serde_json::to_string_pretty(&payload) {
+    Ok(text) => println!("{text}"),
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-wake-once JSON 输出失败: {err}");
+      std::process::exit(1);
+    }
+  }
+  std::process::exit(if due.failed + queued.failed == 0 { 0 } else { 1 });
 }
 
 #[cfg(feature = "v2-bot")]
@@ -1715,6 +2078,30 @@ fn dispatch_cli(command: &str, cli: &CliOptions) -> ! {
     "--v2-import" => {
       dispatch_import(cli);
     }
+    #[cfg(feature = "v2-bot")]
+    "--v2-runs" => {
+      dispatch_runs(cli);
+    }
+    #[cfg(feature = "v2-bot")]
+    "--v2-events" => {
+      dispatch_events(cli);
+    }
+    #[cfg(feature = "v2-bot")]
+    "--v2-pause" => {
+      dispatch_pause(cli, true);
+    }
+    #[cfg(feature = "v2-bot")]
+    "--v2-resume" => {
+      dispatch_pause(cli, false);
+    }
+    #[cfg(feature = "v2-bot")]
+    "--v2-rerun" => {
+      dispatch_rerun(cli);
+    }
+    #[cfg(feature = "v2-bot")]
+    "--v2-wake-once" => {
+      dispatch_wake_once(cli);
+    }
     #[cfg(feature = "v2-node")]
     "--v2-node" => {
       let Some(path) = cli.config.as_deref() else {
@@ -2297,5 +2684,37 @@ mod tests {
     assert!(!token_rejected("连接失败: connection reset"));
     assert!(!token_rejected("读取失败: closed"));
     assert!(!token_rejected("proxy unauthorized html"));
+  }
+  #[cfg(feature = "v2-bot")]
+  #[test]
+  fn parse_cli_accepts_r10_run_and_queue_commands() {
+    let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    for cmd in [
+      "--v2-runs",
+      "--v2-events",
+      "--v2-pause",
+      "--v2-resume",
+      "--v2-rerun",
+      "--v2-wake-once",
+    ] {
+      let cli = parse_cli(&args(&[cmd])).unwrap();
+      assert_eq!(cli.command.as_deref(), Some(cmd), "command {cmd}");
+    }
+    let cli = parse_cli(&args(&["--v2-rerun", "--wake-id", "bot-1:100", "--config", "/tmp/c.json"]))
+      .unwrap();
+    assert_eq!(cli.wake_id.as_deref(), Some("bot-1:100"));
+    assert!(parse_cli(&args(&["--v2-rerun", "--wake-id"])).is_err());
+    assert!(parse_cli(&args(&["--v2-rerun", "--wake-id", ""])).is_err());
+    let cli = parse_cli(&args(&[
+      "--v2-pause", "--bot", "demo", "--reason", "手动暂停", "--config", "/tmp/c.json",
+    ]))
+    .unwrap();
+    assert_eq!(cli.sessions_bot.as_deref(), Some("demo"));
+    assert_eq!(cli.pause_reason.as_deref(), Some("手动暂停"));
+    assert!(parse_cli(&args(&["--v2-pause", "--reason"])).is_err());
+    let cli = parse_cli(&args(&["--v2-runs", "--bot", "demo", "--json", "--config", "/tmp/c.json"]))
+      .unwrap();
+    assert_eq!(cli.sessions_bot.as_deref(), Some("demo"));
+    assert!(cli.sessions_json);
   }
 }

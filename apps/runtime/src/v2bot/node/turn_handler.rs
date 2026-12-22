@@ -40,6 +40,8 @@ pub enum PromptAction {
     Duplicate,
     /// 帧非法 / 未知 bot / 无执行配置。
     Rejected,
+    /// 事件已入本地队列（bot 处于暂停中），恢复后执行。
+    Queued,
 }
 
 /// `turn.prompt` 处理摘要（不含 prompt 正文）。
@@ -216,6 +218,78 @@ pub fn handle_turn_prompt(
             run_id: None,
         });
     }
+    // R10：签名 webhook 事件（`trigger:"event"` + `eventId`）统一落本地 `wake_queue` /
+    // `wake_runs(event_id)`：暂停中只入队，恢复后由 events::run_queued_wakes_once drain。
+    let trigger = field_str(&env.data, "trigger");
+    let event_id = field_str(&env.data, "eventId");
+    let mut event_wake_id: Option<String> = None;
+    if trigger == "event" && !event_id.is_empty() {
+        if db.bot_paused_at(&bot_id)?.is_some() {
+            let queue_id = format!("{bot_id}:q:{key}");
+            let inserted = db.enqueue_wake(
+                &queue_id,
+                &bot_id,
+                "event",
+                Some(&event_id),
+                &text,
+                None,
+                now,
+            )?;
+            emit_terminal_only(
+                db,
+                &bot_id,
+                &session_id,
+                &key,
+                "queued",
+                if inserted {
+                    "bot_paused"
+                } else {
+                    "already_queued"
+                },
+                now,
+            )?;
+            return Ok(PromptOutcome {
+                idempotency_key: key,
+                action: PromptAction::Queued,
+                run_id: None,
+            });
+        }
+        let run_session = if session_id.trim().is_empty() {
+            "-"
+        } else {
+            session_id.as_str()
+        };
+        let wake_id = format!("{bot_id}:event:{event_id}");
+        if !db.claim_wake_attempt(
+            &wake_id,
+            &bot_id,
+            run_session,
+            "event",
+            now,
+            1,
+            now,
+            Some(&event_id),
+            None,
+            Some(&text),
+        )? {
+            emit_terminal_only(
+                db,
+                &bot_id,
+                &session_id,
+                &key,
+                "duplicate",
+                "event_already_ran",
+                now,
+            )?;
+            return Ok(PromptOutcome {
+                idempotency_key: key,
+                action: PromptAction::Duplicate,
+                run_id: None,
+            });
+        }
+        event_wake_id = Some(wake_id);
+    }
+
     // 调用方可下发 runId（网关派发 turn.prompt 时生成并随 data.runId 下发，供浏览器 abort 精确命中）；
     // 缺省或为空时保持随机生成。
     let provided_run_id = field_str(&env.data, "runId");
@@ -252,6 +326,7 @@ pub fn handle_turn_prompt(
         let req_session2 = requested_session.clone();
         let text2 = text.clone();
         let gate2 = gate.clone();
+        let event_wake2 = event_wake_id.clone();
         let spawned = std::thread::Builder::new()
             .name("v2-node-turn".to_string())
             .spawn(move || {
@@ -274,6 +349,22 @@ pub fn handle_turn_prompt(
                         &key2,
                         if persisted.is_ok() { "done" } else { "failed" },
                     );
+                    if let Some(id) = event_wake2.as_deref() {
+                        match &persisted {
+                            Ok(_) => {
+                                let _ = tdb.finish_wake_with_error(id, "ok", None, now_secs());
+                            }
+                            Err(err) => {
+                                let msg: String = err.to_string().chars().take(500).collect();
+                                let _ = tdb.finish_wake_with_error(
+                                    id,
+                                    "failed",
+                                    Some(&msg),
+                                    now_secs(),
+                                );
+                            }
+                        }
+                    }
                     persisted
                 });
                 if let Err(err) = outcome {
@@ -308,6 +399,15 @@ pub fn handle_turn_prompt(
         );
         let persisted = persist_events(db, &bot_id, &session_id, &execution, now_secs());
         let _ = db.set_prompt_status(&key, if persisted.is_ok() { "done" } else { "failed" });
+        if let Some(id) = event_wake_id.as_deref() {
+            match &persisted {
+                Ok(_) => db.finish_wake_with_error(id, "ok", None, now_secs())?,
+                Err(err) => {
+                    let msg: String = err.to_string().chars().take(500).collect();
+                    db.finish_wake_with_error(id, "failed", Some(&msg), now_secs())?;
+                }
+            }
+        }
         persisted?;
         if let Ok(mut map) = active.lock() {
             map.remove(&run_id);

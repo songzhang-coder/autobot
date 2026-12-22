@@ -54,6 +54,7 @@
 | gw→runtime | `provider.revoke` | 撤销服务商配置 | `providerId`, `reason` |
 | gw→runtime | `turn.prompt` | 在线触发一轮模型执行 | `botId`, `sessionId?`, `text`, `trigger`, `idempotencyKey` |
 | gw→runtime | `turn.cancel` | 取消进行中的 turn | `botId`, `sessionId`, `runId` |
+| gw→runtime | `wake.control` | 暂停/恢复 bot 或按 `wakeId` 重跑（R10；共 25 种消息类型） | `botId`, `action`（`pause`/`resume`/`rerun`）, `reason?`, `wakeId?` |
 | gw→runtime | `permission.response` | 人工权限答复（M4.4：浏览器确认后由网关转发） | `requestId`, `decision`（`allow`/`deny`）, `by?` |
 | runtime→gw | `turn.event` | turn 过程事件（对齐 v4 item 生命周期与 terminal） | `eventId`, `runId`, `seq`, `kind`, `type`, `data{}` |
 | runtime→gw | `permission.request` | `ask` 策略下需浏览器确认的权限请求（M4.4；只读工具直放） | `requestId`, `tool`, `argv?`, `reason?`, `expiresAt?`, `runId?` |

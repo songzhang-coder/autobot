@@ -194,6 +194,12 @@ pub struct SessionStats {
     pub prompt_duplicates: usize,
     /// M3.5：非法/未知 bot 的 `turn.prompt` 次数。
     pub prompt_rejected: usize,
+    /// R10：bot 暂停中只入队、未执行的 `turn.prompt` 事件次数。
+    pub prompt_queued: usize,
+    /// R10：收到并执行的 `wake.control`（pause/resume/rerun）次数。
+    pub wake_controls: usize,
+    /// R10：非法/未知 action 的 `wake.control` 次数。
+    pub wake_control_rejected: usize,
     /// M3.5：收到 `turn.cancel` 帧次数（含未命中活跃 run）。
     pub cancels_requested: usize,
     /// M3.5：`turn.cancel` 命中活跃 run 并置取消令牌的次数。
@@ -370,6 +376,10 @@ impl NodeSession {
                 }
                 return Ok(Vec::new());
             }
+            MessageType::WakeControl => {
+                self.handle_wake_control(env, now)?;
+                return Ok(Vec::new());
+            }
             MessageType::PermissionResponse => {
                 // M4.4：浏览器答复（经网关转发）路由到等待中的工具执行门；重复/迟到忽略。
                 let request_id = env
@@ -488,6 +498,91 @@ impl NodeSession {
         Ok(frames)
     }
 
+    /// R10：`wake.control`（pause / resume / rerun）——本地暂停、恢复与重跑排队。
+    fn handle_wake_control(&mut self, env: &Envelope, now: i64) -> V2Result<()> {
+        let bot_id = env
+            .bot_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                env.data
+                    .get("botId")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        let action = env
+            .data
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if bot_id.is_empty() || self.db.get_bot(&bot_id)?.is_none() {
+            self.stats.wake_control_rejected += 1;
+            return Ok(());
+        }
+        let reason = env
+            .data
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(200)
+            .collect::<String>();
+        match action.as_str() {
+            "pause" => {
+                self.db.set_bot_paused(&bot_id, true, &reason, now)?;
+                self.stats.wake_controls += 1;
+            }
+            "resume" => {
+                self.db.set_bot_paused(&bot_id, false, "", now)?;
+                self.stats.wake_controls += 1;
+            }
+            "rerun" => {
+                let wake_id = env
+                    .data
+                    .get("wakeId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let text = if wake_id.is_empty() {
+                    String::new()
+                } else {
+                    self.db
+                        .get_wake_run(&wake_id)?
+                        .and_then(|r| r.trigger_text)
+                        .unwrap_or_default()
+                };
+                let queue_id = format!("{bot_id}:rq:{now}:{}", self.stats.wake_controls);
+                self.db.enqueue_wake(
+                    &queue_id,
+                    &bot_id,
+                    "rerun",
+                    None,
+                    &text,
+                    if wake_id.is_empty() {
+                        None
+                    } else {
+                        Some(wake_id.as_str())
+                    },
+                    now,
+                )?;
+                self.stats.wake_controls += 1;
+            }
+            _ => {
+                self.stats.wake_control_rejected += 1;
+            }
+        }
+        Ok(())
+    }
+
     fn handle_turn_prompt_frame(&mut self, env: &Envelope, now: i64) -> V2Result<Vec<Envelope>> {
         let Some(v2cfg) = self.v2cfg.clone() else {
             self.stats.prompt_rejected += 1;
@@ -520,6 +615,7 @@ impl NodeSession {
             PromptAction::Accepted => self.stats.prompts_accepted += 1,
             PromptAction::Duplicate => self.stats.prompt_duplicates += 1,
             PromptAction::Rejected => self.stats.prompt_rejected += 1,
+            PromptAction::Queued => self.stats.prompt_queued += 1,
         }
         Ok(Vec::new())
     }

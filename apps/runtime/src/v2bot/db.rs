@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::{V2Error, V2Result};
 
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 
 pub const SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -269,6 +269,37 @@ CREATE INDEX IF NOT EXISTS idx_llm_usage_bot_time ON llm_usage(bot_id, created_a
 CREATE INDEX IF NOT EXISTS idx_llm_usage_time ON llm_usage(created_at);
 "#;
 
+/// M5.8 / R10（O4a）：事件唤醒与任务历史。
+///
+/// - `wake_runs` 增 `event_id`（事件来源幂等键）、`rerun_of`（重跑指向原 run）、`trigger_text`
+///   （本次唤醒实际使用的文本，供历史展示与本地重跑；与 messages 一样属于本机数据，不写日志）。
+/// - 新表 `wake_queue`：本地事件/手动唤醒队列（离线可用；`--v2-event` 与网关 `turn.prompt{trigger:"event"}` 落这里）。
+/// - 新表 `bot_pauses`：`--v2-pause` / `--v2-resume` 的 bot 级暂停位（不占用 `enabled`，恢复后原调度保留）。
+pub const MIGRATION_V12_SQL: &str = r#"
+ALTER TABLE wake_runs ADD COLUMN event_id TEXT;
+ALTER TABLE wake_runs ADD COLUMN rerun_of TEXT;
+ALTER TABLE wake_runs ADD COLUMN trigger_text TEXT;
+CREATE TABLE IF NOT EXISTS wake_queue (
+  queue_id    TEXT PRIMARY KEY,
+  bot_id      TEXT NOT NULL,
+  trigger     TEXT NOT NULL,
+  event_id    TEXT,
+  text        TEXT NOT NULL DEFAULT '',
+  status      TEXT NOT NULL DEFAULT 'pending',
+  rerun_of    TEXT,
+  created_at  INTEGER NOT NULL,
+  consumed_at INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_wake_queue_event
+  ON wake_queue(bot_id, event_id) WHERE event_id IS NOT NULL AND event_id <> '';
+CREATE INDEX IF NOT EXISTS idx_wake_queue_pending ON wake_queue(status, created_at);
+CREATE TABLE IF NOT EXISTS bot_pauses (
+  bot_id    TEXT PRIMARY KEY,
+  paused_at INTEGER NOT NULL,
+  reason    TEXT NOT NULL DEFAULT ''
+);
+"#;
+
 pub const MIGRATIONS: &[(i64, &str)] = &[
     (1, SCHEMA_SQL),
     (2, MIGRATION_V2_SQL),
@@ -281,6 +312,7 @@ pub const MIGRATIONS: &[(i64, &str)] = &[
     (9, MIGRATION_V9_SQL),
     (10, MIGRATION_V10_SQL),
     (11, MIGRATION_V11_SQL),
+    (12, MIGRATION_V12_SQL),
 ];
 
 const BOT_COLUMNS: &str = "bot_id, name, enabled, wake_text, wake_cron, next_wake_at, model, config_version, updated_at, source, sleep_until, sleep_text, next_retry_at, retry_count, last_wake_at, owner_node_id, lease_expires_at, lease_sec";
@@ -328,6 +360,39 @@ pub struct WakeRunRow {
     pub status: String,
     pub attempt: i64,
     pub last_error: Option<String>,
+    /// 事件来源幂等键（`trigger='event'` 时非空）。
+    pub event_id: Option<String>,
+    /// 重跑来源 run 的 wake_id（`--v2-rerun` 产生）。
+    pub rerun_of: Option<String>,
+    /// 本次唤醒实际使用的文本（历史展示与本地重跑用，不写日志）。
+    pub trigger_text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WakeQueueRow {
+    pub queue_id: String,
+    pub bot_id: String,
+    pub trigger: String,
+    pub event_id: Option<String>,
+    pub text: String,
+    pub status: String,
+    pub rerun_of: Option<String>,
+    pub created_at: i64,
+    pub consumed_at: Option<i64>,
+}
+
+fn map_wake_queue(r: &rusqlite::Row<'_>) -> rusqlite::Result<WakeQueueRow> {
+    Ok(WakeQueueRow {
+        queue_id: r.get(0)?,
+        bot_id: r.get(1)?,
+        trigger: r.get(2)?,
+        event_id: r.get(3)?,
+        text: r.get(4)?,
+        status: r.get(5)?,
+        rerun_of: r.get(6)?,
+        created_at: r.get(7)?,
+        consumed_at: r.get(8)?,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -914,7 +979,18 @@ impl Db {
         scheduled_at: i64,
         now: i64,
     ) -> V2Result<bool> {
-        self.claim_wake_attempt(wake_id, bot_id, session_id, trigger, scheduled_at, 1, now)
+        self.claim_wake_attempt(
+            wake_id,
+            bot_id,
+            session_id,
+            trigger,
+            scheduled_at,
+            1,
+            now,
+            None,
+            None,
+            None,
+        )
     }
 
     /// 同 `claim_wake`，同时记录这是第几次尝试（`wake_runs.attempt`）。
@@ -928,10 +1004,14 @@ impl Db {
         scheduled_at: i64,
         attempt: i64,
         now: i64,
+        event_id: Option<&str>,
+        rerun_of: Option<&str>,
+        trigger_text: Option<&str>,
     ) -> V2Result<bool> {
         let changed = self.conn.execute(
-            "INSERT OR IGNORE INTO wake_runs (wake_id, bot_id, session_id, trigger, scheduled_at, started_at, status, attempt)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7)",
+            "INSERT OR IGNORE INTO wake_runs
+               (wake_id, bot_id, session_id, trigger, scheduled_at, started_at, status, attempt, event_id, rerun_of, trigger_text)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'running', ?7, ?8, ?9, ?10)",
             params![
                 wake_id,
                 bot_id,
@@ -939,7 +1019,10 @@ impl Db {
                 trigger,
                 scheduled_at,
                 now,
-                attempt
+                attempt,
+                event_id,
+                rerun_of,
+                trigger_text
             ],
         )?;
         Ok(changed > 0)
@@ -997,7 +1080,7 @@ impl Db {
 
     pub fn get_wake_run(&self, wake_id: &str) -> V2Result<Option<WakeRunRow>> {
         let mut stmt = self.conn.prepare(
-            "SELECT wake_id, bot_id, session_id, trigger, scheduled_at, started_at, finished_at, status, attempt, last_error
+            "SELECT wake_id, bot_id, session_id, trigger, scheduled_at, started_at, finished_at, status, attempt, last_error, event_id, rerun_of, trigger_text
              FROM wake_runs WHERE wake_id = ?1",
         )?;
         Ok(stmt.query_row(params![wake_id], map_wake_run).optional()?)
@@ -1006,7 +1089,7 @@ impl Db {
     /// 列出某个 bot 的唤醒记录（按开始时间、插入顺序升序）。
     pub fn list_wake_runs(&self, bot_id: &str) -> V2Result<Vec<WakeRunRow>> {
         let mut stmt = self.conn.prepare(
-            "SELECT wake_id, bot_id, session_id, trigger, scheduled_at, started_at, finished_at, status, attempt, last_error
+            "SELECT wake_id, bot_id, session_id, trigger, scheduled_at, started_at, finished_at, status, attempt, last_error, event_id, rerun_of, trigger_text
              FROM wake_runs WHERE bot_id = ?1 ORDER BY started_at ASC, rowid ASC",
         )?;
         let rows = stmt
@@ -1019,13 +1102,161 @@ impl Db {
     pub fn latest_wake_runs(&self, limit: usize) -> V2Result<Vec<WakeRunRow>> {
         let limit = limit.clamp(1, 1000) as i64;
         let mut stmt = self.conn.prepare(
-            "SELECT wake_id, bot_id, session_id, trigger, scheduled_at, started_at, finished_at, status, attempt, last_error
+            "SELECT wake_id, bot_id, session_id, trigger, scheduled_at, started_at, finished_at, status, attempt, last_error, event_id, rerun_of, trigger_text
              FROM wake_runs ORDER BY started_at DESC, rowid DESC LIMIT ?1",
         )?;
         let rows = stmt
             .query_map(params![limit], map_wake_run)?
             .collect::<Result<Vec<_>, _>>()?;
         Ok(rows)
+    }
+
+    /// 事件/手动唤醒入队（本地离线可用）；同 `(bot_id,event_id)` 已存在时返回 false（幂等）。
+    pub fn enqueue_wake(
+        &self,
+        queue_id: &str,
+        bot_id: &str,
+        trigger: &str,
+        event_id: Option<&str>,
+        text: &str,
+        rerun_of: Option<&str>,
+        now: i64,
+    ) -> V2Result<bool> {
+        let changed = self.conn.execute(
+            "INSERT OR IGNORE INTO wake_queue
+               (queue_id, bot_id, trigger, event_id, text, status, rerun_of, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'pending', ?6, ?7)",
+            params![queue_id, bot_id, trigger, event_id, text, rerun_of, now],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// 认领队首的 pending 事件唤醒（置为 running 占位 `consumed`）；已被别的循环认领返回 None。
+    pub fn claim_next_wake(&self, bot_id: &str, now: i64) -> V2Result<Option<WakeQueueRow>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT queue_id, bot_id, trigger, event_id, text, status, rerun_of, created_at, consumed_at
+             FROM wake_queue WHERE bot_id = ?1 AND status = 'pending'
+             ORDER BY created_at ASC, rowid ASC LIMIT 1",
+        )?;
+        let row = stmt.query_row(params![bot_id], map_wake_queue).optional()?;
+        let Some(row) = row else { return Ok(None) };
+        let changed = self.conn.execute(
+            "UPDATE wake_queue SET status = 'consumed', consumed_at = ?2 WHERE queue_id = ?1 AND status = 'pending'",
+            params![row.queue_id, now],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        Ok(Some(row))
+    }
+
+    /// 列出唤醒队列行（默认全部；`status` 非空时过滤）。
+    pub fn list_wake_queue(
+        &self,
+        bot_id: &str,
+        status: Option<&str>,
+        limit: usize,
+    ) -> V2Result<Vec<WakeQueueRow>> {
+        let limit = limit.clamp(1, 500) as i64;
+        let mut stmt = self.conn.prepare(
+            "SELECT queue_id, bot_id, trigger, event_id, text, status, rerun_of, created_at, consumed_at
+             FROM wake_queue
+             WHERE bot_id = ?1 AND (?2 IS NULL OR status = ?2)
+             ORDER BY created_at ASC, rowid ASC LIMIT ?3",
+        )?;
+        let rows = stmt
+            .query_map(params![bot_id, status, limit], map_wake_queue)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// 暂停/取消一条排队唤醒（只对 pending 生效）；返回是否命中。
+    pub fn pause_queue_entry(&self, queue_id: &str, now: i64) -> V2Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE wake_queue SET status = 'paused', consumed_at = ?2 WHERE queue_id = ?1 AND status = 'pending'",
+            params![queue_id, now],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// 恢复一条被暂停的排队唤醒（paused → pending）。
+    pub fn resume_queue_entry(&self, queue_id: &str) -> V2Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE wake_queue SET status = 'pending', consumed_at = NULL WHERE queue_id = ?1 AND status = 'paused'",
+            params![queue_id],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// 结束一条排队唤醒（consumed → done/failed）。
+    pub fn finish_queue_entry(&self, queue_id: &str, status: &str, now: i64) -> V2Result<bool> {
+        let changed = self.conn.execute(
+            "UPDATE wake_queue SET status = ?2, consumed_at = COALESCE(consumed_at, ?3) WHERE queue_id = ?1",
+            params![queue_id, status, now],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// 按状态列出所有 bot 的排队唤醒（`--v2-events` 无 `--bot` 时使用）。
+    pub fn list_wake_queue_all(
+        &self,
+        status: Option<&str>,
+        limit: usize,
+    ) -> V2Result<Vec<WakeQueueRow>> {
+        let limit = limit.clamp(1, 500) as i64;
+        let mut stmt = self.conn.prepare(
+            "SELECT queue_id, bot_id, trigger, event_id, text, status, rerun_of, created_at, consumed_at
+             FROM wake_queue
+             WHERE (?1 IS NULL OR status = ?1)
+             ORDER BY created_at DESC, rowid DESC LIMIT ?2",
+        )?;
+        let rows = stmt
+            .query_map(params![status, limit], map_wake_queue)?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// 有 pending 排队唤醒的 bot（R10 事件队列 drain 用）。
+    pub fn pending_queue_bots(&self) -> V2Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT DISTINCT bot_id FROM wake_queue WHERE status = 'pending' ORDER BY bot_id ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// 暂停/恢复某个 bot 的调度（不动 `enabled`，恢复后原 next_wake_at/cron 保留）。
+    pub fn set_bot_paused(
+        &self,
+        bot_id: &str,
+        paused: bool,
+        reason: &str,
+        now: i64,
+    ) -> V2Result<bool> {
+        if paused {
+            self.conn.execute(
+                "INSERT INTO bot_pauses (bot_id, paused_at, reason) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(bot_id) DO UPDATE SET paused_at = excluded.paused_at, reason = excluded.reason",
+                params![bot_id, now, reason],
+            )?;
+            return Ok(true);
+        }
+        let changed = self
+            .conn
+            .execute("DELETE FROM bot_pauses WHERE bot_id = ?1", params![bot_id])?;
+        Ok(changed > 0)
+    }
+
+    /// 读取 bot 是否被暂停（含暂停时间）。
+    pub fn bot_paused_at(&self, bot_id: &str) -> V2Result<Option<i64>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT paused_at FROM bot_pauses WHERE bot_id = ?1")?;
+        Ok(stmt
+            .query_row(params![bot_id], |r| r.get::<_, i64>(0))
+            .optional()?)
     }
 
     /// 按写入顺序列出 outbox 行（供测试与 outbox 状态机使用）。
@@ -1684,6 +1915,9 @@ fn map_wake_run(r: &rusqlite::Row<'_>) -> rusqlite::Result<WakeRunRow> {
         status: r.get(7)?,
         attempt: r.get(8)?,
         last_error: r.get(9)?,
+        event_id: r.get(10)?,
+        rerun_of: r.get(11)?,
+        trigger_text: r.get(12)?,
     })
 }
 
@@ -1829,7 +2063,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 11);
+        assert_eq!(SCHEMA_VERSION, 12);
         let bot = db.get_bot("gw-bot").unwrap().unwrap();
         assert_eq!(bot.source, "gateway");
         assert_eq!(bot.name, "gw");
@@ -1924,7 +2158,7 @@ mod tests {
         );
 
         assert!(db
-            .claim_wake_attempt("bot-1:r2", "bot-1", "s1", "retry", now, 2, now)
+            .claim_wake_attempt("bot-1:r2", "bot-1", "s1", "retry", now, 2, now, None, None, None)
             .unwrap());
         db.finish_wake_with_error("bot-1:r2", "failed", Some("boom"), now + 1)
             .unwrap();
@@ -2203,7 +2437,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 11);
+        assert_eq!(SCHEMA_VERSION, 12);
         let bot = db.get_bot("legacy").unwrap().unwrap();
         assert_eq!(bot.name, "old");
         assert_eq!(bot.config_version, 2);
@@ -2263,7 +2497,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 11);
+        assert_eq!(SCHEMA_VERSION, 12);
         // 旧数据保留。
         let bot = db.get_bot("legacy").unwrap().unwrap();
         assert_eq!(bot.owner_node_id, "rt-legacy");
@@ -2326,7 +2560,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 11);
+        assert_eq!(SCHEMA_VERSION, 12);
         let cols: Vec<String> = db
             .conn
             .prepare("SELECT name FROM pragma_table_info('providers') ORDER BY cid")
@@ -2397,7 +2631,7 @@ mod tests {
         }
         let db = Db::open(&path).unwrap();
         assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 11);
+        assert_eq!(SCHEMA_VERSION, 12);
         // 旧数据在。
         let bot = db.get_bot("legacy-v9").unwrap().unwrap();
         assert_eq!(bot.name, "v9 老 bot");

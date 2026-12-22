@@ -138,6 +138,12 @@ pub fn run_due_wakes_once(db: &Db, cfg: &V2BotConfig, now: i64) -> V2Result<RunR
     let poll_budget = Duration::from_secs(cfg.daemon.poll_sec.max(1));
     let lease_grace = cfg.node.lease_grace_sec as i64;
     for bot in due_bots {
+        // R10：被暂停的 bot 不跑定时唤醒（恢复后 next_wake_at/cron 保留，继续按原计划）。
+        if db.bot_paused_at(&bot.bot_id)?.is_some() {
+            report.skipped += 1;
+            log_line("skip", &bot.bot_id, "-", 1, 0, "bot-paused");
+            continue;
+        }
         if lease_expired(&bot, now, lease_grace) {
             report.skipped += 1;
             log_line("skip", &bot.bot_id, "-", 1, 0, "lease-expired");
@@ -187,6 +193,9 @@ fn process_bot_wake(
         scheduled_at,
         attempt,
         now,
+        None,
+        None,
+        None,
     )? {
         report.skipped += 1;
         log_line("skip", &bot.bot_id, &wake_id, attempt, 0, "already-ran");
@@ -503,7 +512,14 @@ fn error_code_for(phase: &str, extra: &str) -> Option<&'static str> {
     }
 }
 
-fn log_line(phase: &str, bot_id: &str, wake_id: &str, attempt: i64, dur_ms: i64, extra: &str) {
+pub(crate) fn log_line(
+    phase: &str,
+    bot_id: &str,
+    wake_id: &str,
+    attempt: i64,
+    dur_ms: i64,
+    extra: &str,
+) {
     let msg = agent::truncate_chars(&redact_secret_text(extra), 160);
     if log_json_enabled() {
         let level = match phase {
@@ -547,6 +563,11 @@ pub fn run_forever(db: &Db, cfg: &V2BotConfig) -> V2Result<()> {
     loop {
         let now = now_secs();
         if let Err(err) = run_due_wakes_once(db, cfg, now) {
+            eprintln!("ts={} phase=error err={err}", format_ts(now));
+        }
+        if let Err(err) =
+            super::events::run_queued_wakes_once(db, cfg, now, cfg.daemon.catch_up_max as usize)
+        {
             eprintln!("ts={} phase=error err={err}", format_ts(now));
         }
         let poll_sec = cfg.daemon.poll_sec.max(1);
