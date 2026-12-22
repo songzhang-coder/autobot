@@ -115,6 +115,7 @@ systemd、Docker Compose、GHCR 镜像部署见 [self-hosting.md](self-hosting.m
 3. 在「添加本机」拿到安装命令，在用户机器上执行后设备在线。
 4. 新建助手并选择该机器 → 配置模型（`/settings/models`）→ 发第一条消息。
 5. 不在白名单的 Google 账号登录时看到 403 中文提示，数据库 `agent.users` 不新增该用户。
+6. 在部署机上跑 `bash scripts/doctor.sh`：无 FAIL（WARN 多为「网关未启动 / 指标未启用 / 库未初始化」这类可选项）；FAIL 按输出「修法」处理，或看 [v2-ops.md §10](v2-ops.md#10-用户侧一键自检与告警模板o8b--r17)。
 
 ## 8. 备份与升级
 
