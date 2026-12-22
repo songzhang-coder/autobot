@@ -354,3 +354,70 @@ func TestNodeViewOnlineAndPatchName(t *testing.T) {
 		t.Fatalf("boundary name = %d body=%s", code, raw)
 	}
 }
+
+// TestAuditSanitizeAndTruncate 校验写侧统一脱敏与截断：敏感键值→"***"、nv1: 前缀→"***"、
+// 单值 >512 字符截断、总字节 >4096 截断并标记 truncated。
+func TestAuditSanitizeAndTruncate(t *testing.T) {
+	e := newWSTestEnv(t, Options{Enabled: true, HeartbeatSec: 20})
+	ctx := context.Background()
+
+	long := strings.Repeat("x", 600)
+	e.m.recordAudit(ctx, e.nodeID, "audit-alice", "test.sanitize", map[string]any{
+		"token":         "plain-token-value",
+		"API_KEY":       "secret-value",
+		"Authorization": "Bearer abc",
+		"sealed":        "nv1:abcdefghijklmnop",
+		"nested":        map[string]any{"password": "p", "keep": "ok"},
+		"list":          []any{"nv1:zzzzzzzzzzzzzzzz", "ok"},
+		"longString":    long,
+	})
+	var raw string
+	if err := e.m.store.db.QueryRowContext(ctx, `
+		SELECT detail FROM node_audit WHERE node_id = $1 AND event_type = 'test.sanitize'`,
+		e.nodeID).Scan(&raw); err != nil {
+		t.Fatalf("read audit: %v", err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatalf("detail is not JSON: %v (%s)", err, raw)
+	}
+	for _, key := range []string{"token", "API_KEY", "Authorization", "sealed"} {
+		if got[key] != auditRedacted {
+			t.Fatalf("detail[%s] = %v, want %q", key, got[key], auditRedacted)
+		}
+	}
+	nested, _ := got["nested"].(map[string]any)
+	if nested["password"] != auditRedacted || nested["keep"] != "ok" {
+		t.Fatalf("nested = %v", nested)
+	}
+	list, _ := got["list"].([]any)
+	if len(list) != 2 || list[0] != auditRedacted || list[1] != "ok" {
+		t.Fatalf("list = %v", list)
+	}
+	longValue, _ := got["longString"].(string)
+	if runes := []rune(longValue); len(runes) != auditStringMaxRunes+1 {
+		t.Fatalf("longString runes = %d, want %d", len(runes), auditStringMaxRunes+1)
+	}
+
+	// 总字节超限：每个值截断到 512 后仍超过 4096 → 只保留截断预览并标记 truncated。
+	oversize := map[string]any{}
+	for i := 0; i < 20; i++ {
+		oversize["k"+string(rune('a'+i))] = strings.Repeat("y", 500)
+	}
+	e.m.recordAudit(ctx, e.nodeID, "audit-alice", "test.oversize", oversize)
+	if err := e.m.store.db.QueryRowContext(ctx, `
+		SELECT detail FROM node_audit WHERE node_id = $1 AND event_type = 'test.oversize'`,
+		e.nodeID).Scan(&raw); err != nil {
+		t.Fatalf("read oversize audit: %v", err)
+	}
+	got = nil
+	if err := json.Unmarshal([]byte(raw), &got); err != nil {
+		t.Fatalf("oversize detail is not JSON: %v", err)
+	}
+	if got["truncated"] != true {
+		t.Fatalf("oversize detail = %v, want truncated=true", got)
+	}
+	if len(raw) > auditDetailMaxBytes {
+		t.Fatalf("stored detail bytes = %d, want <= %d", len(raw), auditDetailMaxBytes)
+	}
+}

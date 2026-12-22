@@ -5,10 +5,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"autoai/agent/internal/common/v2proto"
 	"autoai/agent/internal/testdb"
 )
 
@@ -307,5 +309,60 @@ func TestUpsertOnHelloAndHeartbeat(t *testing.T) {
 	got, _ = st.GetNode(ctx, "alice", node.ID)
 	if got.Status != "offline" {
 		t.Fatalf("status = %q, want offline", got.Status)
+	}
+}
+
+// TestExpiredTokenSweepKicksConnection 校验过期 token 定时吊销：连接被 4002 踢掉、
+// DB revoked_at 非空、重连在 Upgrade 前返回 401。
+func TestExpiredTokenSweepKicksConnection(t *testing.T) {
+	e := newWSTestEnv(t, Options{Enabled: true, HeartbeatSec: 20, TokenSweepSec: 1})
+	ctx := context.Background()
+
+	expires := time.Now().Add(1 * time.Second)
+	issued, err := e.m.Store().IssueToken(ctx, "ws-alice", e.nodeID, IssueTokenOptions{ExpiresAt: &expires})
+	if err != nil {
+		t.Fatalf("issue expiring token: %v", err)
+	}
+	tokenID := issued.Token.ID
+
+	conn, resp, err := e.dial(issued.Secret)
+	if err != nil {
+		t.Fatalf("dial: %v (resp=%v)", err, resp)
+	}
+	defer conn.Close()
+	writeFrame(t, conn, helloEnvelope(e.nodeID, defaultHelloData()))
+	if welcome := readFrame(t, conn, 2*time.Second); welcome.Type != v2proto.MsgNodeWelcome {
+		t.Fatalf("type = %s, want node.welcome", welcome.Type)
+	}
+
+	time.Sleep(1500 * time.Millisecond)
+	if n := e.m.sweepExpiredTokens(ctx); n != 1 {
+		t.Fatalf("swept tokens = %d, want 1", n)
+	}
+	closeErr := readClose(t, conn, 5*time.Second)
+	if closeErr.Code != closeAuthRevoked {
+		t.Fatalf("close code = %d, want %d", closeErr.Code, closeAuthRevoked)
+	}
+
+	var revokedAt any
+	if err := e.m.store.db.QueryRowContext(ctx, `
+		SELECT revoked_at FROM runtime_node_tokens WHERE id = $1`, tokenID).Scan(&revokedAt); err != nil {
+		t.Fatalf("read revoked_at: %v", err)
+	}
+	if revokedAt == nil {
+		t.Fatal("revoked_at is NULL, want non-null")
+	}
+
+	reconn, resp2, err2 := e.dial(issued.Secret)
+	if err2 == nil {
+		_ = reconn.Close()
+		t.Fatal("reconnect with expired token should fail")
+	}
+	if resp2 == nil || resp2.StatusCode != http.StatusUnauthorized {
+		code := 0
+		if resp2 != nil {
+			code = resp2.StatusCode
+		}
+		t.Fatalf("reconnect status = %d, want 401", code)
 	}
 }

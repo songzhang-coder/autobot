@@ -119,6 +119,29 @@ func sanitizeAuditDetail(raw string) map[string]any {
 	return sanitized
 }
 
+// sanitizeAuditDetailForWrite 在写库前统一脱敏与截断（M4.6 双做，读取侧仍兜底）：
+// 敏感键整值替换、`nv1:` 前缀整值替换、单值 >512 字符截断；序列化后 >4096 字节时
+// 只保留截断预览并标记 truncated。
+func sanitizeAuditDetailForWrite(detail map[string]any) map[string]any {
+	if detail == nil {
+		return map[string]any{}
+	}
+	sanitized, ok := sanitizeAuditValue("", detail).(map[string]any)
+	if !ok {
+		return map[string]any{}
+	}
+	raw, err := json.Marshal(sanitized)
+	if err != nil || len(raw) <= auditDetailMaxBytes {
+		return sanitized
+	}
+	runes := []rune(string(raw))
+	keep := auditDetailMaxBytes / 4
+	if keep > len(runes) {
+		keep = len(runes)
+	}
+	return map[string]any{"truncated": true, "preview": redactAuditString(string(runes[:keep]))}
+}
+
 // listNodeAudit 按 id DESC 分页读取节点审计；nextBeforeID 为 0 表示没有更多。
 func (m *Module) listNodeAudit(ctx context.Context, nodeID string, limit int, beforeID int64, eventType string) ([]nodeAuditView, int64, error) {
 	args := []any{nodeID}

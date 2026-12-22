@@ -90,11 +90,16 @@ func main() {
 	authMod := auth.NewModule()
 	llmConfigMod := llmconfig.NewModule()
 	var nodesMod *nodes.Module
-	if cfg.V2Node {
-		nodesMod = nodes.NewModule(nodes.Options{Enabled: true, HeartbeatSec: cfg.V2NodeHeartbeatSec})
-	} else {
-		nodesMod = nodes.NewModule(nodes.Options{Enabled: false, HeartbeatSec: cfg.V2NodeHeartbeatSec})
+	nodeOpts := nodes.Options{
+		Enabled:             cfg.V2Node,
+		HeartbeatSec:        cfg.V2NodeHeartbeatSec,
+		RateLimitPerSec:     cfg.V2NodeRateLimitPerSec,
+		OutboxPruneInterval: cfg.V2NodeOutboxPruneInterval,
+		OutboxRetention:     time.Duration(cfg.V2NodeOutboxRetentionDays) * 24 * time.Hour,
+		PermissionSweepSec:  cfg.V2NodePermissionSweepSec,
+		TokenSweepSec:       cfg.V2NodeTokenSweepSec,
 	}
+	nodesMod = nodes.NewModule(nodeOpts)
 	llmConfigMod.SetChangeHook(nodesMod.OnProviderChange)
 	// v2 节点桥（M4.2）：浏览器 prompt/abort 分流到归属节点；节点事件映射为 v4 信封实时推给浏览器。
 	runtimeManager.SetNodeBridge(nodesMod)

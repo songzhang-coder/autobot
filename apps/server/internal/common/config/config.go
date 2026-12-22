@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Config 描述 Go 服务启动时需要的全部基础配置。
@@ -44,6 +45,16 @@ type Config struct {
 	V2Node bool
 	// V2NodeHeartbeatSec v2-node 心跳间隔秒（WS_NODE_HEARTBEAT_SEC，默认 20）。
 	V2NodeHeartbeatSec int
+	// V2NodeRateLimitPerSec 每连接逐帧限流速率（WS_NODE_RATE_LIMIT_PER_SEC，默认 50）。
+	V2NodeRateLimitPerSec int
+	// V2NodeOutboxPruneInterval node_outbox 清理间隔（WS_NODE_OUTBOX_PRUNE_INTERVAL，默认 6h）。
+	V2NodeOutboxPruneInterval time.Duration
+	// V2NodeOutboxRetentionDays 终态 outbox 行保留天数（WS_NODE_OUTBOX_RETENTION_DAYS，默认 7）。
+	V2NodeOutboxRetentionDays int
+	// V2NodePermissionSweepSec 权限请求过期扫描间隔秒（WS_NODE_PERMISSION_SWEEP_SEC，默认 5）。
+	V2NodePermissionSweepSec int
+	// V2NodeTokenSweepSec 过期 token 吊销扫描间隔秒（WS_NODE_TOKEN_SWEEP_SEC，默认 300）。
+	V2NodeTokenSweepSec int
 }
 
 // Model 一个模型端点：协议（openai / anthropic / cursor）、地址、模型与凭据。
@@ -64,25 +75,30 @@ func Load() Config {
 	databaseURL := buildDatabaseURL()
 	port := parsePort(os.Getenv("WS_PORT"), 8765)
 	return Config{
-		Port:                 port,
-		ListenHost:           strings.TrimSpace(os.Getenv("WS_LISTEN")),
-		AgentsRoot:           root,
-		StaticDir:            staticDir,
-		DownloadDir:          downloadDir,
-		DatabaseURL:          databaseURL,
-		LogLevel:             firstNonEmpty(os.Getenv("LOG_LEVEL"), "info"),
-		TLS:                  loadTLS(),
-		LoopbackPort:         parsePort(os.Getenv("WS_LOOPBACK_PORT"), 8765),
-		HTTPOrigin:           strings.TrimRight(strings.TrimSpace(os.Getenv("AUTOAI_HTTP_ORIGIN")), "/"),
-		PluginOrigin:         strings.TrimRight(strings.TrimSpace(os.Getenv("WS_PLUGIN_ORIGIN")), "/"),
-		PluginPort:           parsePort(os.Getenv("WS_PLUGIN_PORT"), 0),
-		DesktopIdleStopHours: parseNonNegativeInt(os.Getenv("AUTOAI_DESKTOP_IDLE_STOP_HOURS"), 12),
-		V2Node:               isTruthy(os.Getenv("WS_V2_NODE")),
-		V2NodeHeartbeatSec:   parseNonNegativeInt(os.Getenv("WS_NODE_HEARTBEAT_SEC"), 20),
-		GitLabURL:            strings.TrimRight(strings.TrimSpace(os.Getenv("GITLAB_URL")), "/"),
-		GitLabAdminToken:     strings.TrimSpace(os.Getenv("GITLAB_ADMIN_TOKEN")),
-		GitLabPluginGroup:    strings.Trim(firstNonEmpty(os.Getenv("GITLAB_PLUGIN_GROUP"), "autoai-plugins"), "/ "),
-		PluginMaintainers:    splitCSV(os.Getenv("PLUGIN_MAINTAINERS")),
+		Port:                      port,
+		ListenHost:                strings.TrimSpace(os.Getenv("WS_LISTEN")),
+		AgentsRoot:                root,
+		StaticDir:                 staticDir,
+		DownloadDir:               downloadDir,
+		DatabaseURL:               databaseURL,
+		LogLevel:                  firstNonEmpty(os.Getenv("LOG_LEVEL"), "info"),
+		TLS:                       loadTLS(),
+		LoopbackPort:              parsePort(os.Getenv("WS_LOOPBACK_PORT"), 8765),
+		HTTPOrigin:                strings.TrimRight(strings.TrimSpace(os.Getenv("AUTOAI_HTTP_ORIGIN")), "/"),
+		PluginOrigin:              strings.TrimRight(strings.TrimSpace(os.Getenv("WS_PLUGIN_ORIGIN")), "/"),
+		PluginPort:                parsePort(os.Getenv("WS_PLUGIN_PORT"), 0),
+		DesktopIdleStopHours:      parseNonNegativeInt(os.Getenv("AUTOAI_DESKTOP_IDLE_STOP_HOURS"), 12),
+		V2Node:                    isTruthy(os.Getenv("WS_V2_NODE")),
+		V2NodeHeartbeatSec:        parseNonNegativeInt(os.Getenv("WS_NODE_HEARTBEAT_SEC"), 20),
+		V2NodeRateLimitPerSec:     parseNonNegativeInt(os.Getenv("WS_NODE_RATE_LIMIT_PER_SEC"), 50),
+		V2NodeOutboxPruneInterval: parseDurationEnv(os.Getenv("WS_NODE_OUTBOX_PRUNE_INTERVAL"), 6*time.Hour),
+		V2NodeOutboxRetentionDays: parseNonNegativeInt(os.Getenv("WS_NODE_OUTBOX_RETENTION_DAYS"), 7),
+		V2NodePermissionSweepSec:  parseNonNegativeInt(os.Getenv("WS_NODE_PERMISSION_SWEEP_SEC"), 5),
+		V2NodeTokenSweepSec:       parseNonNegativeInt(os.Getenv("WS_NODE_TOKEN_SWEEP_SEC"), 300),
+		GitLabURL:                 strings.TrimRight(strings.TrimSpace(os.Getenv("GITLAB_URL")), "/"),
+		GitLabAdminToken:          strings.TrimSpace(os.Getenv("GITLAB_ADMIN_TOKEN")),
+		GitLabPluginGroup:         strings.Trim(firstNonEmpty(os.Getenv("GITLAB_PLUGIN_GROUP"), "autoai-plugins"), "/ "),
+		PluginMaintainers:         splitCSV(os.Getenv("PLUGIN_MAINTAINERS")),
 		DefaultModel: Model{
 			Protocol:  strings.ToLower(strings.TrimSpace(os.Getenv("LLM_PROVIDER"))),
 			BaseURL:   strings.TrimSpace(os.Getenv("LLM_BASE_URL")),
@@ -232,6 +248,19 @@ func parseNonNegativeInt(raw string, fallback int) int {
 		return fallback
 	}
 	return n
+}
+
+// parseDurationEnv 解析 Go duration 环境变量，空值/非法值使用兜底。
+func parseDurationEnv(raw string, fallback time.Duration) time.Duration {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return fallback
+	}
+	parsed, err := time.ParseDuration(raw)
+	if err != nil || parsed <= 0 {
+		return fallback
+	}
+	return parsed
 }
 
 func parsePort(raw string, fallback int) int {

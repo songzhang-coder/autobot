@@ -30,6 +30,7 @@ const (
 	closeReasonUnsupported   = "unsupported_version"
 	closeReasonHeartbeatTO   = "heartbeat_timeout"
 	closeReasonProtocolError = "protocol_error"
+	closeReasonRateLimited   = "rate_limited"
 )
 
 // wsConn 是一条 /ws/v2/node 连接：写操作串行化，Close 幂等。
@@ -134,7 +135,7 @@ func (m *Module) sendEnvelope(wc *wsConn, msgType v2proto.MessageType, nodeID st
 }
 
 func (m *Module) sendReject(wc *wsConn, nodeID, reason, message string, supported []int) {
-	data := map[string]any{"reason": reason, "message": message}
+	data := map[string]any{"code": reason, "reason": reason, "message": message}
 	if len(supported) > 0 {
 		data["supportedVersions"] = supported
 	}
@@ -335,6 +336,8 @@ func (m *Module) finishConnection(nodeID string, wc *wsConn, closeCode int, clos
 }
 
 func (m *Module) readLoop(wc *wsConn, nodeID string) {
+	// M4.6 逐帧限流：每连接独立令牌桶，解码前计费（hello 不计入）。
+	limiter := newRateLimiter(m.opts.RateLimitPerSec, nil)
 	for {
 		_ = wc.conn.SetReadDeadline(time.Now().Add(m.opts.HeartbeatTimeout))
 		msgType, raw, err := wc.conn.ReadMessage()
@@ -351,6 +354,13 @@ func (m *Module) readLoop(wc *wsConn, nodeID string) {
 		if msgType != websocket.TextMessage {
 			m.sendReject(wc, nodeID, "invalid_json", "binary frames are not supported", nil)
 			m.finishConnection(nodeID, wc, closePolicyViolation, closeReasonProtocolError)
+			return
+		}
+		if !limiter.allow() {
+			// 超限帧不入业务处理：回 node.reject{rate_limited} + 审计（30s 去重）+ 1008 关闭。
+			m.sendReject(wc, nodeID, "rate_limited", "rate limit exceeded", nil)
+			m.auditRateLimited(nodeID)
+			m.finishConnection(nodeID, wc, closePolicyViolation, closeReasonRateLimited)
 			return
 		}
 		env, perr := v2proto.Decode(raw)

@@ -5,6 +5,8 @@
 #   - 独立 PostgreSQL 实例：127.0.0.1:${E2E_PG_PORT:-15439}，临时 data dir + 临时库 agent_v2_e2e
 #   - 独立网关（开启）：127.0.0.1:${E2E_GATEWAY_PORT:-18082}，WS_V2_NODE=1 + WS_LOCAL_LOGIN=1
 #   - 独立网关（反向开关）：127.0.0.1:${E2E_GATEWAY_OFF_PORT:-18084}，未设置 WS_V2_NODE
+#   - M4.6 运维补强验收：复用反向开关端口起短间隔 env 网关（限流 / outbox 清理 / 过期 token 吊销），
+#     测完停掉并释放端口，再由反向开关小节在该端口重新起网关。
 #   - runtime --v2-node：独立 HOME / dbPath / workspace，node token 放 0600 文件
 #   - 旧 runtime 默认模式：连接 /ws/device 做 v0.2.x 兼容冒烟
 #   - loopback mock LLM：OpenAI 兼容 /chat/completions（只记录 model/鉴权类别/标记，不记录凭据）
@@ -55,6 +57,7 @@ PASS=0
 FAIL=0
 GW_PID=""
 GW_OFF_PID=""
+M46_GW_PID=""
 NODE_PID=""
 LEGACY_PID=""
 LEGACY2_PID=""
@@ -94,6 +97,7 @@ cleanup() {
   kill_pid "$LEGACY2_PID"
   kill_pid "$GW_PID"
   kill_pid "$GW_OFF_PID"
+  kill_pid "$M46_GW_PID"
   kill_pid "$MOCK_PID"
   # 兜底：任何 cmdline 仍引用本次临时工作目录的进程（含被杀子 shell 的孤儿）一并清理。
   for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -556,8 +560,8 @@ env -i PATH="$PATH" HOME="$WORK/gw-home" LANG=C.UTF-8 \
 MOCK_PID=$!
 if wait_for 10 port_open "$MOCK_PORT"; then ok "mock LLM 已监听 127.0.0.1:$MOCK_PORT"; else bad "mock LLM 未监听"; fi
 
-start_gateway() { # start_gateway <port> <v2node 1|0> <log> ; sets STARTED_PID
-  local port="$1" v2="$2" logfile="$3"
+start_gateway() { # start_gateway <port> <v2node 1|0> <log> [extra env=value ...] ; sets STARTED_PID
+  local port="$1" v2="$2" logfile="$3"; shift 3
   local common=(env -i PATH="$PATH" HOME="$WORK/gw-home" LANG=C.UTF-8 "LD_LIBRARY_PATH=$KEEP_LD"
     DATABASE_URL="$DB_URL" WS_STATIC_DIR="$WORK/web" WS_AGENTS_ROOT="$WORK/agents"
     WS_LISTEN=127.0.0.1 WS_PORT="$port" AUTH_PUBLIC_URL="http://127.0.0.1:$port"
@@ -565,7 +569,7 @@ start_gateway() { # start_gateway <port> <v2node 1|0> <log> ; sets STARTED_PID
   if [ "$v2" = "1" ]; then
     common+=("WS_V2_NODE=1")
   fi
-  "${common[@]}" "$SERVER_BIN" >> "$logfile" 2>&1 &
+  "${common[@]}" "$@" "$SERVER_BIN" >> "$logfile" 2>&1 &
   STARTED_PID=$!
 }
 runtime_env() { # runtime_env <home> <command...>
@@ -2140,6 +2144,333 @@ rt_sql "SELECT (SELECT COALESCE(cursor,0) FROM synced_cursor WHERE bot_id='bot-e
 check "M4.5 自身 outbox 事件回灌不重建 messages（messages 行数不变：$M45_MSG_COUNT_BEFORE_RESTART）" \
   jq -e --argjson before "$M45_MSG_COUNT_BEFORE_RESTART" '.[0].msgs == $before' "$M45_CHECKS/m4.5-after-reconnect.json"
 check "M4.5 synced_cursor 单调不回退（$M45_CURSOR_BEFORE_NEW ≤ $M45_GW_MAX_SEQ2）" bash -c '[[ "$1" -le "$2" ]]' bash "$M45_CURSOR_BEFORE_NEW" "$M45_GW_MAX_SEQ2"
+
+# ---------- 11.6 M4.6 运维与安全补强（逐帧限流 / outbox 清理 / 过期 token 吊销） ----------
+# 复用反向开关端口 ${GW_OFF_PORT}：先起一个短间隔运维 env 的网关做 M4.6 验收，测完停掉并释放端口，
+# 再由 §12 在该端口起自己的 WS_V2_NODE 关闭网关（因此本节必须放在 §12 之前）。
+M46_GW_LOG="$EVIDENCE_DIR/gateway-m46-ops.log"
+: > "$M46_GW_LOG"
+M46_CHECKS="$EVIDENCE_DIR/checks"
+printf '%s\n' 'e2e-m46-ops-node-machine-id-m46' > "$WORK/secrets/m46-machine-id"
+M46_NODE_ID="$(node_id_from_file "$WORK/secrets/m46-machine-id")"
+note "M4.6 nodeId=$M46_NODE_ID (machine-id hash)"
+
+if port_closed "$GW_OFF_PORT"; then ok "M4.6 网关端口 $GW_OFF_PORT 空闲（供短间隔运维验收）"; else bad "M4.6 网关端口 $GW_OFF_PORT 已被占用"; fi
+start_gateway "$GW_OFF_PORT" 1 "$M46_GW_LOG" \
+  WS_NODE_RATE_LIMIT_PER_SEC=5 \
+  WS_NODE_OUTBOX_PRUNE_INTERVAL=2s \
+  WS_NODE_OUTBOX_RETENTION_DAYS=1 \
+  WS_NODE_PERMISSION_SWEEP_SEC=5 \
+  WS_NODE_TOKEN_SWEEP_SEC=2
+M46_GW_PID="$STARTED_PID"
+if wait_for 30 gateway_healthz "$GW_OFF_PORT"; then ok "M4.6 网关（短间隔运维 env）已启动"; else bad "M4.6 网关未就绪"; fi
+check "M4.6 网关本地登录可用" login_gateway "$GW_OFF_PORT"
+
+M46_IDX="$(pg_sql "SELECT count(*) FROM pg_indexes WHERE schemaname='agent' AND indexname IN ('idx_node_outbox_status_acked','idx_node_audit_type_created','idx_node_audit_node_id_desc')")"
+check "M4.6 迁移 072 三个索引已建立（$M46_IDX/3）" test "$M46_IDX" = "3"
+
+printf '{"nodeId":"%s","name":"e2e-m46-ops"}' "$M46_NODE_ID" > "$WORK/req-m46-node.json"
+gw_api "$GW_OFF_PORT" POST /api/runtime/nodes "$WORK/req-m46-node.json" > "$WORK/resp-m46-node.json"
+check "M4.6 签发运维验收节点 token（明文只落 0600 文件）" jq -e --arg nid "$M46_NODE_ID" '.ok == true and .data.node.nodeId == $nid and (.data.token.token | length > 20)' "$WORK/resp-m46-node.json"
+M46_NODE_UUID="$(jq -r '.data.node.id' "$WORK/resp-m46-node.json")"
+"$UTIL" extract "$WORK/resp-m46-node.json" data.token.token "$WORK/secrets/m46-node.token" > /dev/null
+check "M4.6 运维节点 token 文件权限 0600" bash -c '[ "$(stat -c %a "$0")" = "600" ]' "$WORK/secrets/m46-node.token"
+
+# 原生 WS 客户端：只打印帧类型/关闭码（不打印 token），供限流与过期 token 用例复用。
+cat > "$WORK/m46_ws.py" <<'PY'
+#!/usr/bin/env python3
+"""M4.6 e2e raw v2-node WS 客户端（只打印帧类型/关闭码，不打印 token）。"""
+import base64
+import json
+import os
+import socket
+import struct
+import sys
+import time
+
+OP_TEXT = 0x1
+OP_CLOSE = 0x8
+
+
+def now_ts():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def ws_target(url):
+    if not url.startswith("ws://"):
+        raise SystemExit("url must be ws://")
+    rest = url[len("ws://"):]
+    if "/" in rest:
+        hostport, path = rest.split("/", 1)
+        path = "/" + path
+    else:
+        hostport, path = rest, "/"
+    host, _, port = hostport.partition(":")
+    return host, int(port or 80), path
+
+
+class WS:
+    def __init__(self, sock, buf):
+        self.sock = sock
+        self.buf = buf
+
+    def send_text(self, text):
+        payload = text.encode()
+        header = bytearray([0x81])
+        mask = os.urandom(4)
+        n = len(payload)
+        if n < 126:
+            header.append(0x80 | n)
+        elif n < 65536:
+            header.append(0x80 | 126)
+            header += struct.pack("!H", n)
+        else:
+            header.append(0x80 | 127)
+            header += struct.pack("!Q", n)
+        header += mask
+        masked = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        self.sock.sendall(bytes(header) + masked)
+
+    def _fill(self, n):
+        while len(self.buf) < n:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise EOFError
+            self.buf += chunk
+
+    def recv_frame(self, timeout=15.0):
+        self.sock.settimeout(timeout)
+        self._fill(2)
+        b0, b1 = self.buf[0], self.buf[1]
+        opcode = b0 & 0x0F
+        masked = bool(b1 & 0x80)
+        n = b1 & 0x7F
+        idx = 2
+        if n == 126:
+            self._fill(4)
+            n = struct.unpack("!H", self.buf[2:4])[0]
+            idx = 4
+        elif n == 127:
+            self._fill(10)
+            n = struct.unpack("!Q", self.buf[2:10])[0]
+            idx = 10
+        mask = b""
+        if masked:
+            self._fill(idx + 4)
+            mask = self.buf[idx:idx + 4]
+            idx += 4
+        self._fill(idx + n)
+        payload = self.buf[idx:idx + n]
+        self.buf = self.buf[idx + n:]
+        if masked:
+            payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        return opcode, payload
+
+
+def connect(url, token):
+    host, port, path = ws_target(url)
+    key = base64.b64encode(os.urandom(16)).decode()
+    req = (
+        "GET %s HTTP/1.1\r\n"
+        "Host: %s:%d\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        "Sec-WebSocket-Key: %s\r\n"
+        "Sec-WebSocket-Version: 13\r\n"
+        "Authorization: Bearer %s\r\n"
+        "\r\n"
+    ) % (path, host, port, key, token)
+    sock = socket.create_connection((host, port), timeout=10)
+    sock.sendall(req.encode())
+    buf = b""
+    while b"\r\n\r\n" not in buf:
+        chunk = sock.recv(4096)
+        if not chunk:
+            raise SystemExit("handshake closed")
+        buf += chunk
+    head, rest = buf.split(b"\r\n\r\n", 1)
+    status = head.split(b"\r\n")[0].decode("latin-1")
+    return status, WS(sock, rest)
+
+
+def hello_frame(node_id, seq=1):
+    return json.dumps({
+        "v": 2, "type": "node.hello", "id": "m46-hello-%d" % seq, "ts": now_ts(),
+        "nodeId": node_id,
+        "data": {"protocolVersion": 2,
+                 "capabilities": ["bot.host", "provider.push", "session.sync"],
+                 "platform": "linux", "nodeVersion": "e2e-m46"},
+    }, sort_keys=True, separators=(",", ":"))
+
+
+def heartbeat_frame(node_id, i):
+    return json.dumps({
+        "v": 2, "type": "node.heartbeat", "id": "m46-hb-%d" % i, "ts": now_ts(),
+        "nodeId": node_id, "data": {"i": i},
+    }, sort_keys=True, separators=(",", ":"))
+
+
+def handle_frame(opcode, payload, state):
+    if opcode == OP_TEXT:
+        try:
+            env = json.loads(payload.decode("utf-8"))
+        except Exception:
+            print("TEXT_UNPARSEABLE")
+            return False
+        kind = env.get("type")
+        if kind == "node.welcome":
+            print("WELCOME " + json.dumps(env.get("data") or {}, sort_keys=True, separators=(",", ":")))
+            state["welcome"] = True
+        elif kind == "node.reject":
+            data = env.get("data") or {}
+            print("REJECT " + str(data.get("code")))
+        else:
+            print("FRAME " + str(kind))
+        return False
+    if opcode == OP_CLOSE:
+        code = struct.unpack("!H", payload[:2])[0] if len(payload) >= 2 else 0
+        reason = payload[2:].decode("utf-8", "replace") if len(payload) > 2 else ""
+        print("CLOSE %d %s" % (code, reason.strip()))
+        return True
+    return False
+
+
+def run_ratelimit(url, token, node_id, frames):
+    status, ws = connect(url, token)
+    print("HANDSHAKE " + status)
+    if "101" not in status:
+        return 1
+    ws.send_text(hello_frame(node_id))
+    state = {}
+    deadline = time.time() + 15
+    while not state.get("welcome"):
+        if time.time() > deadline:
+            print("NO_WELCOME")
+            return 1
+        if handle_frame(*ws.recv_frame(10), state):
+            return 1
+    for i in range(int(frames)):
+        ws.send_text(heartbeat_frame(node_id, i + 1))
+    while True:
+        try:
+            if handle_frame(*ws.recv_frame(15), state):
+                return 0
+        except EOFError:
+            print("EOF")
+            return 1
+
+
+def run_hold(url, token, node_id, wait):
+    status, ws = connect(url, token)
+    print("HANDSHAKE " + status)
+    if "101" not in status:
+        return 1
+    ws.send_text(hello_frame(node_id, 2))
+    state = {}
+    deadline = time.time() + float(wait)
+    while time.time() < deadline:
+        try:
+            if handle_frame(*ws.recv_frame(5.0), state):
+                return 0
+        except socket.timeout:
+            continue
+        except EOFError:
+            print("EOF")
+            return 1
+    print("TIMEOUT")
+    return 1
+
+
+def main():
+    if len(sys.argv) < 5:
+        print("usage: m46_ws.py ratelimit|hold <url> <token_file> <node_id> [frames|wait]", file=sys.stderr)
+        return 2
+    mode, url, token_file, node_id = sys.argv[1:5]
+    token = open(token_file, encoding="utf-8").read().strip()
+    if mode == "ratelimit":
+        return run_ratelimit(url, token, node_id, sys.argv[5] if len(sys.argv) > 5 else 12)
+    if mode == "hold":
+        return run_hold(url, token, node_id, sys.argv[5] if len(sys.argv) > 5 else 25)
+    print("unknown mode", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
+PY
+chmod 700 "$WORK/m46_ws.py"
+M46_WS_URL="ws://127.0.0.1:${GW_OFF_PORT}/ws/v2/node"
+
+# 1) 逐帧限流：welcome 声明 rateLimitPerSec=5；容量 max(5,10)=10，突发 12 帧第 11 帧起被拒。
+if python3 "$WORK/m46_ws.py" ratelimit "$M46_WS_URL" "$WORK/secrets/m46-node.token" "$M46_NODE_ID" 12 > "$M46_CHECKS/m46-ratelimit.txt" 2>&1; then
+  ok "M4.6 限流 WS 客户端完成（hello→welcome→突发 12 帧）"
+else
+  bad "M4.6 限流 WS 客户端异常退出（见 checks/m46-ratelimit.txt）"
+fi
+check "M4.6 限流：welcome 下发 rateLimitPerSec=5（env 生效）" grep -q '"rateLimitPerSec":5' "$M46_CHECKS/m46-ratelimit.txt"
+check "M4.6 限流：超限帧被 node.reject{rate_limited} 拒绝" grep -q '^REJECT rate_limited' "$M46_CHECKS/m46-ratelimit.txt"
+check "M4.6 限流：超限连接以 1008 rate_limited 关闭" grep -q '^CLOSE 1008 rate_limited' "$M46_CHECKS/m46-ratelimit.txt"
+M46_RATE_AUDIT="$(pg_sql "SELECT count(*) FROM agent.node_audit WHERE node_id='$M46_NODE_ID' AND event_type='node.rate_limited'")"
+check "M4.6 限流：审计 node.rate_limited 写入 1 条（实际 $M46_RATE_AUDIT）" test "$M46_RATE_AUDIT" = "1"
+M46_RATE_DETAIL="$(pg_sql "SELECT detail FROM agent.node_audit WHERE node_id='$M46_NODE_ID' AND event_type='node.rate_limited' ORDER BY id DESC LIMIT 1")"
+check "M4.6 限流：审计 detail 只含 nodeId+count（无 token 明文）" bash -c '[[ "$1" == *"$2"* && "$1" == *"count"* && "$1" != *"nt_"* ]]' bash "$M46_RATE_DETAIL" "$M46_NODE_ID"
+gw_api "$GW_OFF_PORT" GET "/api/runtime/nodes/$M46_NODE_UUID/audit?limit=20&eventType=node.rate_limited" > "$WORK/resp-m46-audit.json"
+check "M4.6 审计 API 可查 node.rate_limited 且 detail 已脱敏/结构完整" jq -e --arg nid "$M46_NODE_ID" '.ok == true and (.data.items | length) == 1 and .data.items[0].eventType == "node.rate_limited" and .data.items[0].detail.nodeId == $nid and .data.items[0].detail.count == 1' "$WORK/resp-m46-audit.json"
+check "M4.6 限流不影响既有正向节点（仍在 online）" node_online
+
+# 2) outbox 保留期清理：超期 acked / provider delivered 删除，未超期 acked 与未 ack pending 保留。
+M46_OUTBOX_BEFORE="$(pg_sql "SELECT count(*) FROM agent.node_outbox WHERE node_id='$M46_NODE_ID'")"
+pg_sql "INSERT INTO agent.node_outbox (node_id, bot_id, kind, idempotency_key, payload_json, status, created_at, delivered_at, acked_at) VALUES
+  ('$M46_NODE_ID','','turn.prompt','m46-old-acked','{}','acked', NOW() - interval '3 days', NOW() - interval '3 days', NOW() - interval '2 days'),
+  ('$M46_NODE_ID','','turn.prompt','m46-fresh-acked','{}','acked', NOW(), NOW(), NOW()),
+  ('$M46_NODE_ID','','session.sync','m46-old-pending','{}','pending', NOW() - interval '3 days', NULL, NULL),
+  ('$M46_NODE_ID','','provider.config','m46-old-provider','{}','delivered', NOW() - interval '3 days', NOW() - interval '2 days', NULL)" > /dev/null
+M46_OUTBOX_INSERTED="$(pg_sql "SELECT count(*) FROM agent.node_outbox WHERE node_id='$M46_NODE_ID'")"
+check "M4.6 outbox 前置：插入 4 行夹具（$M46_OUTBOX_BEFORE→$M46_OUTBOX_INSERTED）" test "$M46_OUTBOX_INSERTED" = "$((M46_OUTBOX_BEFORE + 4))"
+M46_OUTBOX_TARGET=$((M46_OUTBOX_BEFORE + 2))
+m46_outbox_pruned() {
+  local n
+  n="$(pg_sql "SELECT count(*) FROM agent.node_outbox WHERE node_id='$M46_NODE_ID'")"
+  [ -n "$n" ] && [ "$n" -eq "$M46_OUTBOX_TARGET" ]
+}
+if wait_for 20 m46_outbox_pruned; then
+  ok "M4.6 outbox 清理：短间隔（2s）prune 后终态行按保留期减少到 $M46_OUTBOX_TARGET 行"
+else
+  bad "M4.6 outbox 清理：20s 内未按保留期清理（期望 $M46_OUTBOX_TARGET 行）"
+fi
+M46_OUTBOX_AFTER="$(pg_sql "SELECT count(*) FROM agent.node_outbox WHERE node_id='$M46_NODE_ID'")"
+check "M4.6 outbox 清理：超期 acked 行已删除" test "$(pg_sql "SELECT count(*) FROM agent.node_outbox WHERE node_id='$M46_NODE_ID' AND idempotency_key='m46-old-acked'")" = "0"
+check "M4.6 outbox 清理：未超期 acked 行保留" test "$(pg_sql "SELECT count(*) FROM agent.node_outbox WHERE node_id='$M46_NODE_ID' AND idempotency_key='m46-fresh-acked'")" = "1"
+check "M4.6 outbox 清理：未 ack 的 pending 行保留（不删未终态）" test "$(pg_sql "SELECT count(*) FROM agent.node_outbox WHERE node_id='$M46_NODE_ID' AND idempotency_key='m46-old-pending'")" = "1"
+check "M4.6 outbox 清理：provider delivered 超期行删除" test "$(pg_sql "SELECT count(*) FROM agent.node_outbox WHERE node_id='$M46_NODE_ID' AND idempotency_key='m46-old-provider'")" = "0"
+check "M4.6 outbox 清理：网关日志只记数量（rows=2，无 idempotencyKey 明文）" bash -c 'grep -q "msg=\"node outbox pruned\" rows=2" "$0" && ! grep -q "m46-old-acked" "$0"' "$M46_GW_LOG"
+
+# 3) 过期 token 后台吊销：签发 expiresAt=now+4s token，连上后由 2s sweep 置 revoked_at 并 4002 踢掉。
+M46_EXP_AT="$(date -u -d '+4 seconds' '+%Y-%m-%dT%H:%M:%SZ')"
+printf '{"expiresAt":"%s"}' "$M46_EXP_AT" > "$WORK/req-m46-exp.json"
+gw_api "$GW_OFF_PORT" POST "/api/runtime/nodes/$M46_NODE_UUID/tokens" "$WORK/req-m46-exp.json" > "$WORK/resp-m46-exp.json"
+check "M4.6 签发 expiresAt=now+4s token（expiresAt=$M46_EXP_AT）" jq -e '.ok == true and .data.token.expiresAt != null and (.data.token.token | length > 20)' "$WORK/resp-m46-exp.json"
+M46_EXP_TOKEN_ID="$(jq -r '.data.token.id' "$WORK/resp-m46-exp.json")"
+"$UTIL" extract "$WORK/resp-m46-exp.json" data.token.token "$WORK/secrets/m46-exp.token" > /dev/null
+if python3 "$WORK/m46_ws.py" hold "$M46_WS_URL" "$WORK/secrets/m46-exp.token" "$M46_NODE_ID" 25 > "$M46_CHECKS/m46-expiry.txt" 2>&1; then
+  ok "M4.6 过期 token 连接在 sweep 后被服务端关闭"
+else
+  bad "M4.6 过期 token 连接未被关闭（见 checks/m46-expiry.txt）"
+fi
+check "M4.6 过期 token 连接先完成 hello→welcome（再被弹掉）" grep -q '^WELCOME' "$M46_CHECKS/m46-expiry.txt"
+check "M4.6 过期 token 后台吊销后以 4002 auth_revoked 关闭" grep -q '^CLOSE 4002 auth_revoked' "$M46_CHECKS/m46-expiry.txt"
+check "M4.6 过期 token 已在 PG 置 revoked_at" test "$(pg_sql "SELECT (revoked_at IS NOT NULL)::text FROM agent.runtime_node_tokens WHERE id='$M46_EXP_TOKEN_ID'")" = "true"
+M46_REVOKED_CODE="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' \
+  -H "Authorization: Bearer $(cat "$WORK/secrets/m46-exp.token")" -H 'Connection: Upgrade' -H 'Upgrade: websocket' \
+  -H 'Sec-WebSocket-Version: 13' -H 'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==' \
+  "http://127.0.0.1:${GW_OFF_PORT}/ws/v2/node" || true)"
+check "M4.6 已吊销 token 重连 Upgrade 前 401（HTTP $M46_REVOKED_CODE）" test "$M46_REVOKED_CODE" = "401"
+check "M4.6 网关日志记录过期 token 吊销（只记数量）" grep -q "expired node tokens revoked" "$M46_GW_LOG"
+check "M4.6 token 清扫不影响其它节点连接（正向节点仍 online）" node_online
+
+check "M4.6 网关无 panic/FATAL 日志" bash -c '! grep -Eqi "panic|FATAL" "$0"' "$M46_GW_LOG"
+kill_pid "$M46_GW_PID"; M46_GW_PID=""
+if wait_for 15 port_closed "$GW_OFF_PORT"; then ok "M4.6 网关已停止并释放端口 $GW_OFF_PORT（供 §12 反向开关复用）"; else bad "M4.6 网关未释放端口 $GW_OFF_PORT"; fi
 
 # ---------- 12. 旧 runtime /ws/device 回归 + 反向开关 WS_V2_NODE 未开启 ----------
 # 旧 runtime 已在 §11.1.5 启动并在线（供浏览器入口解析工作环境），这里只保留健康检查与收尾。
