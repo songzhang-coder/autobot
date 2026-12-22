@@ -807,8 +807,9 @@ secret，明文只返回一次）、`GET/PATCH /api/v2/webhook-hooks/{botId}`、
   | 状态码 | 含义 | 处理 |
   |---|---|---|
   | 401 | 未登录 | 重新登录后重试 |
-  | 403 | 节点/助手不属于当前用户，或 runtime 判定 `owner_node_id` 不匹配 | 核对账号与节点改派；在节点页重新分配助手 |
-  | 404 | 助手未分配给该节点 / 不存在 | 在节点页改派后刷新 |
+  | 403 | runtime 判定 `forbidden`（助手非 `gateway` 来源或 `owner_node_id` 不匹配） | 在节点页重新分配助手或核对来源后重试 |
+  | 404 | 节点不属于当前用户 / 助手不存在 | 核对账号；在节点页改派后刷新 |
+  | 409 | 助手存在但未分配给该节点 | 在节点页把助手分配给该节点后刷新 |
   | 503 | 节点离线 | 确认设备上的 AutoAI runtime 已启动并在线 |
   | 504 | runtime 未在 8 秒内回帧（含旧 runtime 不识别新帧） | 升级 runtime 后重试；持续超时查该机 runtime 日志 |
   | 400 | `status`/`queueStatus`/`limit` 非法 | 按 `running\|ok\|failed\|cancelled`、`pending\|paused\|consumed\|done\|failed`、1–200 传参 |
