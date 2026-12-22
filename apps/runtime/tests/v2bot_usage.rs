@@ -1,6 +1,6 @@
 //! v2bot 用量统计/预算/CLI 集成测试（U1–U6）：全部离线，模型端点用进程内 TCP mock。
 //!
-//! 覆盖：usage 解析（缺字段容错）、schema v9→v11 迁移（含 R6 的 v10 记忆表）与 integrity_check、唤醒落库 tokens/估算费用、
+//! 覆盖：usage 解析（缺字段容错）、schema v9→v12 迁移（含 R6 的 v10 记忆表）与 integrity_check、唤醒落库 tokens/估算费用、
 //! 日/月/费用预算暂停与下一周期恢复、`--v2-usage` 的 JSON/文本/窗口/错误码/只读语义。
 //!
 //! 需要 `--features headless,v2-bot`；headless-only 兼容由 CI 的
@@ -157,11 +157,11 @@ fn u1_parse_usage_variants() {
 /// U2：schema v9 旧库升级到当前版本：保留旧数据、新增 llm_usage 表与索引、integrity_check=ok、可写可读。
 #[test]
 fn u2_schema_v9_upgrade_creates_llm_usage_and_integrity() {
-    assert_eq!(SCHEMA_VERSION, 11);
+    assert_eq!(SCHEMA_VERSION, 12);
     let db_path = temp_path("u2.sqlite");
     create_v9_db(&db_path);
     let db = Db::open(db_path.to_string_lossy().as_ref()).expect("open and migrate v9");
-    assert_eq!(db.schema_version().expect("schema"), 11);
+    assert_eq!(db.schema_version().expect("schema"), 12);
     assert_eq!(db.integrity_check().expect("integrity"), "ok");
     let legacy = db.get_bot("legacy").expect("get bot").expect("legacy kept");
     assert_eq!(legacy.name, "old bot");
@@ -211,7 +211,7 @@ fn u2_schema_v9_upgrade_creates_llm_usage_and_integrity() {
     drop(db);
     // 幂等：再次打开不重复迁移。
     let again = Db::open(db_path.to_string_lossy().as_ref()).expect("reopen");
-    assert_eq!(again.schema_version().expect("schema"), 11);
+    assert_eq!(again.schema_version().expect("schema"), 12);
     assert_eq!(again.integrity_check().expect("integrity"), "ok");
     drop(again);
     cleanup(&db_path);
@@ -630,7 +630,7 @@ fn u7_cli_usage_json_text_windows_and_errors() {
     let out = run_cli(&["--v2-usage", "--json", "--config", &cfg_s]);
     assert!(out.status.success(), "stderr={}", stderr_of(&out));
     let report: Value = serde_json::from_str(stdout_of(&out).trim()).expect("usage json");
-    assert_eq!(report["schemaVersion"], 11, "{report}");
+    assert_eq!(report["schemaVersion"], 12, "{report}");
     assert_eq!(report["dbPath"], db_s.as_str());
     assert_eq!(report["window"]["kind"], "month");
     assert_eq!(report["window"]["offset"], 0);
@@ -718,7 +718,7 @@ fn u7_cli_usage_json_text_windows_and_errors() {
     assert!(out_text.status.success(), "{}", stderr_of(&out_text));
     let text = stdout_of(&out_text);
     for want in [
-        "schemaVersion=11",
+        "schemaVersion=12",
         "window: kind=day offset=0",
         "pricing: configured=true",
         "totals:",

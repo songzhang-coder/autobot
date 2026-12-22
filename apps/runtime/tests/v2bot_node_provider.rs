@@ -377,7 +377,7 @@ fn p6_status_and_debug_do_not_leak_credentials_or_ciphertext() {
 
     let cfg = config("http://127.0.0.1:9", &db_path, &ws);
     let report = status::collect_status("test-config.json", &cfg).expect("collect status");
-    assert_eq!(report.schema_version, 11);
+    assert_eq!(report.schema_version, 12);
     assert_eq!(report.providers, vec![PROVIDER.to_string()]);
     let json_text = report.to_value().to_string();
     let text = report.to_text();

@@ -11,6 +11,7 @@ pub mod cron;
 #[cfg(feature = "v2-node")]
 pub mod crypto;
 pub mod db;
+pub mod events;
 pub mod llm;
 pub mod memory;
 pub mod migrate;

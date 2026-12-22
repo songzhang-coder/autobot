@@ -51,6 +51,8 @@ pub enum MessageType {
     TurnPrompt,
     #[serde(rename = "turn.cancel")]
     TurnCancel,
+    #[serde(rename = "wake.control")]
+    WakeControl,
     #[serde(rename = "permission.response")]
     PermissionResponse,
     #[serde(rename = "turn.event")]
@@ -76,7 +78,7 @@ pub enum MessageType {
 }
 
 /// 全部已知消息类型（规范顺序）。
-pub const ALL_MESSAGE_TYPES: [MessageType; 22] = [
+pub const ALL_MESSAGE_TYPES: [MessageType; 23] = [
     MessageType::NodeHello,
     MessageType::NodeHeartbeat,
     MessageType::NodeWelcome,
@@ -88,6 +90,7 @@ pub const ALL_MESSAGE_TYPES: [MessageType; 22] = [
     MessageType::ProviderRevoke,
     MessageType::TurnPrompt,
     MessageType::TurnCancel,
+    MessageType::WakeControl,
     MessageType::PermissionResponse,
     MessageType::TurnEvent,
     MessageType::PermissionRequest,
@@ -116,6 +119,7 @@ impl MessageType {
             MessageType::ProviderRevoke => "provider.revoke",
             MessageType::TurnPrompt => "turn.prompt",
             MessageType::TurnCancel => "turn.cancel",
+            MessageType::WakeControl => "wake.control",
             MessageType::PermissionResponse => "permission.response",
             MessageType::TurnEvent => "turn.event",
             MessageType::PermissionRequest => "permission.request",

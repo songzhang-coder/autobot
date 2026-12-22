@@ -811,3 +811,63 @@ fn t7_prompt_honors_caller_run_id() {
         .all(|r| payload_of(r)["runId"] == "gw-run-fixed-1"));
     cleanup(&db_path);
 }
+
+/// R10：`wake.control`（pause/resume）——暂停后事件只入本地队列、不执行；恢复清除暂停。
+#[test]
+fn r10_wake_control_pauses_and_queues_events() {
+    let (mock, cfg, db_path) = setup(
+        "r10-ctl",
+        vec![MockReply::ok(json!({
+            "choices": [{"message": {"role": "assistant", "content": "不应在暂停期间执行"}}]
+        }))],
+    );
+    let db = open_with_bot(&cfg, &db_path);
+    let mut session = session_for(&cfg, db);
+    let now = now_secs();
+
+    let control = |action: &str, at: &str| Envelope {
+        v: PROTOCOL_VERSION,
+        msg_type: MessageType::WakeControl,
+        id: format!("ctl-{action}-{at}"),
+        ts: "2026-12-23T01:00:00Z".into(),
+        node_id: NODE_ID.into(),
+        bot_id: Some("bot-1".into()),
+        session_id: None,
+        seq: None,
+        ack: false,
+        idempotency_key: None,
+        data: json!({"botId": "bot-1", "action": action, "reason": "测试暂停"}),
+    };
+
+    session
+        .apply_frame(&control("pause", "1"), now)
+        .expect("pause frame");
+    assert_eq!(session.stats().wake_controls, 1);
+    assert!(session.db().bot_paused_at("bot-1").unwrap().is_some());
+
+    let mut prompt = fixture("turn_prompt.json");
+    prompt.idempotency_key = Some("bot-1:s-1:evt-ctl-1".into());
+    prompt.data["idempotencyKey"] = json!("bot-1:s-1:evt-ctl-1");
+    prompt.data["trigger"] = json!("event");
+    prompt.data["eventId"] = json!("evt-ctl-1");
+    prompt.data["text"] = json!("处理事件 evt-ctl-1");
+    session
+        .apply_frame(&prompt, now + 1)
+        .expect("event prompt while paused");
+    assert_eq!(session.stats().prompt_queued, 1);
+    assert_eq!(session.stats().prompts_accepted, 0);
+    assert_eq!(mock.request_count(), 0, "暂停期间不调模型");
+    let pending = session
+        .db()
+        .list_wake_queue("bot-1", Some("pending"), 10)
+        .expect("queue");
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].event_id.as_deref(), Some("evt-ctl-1"));
+
+    session
+        .apply_frame(&control("resume", "2"), now + 2)
+        .expect("resume frame");
+    assert_eq!(session.stats().wake_controls, 2);
+    assert!(session.db().bot_paused_at("bot-1").unwrap().is_none());
+    cleanup(&db_path);
+}

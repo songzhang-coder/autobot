@@ -43,6 +43,12 @@ type Config struct {
 	DesktopIdleStopHours int
 	// V2Node 是否启用 v2-node 控制面（WS_V2_NODE=1；默认关闭，不注册 /ws/v2/node）。
 	V2Node bool
+	// V2Webhook 是否启用签名 webhook 入口（WS_V2_WEBHOOK=1；默认关闭，不注册 /api/v2/webhooks）。
+	V2Webhook bool
+	// V2WebhookWindowSec 时间戳允许偏差秒（WS_V2_WEBHOOK_WINDOW_SEC，默认 300）。
+	V2WebhookWindowSec int
+	// V2WebhookRatePerMin 每 bot 每分钟请求上限（WS_V2_WEBHOOK_RATE_PER_MIN，默认 30）。
+	V2WebhookRatePerMin int
 	// V2NodeHeartbeatSec v2-node 心跳间隔秒（WS_NODE_HEARTBEAT_SEC，默认 20）。
 	V2NodeHeartbeatSec int
 	// V2NodeLeaseSec bot 分配租约时长秒（WS_NODE_LEASE_SEC，默认 90；仅测试/隔离环境缩短用）。
@@ -125,6 +131,9 @@ func Load() Config {
 		PluginPort:                parsePort(os.Getenv("WS_PLUGIN_PORT"), 0),
 		DesktopIdleStopHours:      parseNonNegativeInt(os.Getenv("AUTOAI_DESKTOP_IDLE_STOP_HOURS"), 12),
 		V2Node:                    isTruthy(os.Getenv("WS_V2_NODE")),
+		V2Webhook:                 isTruthy(os.Getenv("WS_V2_WEBHOOK")),
+		V2WebhookWindowSec:        parseNonNegativeInt(os.Getenv("WS_V2_WEBHOOK_WINDOW_SEC"), 300),
+		V2WebhookRatePerMin:       parseNonNegativeInt(os.Getenv("WS_V2_WEBHOOK_RATE_PER_MIN"), 30),
 		V2NodeHeartbeatSec:        parseNonNegativeInt(os.Getenv("WS_NODE_HEARTBEAT_SEC"), 20),
 		V2NodeLeaseSec:            parseNonNegativeInt(os.Getenv("WS_NODE_LEASE_SEC"), 90),
 		V2NodeRateLimitPerSec:     parseNonNegativeInt(os.Getenv("WS_NODE_RATE_LIMIT_PER_SEC"), 50),

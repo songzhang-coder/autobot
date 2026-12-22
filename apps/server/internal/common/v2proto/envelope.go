@@ -39,6 +39,7 @@ const (
 	MsgProviderRevoke     MessageType = "provider.revoke"
 	MsgTurnPrompt         MessageType = "turn.prompt"
 	MsgTurnCancel         MessageType = "turn.cancel"
+	MsgWakeControl        MessageType = "wake.control"
 	MsgPermissionResponse MessageType = "permission.response"
 	MsgTurnEvent          MessageType = "turn.event"
 	MsgPermissionRequest  MessageType = "permission.request"
@@ -64,6 +65,7 @@ var knownTypes = map[MessageType]bool{
 	MsgProviderRevoke:     true,
 	MsgTurnPrompt:         true,
 	MsgTurnCancel:         true,
+	MsgWakeControl:        true,
 	MsgPermissionResponse: true,
 	MsgTurnEvent:          true,
 	MsgPermissionRequest:  true,
