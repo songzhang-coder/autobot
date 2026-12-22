@@ -5,6 +5,28 @@
 
 ## 未发布（v2 分支累积，下次 alpha 发布时归并）
 
+### M5.6 / S8 默认值翻转与灰度
+
+- **开关**（`apps/server/internal/common/features/features.go`）：新增 `BotHost()` 读 `WS_BOT_HOST`
+  （`gateway|runtime`），默认 `gateway`；非法值回退 `gateway` 并 warn 一次（中文）。
+- **灰度**（新 `apps/server/internal/nodes/gray.go`）：`ShouldRouteToRuntime(botID, userID)` 按
+  `sha256(botID) 前 8 字节 % 100` 稳定分桶 + `WS_V2_GRAY_BOTS` / `WS_V2_GRAY_USERS` 白名单
+  （用户只做白名单）；percent 越界/非法值 clamp 并 warn；`BotBucket()` 可单测。
+- **接线**（`apps/server/internal/channel`）：IM / 渠道 ingress 的 relay 判定（未命中回落本地，
+  不写 `v2_channel_messages`/`node_outbox`）、本地 `ExecutePrompt` 的 wake/dream/web 触发走
+  `turn.prompt`（trigger=`wake|dream|web`）；命中 runtime 且 bot 已绑节点时网关不再跑常驻 bot 生命周期
+  （`botEternalEligible=false`），避免同一 bot 双跑；节点侧仍靠 M4 租约 + `configVersion` 兜底。
+- **回滚**：新 `scripts/v2-gray-rollback.sh`（`--env-file` 必填；`--assert` 断言 env 值、旧路径
+  `/healthz`、`session_events` 计数不回退、RTO < 60s，可 `--restart-cmd` 重启）。
+- **文档**：`docs/v2.md` 新增 §23（默认值、灰度维度与判定顺序、观察窗口 48h/7 天、回滚流程、
+  S8-D3 不双写口径）。
+- **测试**：`features_test.go` 的 `TestBotHostSwitch`、`gray_test.go` 的 `TestGrayRouting`（分桶边界、
+  白/名单、非法值）、`v2_route_test.go` 新增 5 个通道层用例（默认回落、0% 回落、bot 白名单、
+  wake 触发走节点、gateway host 保持本地）；`scripts/v2-node-e2e.sh` 补 M5.6 断言
+  （默认值 / 分桶边界 / bot 白名单 / 非法值 / 回滚脚本含 RTO 与计数断言）。
+- **未做**：双写（S8-D3 明确不做）、按用户分桶、灰度名单持久化（纯环境变量、零迁移）、
+  v2 切 main 默认值（门槛写在 §23，本切片不动 main）。
+
 ### M5.5 / S7 老数据迁移（PG → runtime 本地 SQLite）
 
 - **导出**（新 `scripts/v2-export-from-pg.sh`）：`--dsn/--out [--bot]`，全程

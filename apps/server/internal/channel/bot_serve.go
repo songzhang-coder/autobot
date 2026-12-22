@@ -13,6 +13,7 @@ import (
 	"autoai/agent/internal/common/app"
 	"autoai/agent/internal/desktop"
 	"autoai/agent/internal/kernel"
+	"autoai/agent/internal/nodes"
 	"autoai/agent/internal/runner"
 
 	"github.com/google/uuid"
@@ -84,6 +85,13 @@ func (m *Manager) botEternalEligible(ctx context.Context, userID, sessionID stri
 	}
 	if bot.FastMode {
 		return false
+	}
+	// M5.6 / S8：命中 runtime 执行后端的助手不再起本地 BotServe，避免与节点双跑；
+	// 其 wake/dream 由 ExecutePrompt 的 runtime 分流统一接管。
+	if m.nodeBridge != nil && strings.TrimSpace(bot.ID) != "" && nodes.ShouldRouteToRuntime(bot.ID, userID) {
+		if nodeID, ownerErr := m.store.BotOwnerNodeID(ctx, bot.ID); ownerErr == nil && strings.TrimSpace(nodeID) != "" {
+			return false
+		}
 	}
 	env, err := m.sessionOverrideEnv(ctx, userID, sessionID)
 	if err != nil {

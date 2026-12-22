@@ -14,6 +14,7 @@ import (
 	"autoai/agent/internal/common/wsx"
 	"autoai/agent/internal/desktop"
 	"autoai/agent/internal/kernel"
+	"autoai/agent/internal/nodes"
 
 	"github.com/google/uuid"
 )
@@ -93,14 +94,15 @@ func (m *Manager) HandleSessionMessage(ctx context.Context, sessionID, channel s
 		channel = app.ChannelWeb
 	}
 	// v2 节点路由（M4.2）：会话归属 owner_node_id 非空的 bot 时，prompt 直接发到节点；
-	// 其余会话（含本地 bot）完全保持既有 backend 路径。
+	// M5.6 / S8 起受 WS_BOT_HOST（默认 gateway）与灰度约束：未命中时显式回落既有 backend，
+	// 且不向节点发 turn.prompt（同一 bot 不双跑）。
 	if isPrompt && m.nodeBridge != nil {
 		route, routeErr := m.nodeBridge.RouteNodeSession(ctx, session.UserID, sessionID)
 		if routeErr != nil {
 			_ = m.pushNodeSessionError(sessionID, session.UserID, "v2_route_failed", "读取节点路由失败，请稍后重试")
 			return routeErr
 		}
-		if route.Managed {
+		if route.Managed && nodes.ShouldRouteToRuntime(route.BotID, session.UserID) {
 			return m.handleV2Prompt(ctx, session.UserID, sessionID, channel, payload, route)
 		}
 	}
@@ -245,6 +247,10 @@ func (m *Manager) ExecutePrompt(ctx context.Context, job PromptJob, payload []by
 	}
 	if strings.TrimSpace(job.UserID) == "" {
 		return errors.New("userId is required")
+	}
+	// M5.6 / S8：wake / dream / 计划续跑等不经过通道消息的入口，命中灰度时由 runtime 接管。
+	if handled, err := m.executePromptOnRuntimeHost(ctx, job, sessionID); handled {
+		return err
 	}
 	startGen := m.currentUserStopGen(sessionID)
 	// 先加载会话/runner，此时还没调模型；细节经 withTurnProgress 推到状态行。

@@ -644,6 +644,11 @@ start_gateway() { # start_gateway <port> <v2node 1|0> <log> [extra env=value ...
     WS_LOCAL_LOGIN=1 AUTOBOT_SECRET_KEY="$SECRET_KEY" WS_CLOUD_DESKTOP=0)
   if [ "$v2" = "1" ]; then
     common+=("WS_V2_NODE=1")
+    # M5.6 / S8：v2 节点网关默认按「全量 runtime」注入灰度环境，保持既有 relay 断言口径；
+    # 需要验证默认值/灰度分档时用 `E2E_GRAY_ENV=off start_gateway ...` 关闭注入。
+    if [ "${E2E_GRAY_ENV:-on}" = "on" ]; then
+      common+=("WS_BOT_HOST=runtime" "WS_V2_GRAY_PERCENT=100" "WS_V2_GRAY_BOTS=" "WS_V2_GRAY_USERS=")
+    fi
   fi
   "${common[@]}" "$@" "$SERVER_BIN" >> "$logfile" 2>&1 &
   STARTED_PID=$!
@@ -3641,6 +3646,137 @@ else:
 PY
 )"
 check "M5.5 导入失败已整体回滚（bots=0/sessions=0/messages=0）" test "$M55_RB_COUNTS" = "0,0,0"
+
+# ---------- 11.6b M5.6 / S8 默认值翻转与灰度（WS_BOT_HOST + 分桶/白名单 + 回滚脚本） ----------
+M56_DIR="$WORK/m56"
+M56_CHECKS="$EVIDENCE_DIR/checks"
+mkdir -p "$M56_DIR"
+M56_BOT="bot-e2e"
+M56_SID="sess-e2e-1"
+M56_PORT="${E2E_M56_PORT_BASE:-18088}"
+# 与 apps/server/internal/nodes/gray.go 的 BotBucket 同口径：sha256(botID) 前 8 字节大端 % 100。
+M56_BUCKET="$(python3 - "$M56_BOT" <<'PY'
+import hashlib, sys
+print(int.from_bytes(hashlib.sha256(sys.argv[1].encode()).digest()[:8], "big") % 100)
+PY
+)"
+check "M5.6 bot-e2e 稳定分桶=64（SHA256 前 8 字节大端 % 100）" test "$M56_BUCKET" = "64"
+
+m56_key() { printf 'im:web:%s:%s' "$M56_BOT" "$1"; }
+m56_row_status() { pg_sql "SELECT status FROM agent.v2_channel_messages WHERE channel_message_id='web:$1'"; }
+m56_outbox_count() { pg_sql "SELECT count(*) FROM agent.node_outbox WHERE idempotency_key='$(m56_key "$1")'"; }
+m56_outbox_trigger() { pg_sql "SELECT payload_json::jsonb->>'trigger' FROM agent.node_outbox WHERE idempotency_key='$(m56_key "$1")'"; }
+m56_start() { # m56_start <port> <log> [env=value ...]：默认不注入灰度环境，由调用方显式指定
+  local port="$1" logfile="$2"; shift 2
+  if port_closed "$port"; then ok "M5.6 端口 $port 空闲"; else bad "M5.6 端口 $port 被占用"; fi
+  # 回落本地路径需要一个可用模型（mock LLM）；否则本地 EnqueuePrompt 会以「未配置模型」报错，无法验证回落。
+  local llm_key; llm_key="$(cat "$WORK/secrets/provider.key")"
+  E2E_GRAY_ENV=off start_gateway "$port" 1 "$logfile" \
+    LLM_PROVIDER=openai LLM_MODEL=e2e-mock-model LLM_BASE_URL="$MOCK_URL" LLM_API_KEY="$llm_key" "$@"
+  M56_PID="$STARTED_PID"
+  if wait_for 30 gateway_healthz "$port"; then ok "M5.6 灰度网关 $port 已启动"; else bad "M5.6 灰度网关 $port 未就绪"; fi
+  check "M5.6 灰度网关 $port 本地登录可用" login_gateway "$port"
+}
+m56_stop() { # m56_stop <port> <pid>
+  kill_pid "$2"
+  if wait_for 15 port_closed "$1"; then ok "M5.6 灰度网关 $1 已停止并释放端口"; else bad "M5.6 灰度网关 $1 未释放端口"; fi
+}
+m56_ingress() { # m56_ingress <port> <tag>
+  local port="$1" tag="$2"
+  printf '{"channel":"web","botId":"%s","sessionId":"%s","text":"hello e2e marker m56 %s","attrs":{"messageId":"%s"}}' \
+    "$M56_BOT" "$M56_SID" "$tag" "$tag" > "$M56_DIR/req-$tag.json"
+  gw_api "$port" POST /api/channel/ingress "$M56_DIR/req-$tag.json" > "$M56_DIR/resp-$tag.json"
+  cp "$M56_DIR/resp-$tag.json" "$M56_CHECKS/resp-$tag.json"
+}
+# 回落本地：响应绝不是 relay 幂等键。本地路径在本隔离网关里可能成功（runId=uuid 或空）也可能报本地错误
+#（如「设备未在线」「未配置模型」），但都不会写 v2_channel_messages / node_outbox（由 m56_no_row 断言兜底）。
+m56_local_fallback() { jq -e --arg k "$(m56_key "$2")" '((.data.runId // "") != $k) and ((.ok == true) or ((.message // "") | test("设备未在线|未配置模型")))' "$1" >/dev/null; }
+m56_relayed() { jq -e --arg k "$(m56_key "$2")" '.ok == true and .data.runId == $k' "$1" >/dev/null; }
+m56_no_row() { test -z "$(m56_row_status "$1")" && test "$(m56_outbox_count "$1")" = "0"; }
+
+# A. 默认值：不设 WS_BOT_HOST → gateway；IM 入站回落既有本地路径，不向节点发 turn.prompt。
+M56_LOG_A="$EVIDENCE_DIR/gateway-m56-default.log"
+: > "$M56_LOG_A"
+m56_start "$M56_PORT" "$M56_LOG_A"
+m56_ingress "$M56_PORT" m56-default-1
+check "M5.6 默认 host=gateway：ingress 返回 ok 且 runId 非 relay 幂等键（回落本地）" m56_local_fallback "$M56_DIR/resp-m56-default-1.json" m56-default-1
+check "M5.6 默认 host=gateway：未写 v2_channel_messages / 无 turn.prompt（不打扰节点）" m56_no_row m56-default-1
+check "M5.6 默认 host=gateway：日志无 WS_BOT_HOST 非法告警" bash -c '! grep -q "WS_BOT_HOST 取值非法" "$0"' "$M56_LOG_A"
+m56_stop "$M56_PORT" "$M56_PID"
+
+# B. 分桶边界下侧：runtime + percent=64（bucket=64 不命中）→ 仍回落本地。
+((M56_PORT += 1))
+M56_LOG_B="$EVIDENCE_DIR/gateway-m56-bucket-miss.log"
+: > "$M56_LOG_B"
+m56_start "$M56_PORT" "$M56_LOG_B" WS_BOT_HOST=runtime "WS_V2_GRAY_PERCENT=$M56_BUCKET"
+m56_ingress "$M56_PORT" m56-bucket-miss-1
+check "M5.6 runtime+percent=64（bucket=64 不命中）：ingress 回落本地" m56_local_fallback "$M56_DIR/resp-m56-bucket-miss-1.json" m56-bucket-miss-1
+check "M5.6 分桶下侧：未写 v2_channel_messages / 无 turn.prompt" m56_no_row m56-bucket-miss-1
+m56_stop "$M56_PORT" "$M56_PID"
+
+# C. 分桶边界上侧：runtime + percent=65（bucket=64 命中）→ 转节点（节点未连此实例时入 outbox 待补发）。
+((M56_PORT += 1))
+M56_LOG_C="$EVIDENCE_DIR/gateway-m56-bucket-hit.log"
+: > "$M56_LOG_C"
+m56_start "$M56_PORT" "$M56_LOG_C" WS_BOT_HOST=runtime "WS_V2_GRAY_PERCENT=$((M56_BUCKET + 1))"
+m56_ingress "$M56_PORT" m56-bucket-hit-1
+check "M5.6 runtime+percent=65（bucket=64 命中）：ingress 返回 relay 幂等键" m56_relayed "$M56_DIR/resp-m56-bucket-hit-1.json" m56-bucket-hit-1
+check "M5.6 分桶命中：v2_channel_messages(in) status=accepted" test "$(m56_row_status m56-bucket-hit-1)" = "accepted"
+check "M5.6 分桶命中：node_outbox 有 1 条 trigger=channel 的 turn.prompt" test "$(m56_outbox_count m56-bucket-hit-1)|$(m56_outbox_trigger m56-bucket-hit-1)" = "1|channel"
+m56_stop "$M56_PORT" "$M56_PID"
+
+# D. bot 白名单：percent=0 但 WS_V2_GRAY_BOTS 命中 → 转节点；用户白名单只在命中时生效（单测覆盖）。
+((M56_PORT += 1))
+M56_LOG_D="$EVIDENCE_DIR/gateway-m56-bot-whitelist.log"
+: > "$M56_LOG_D"
+m56_start "$M56_PORT" "$M56_LOG_D" WS_BOT_HOST=runtime WS_V2_GRAY_PERCENT=0 "WS_V2_GRAY_BOTS=bot-other, $M56_BOT"
+m56_ingress "$M56_PORT" m56-bot-whitelist-1
+check "M5.6 percent=0 + bot 白名单命中：ingress 返回 relay 幂等键" m56_relayed "$M56_DIR/resp-m56-bot-whitelist-1.json" m56-bot-whitelist-1
+check "M5.6 bot 白名单命中：outbox 1 条 trigger=channel" test "$(m56_outbox_count m56-bot-whitelist-1)|$(m56_outbox_trigger m56-bot-whitelist-1)" = "1|channel"
+m56_stop "$M56_PORT" "$M56_PID"
+
+# E. 非法 WS_BOT_HOST → 回退 gateway（warn 一次）并回落本地路径。
+((M56_PORT += 1))
+M56_LOG_E="$EVIDENCE_DIR/gateway-m56-invalid-host.log"
+: > "$M56_LOG_E"
+m56_start "$M56_PORT" "$M56_LOG_E" WS_BOT_HOST=runtime-typo WS_V2_GRAY_PERCENT=100
+m56_ingress "$M56_PORT" m56-invalid-host-1
+check "M5.6 非法 WS_BOT_HOST=runtime-typo：回退 gateway 并回落本地" m56_local_fallback "$M56_DIR/resp-m56-invalid-host-1.json" m56-invalid-host-1
+check "M5.6 非法 WS_BOT_HOST：未写 v2_channel_messages / 无 turn.prompt" m56_no_row m56-invalid-host-1
+check "M5.6 非法 WS_BOT_HOST：启动日志含中文告警（取值非法，回退 gateway）" grep -q "WS_BOT_HOST 取值非法" "$M56_LOG_E"
+m56_stop "$M56_PORT" "$M56_PID"
+
+# F. 回滚脚本：拨回 gateway + --assert（文件值 / 旧路径 healthz / session_events 计数不回退 / RTO<60s）。
+M56_ENV="$M56_DIR/gateway-gray.env"
+printf 'WS_BOT_HOST=runtime\nWS_V2_GRAY_PERCENT=100\nWS_V2_GRAY_BOTS=bot-other\nWS_V2_GRAY_USERS=user-other\nWS_LISTEN=127.0.0.1\n' > "$M56_ENV"
+chmod 600 "$M56_ENV"
+M56_RB_LOG="$M56_DIR/rollback-1.txt"
+if PSQL="$PG_BIN/psql" bash "$REPO_ROOT/scripts/v2-gray-rollback.sh" --env-file "$M56_ENV" --assert \
+  --base-url "http://127.0.0.1:$GW_PORT" --db-url "$DB_URL" > "$M56_RB_LOG" 2>&1; then
+  ok "M5.6 回滚脚本 --assert 退出码 0（旧路径 healthz + session_events 计数断言）"
+else
+  bad "M5.6 回滚脚本 --assert 失败（见 checks/m56-rollback-1.txt）"
+fi
+cp "$M56_RB_LOG" "$M56_CHECKS/m56-rollback-1.txt"
+check "M5.6 回滚后环境文件：WS_BOT_HOST=gateway 且灰度百分比/白名单清零" bash -c \
+  'grep -qE "^WS_BOT_HOST=gateway$" "$0" && grep -qE "^WS_V2_GRAY_PERCENT=0$" "$0" && grep -qE "^WS_V2_GRAY_BOTS=$" "$0" && grep -qE "^WS_V2_GRAY_USERS=$" "$0"' "$M56_ENV"
+check "M5.6 回滚断言逐项 PASS（RTO 与计数未回退，无 FAIL 行）" bash -c \
+  'grep -q "^PASS RTO " "$0" && grep -q "^PASS session_events 计数未回退" "$0" && ! grep -q "^FAIL " "$0"' "$M56_RB_LOG"
+M56_RTO_S="$(sed -n 's/^RTO=\([0-9]\+\)s$/\1/p' "$M56_RB_LOG" | tail -1)"
+check "M5.6 回滚 RTO=${M56_RTO_S}s < 60s" bash -c '[ -n "$0" ] && [ "$0" -lt 60 ]' "$M56_RTO_S"
+check "M5.6 回滚前配置已备份（<env>.bak.<ts>）" bash -c 'ls "$0".bak.* >/dev/null 2>&1' "$M56_ENV"
+if PSQL="$PG_BIN/psql" bash "$REPO_ROOT/scripts/v2-gray-rollback.sh" --env-file "$M56_ENV" --assert \
+  --base-url "http://127.0.0.1:$GW_PORT" --db-url "$DB_URL" > "$M56_DIR/rollback-2.txt" 2>&1; then
+  ok "M5.6 回滚脚本可重复执行（幂等，退出码 0）"
+else
+  bad "M5.6 回滚脚本二次执行失败（见 m56/rollback-2.txt）"
+fi
+check "M5.6 回滚后环境文件无重复键（WS_BOT_HOST 仅 1 行）" test "$(grep -cE '^WS_BOT_HOST=' "$M56_ENV")" = "1"
+bash "$REPO_ROOT/scripts/v2-gray-rollback.sh" > "$M56_DIR/rollback-nofile.txt" 2>&1
+M56_NOFILE_RC=$?
+check "M5.6 回滚脚本缺 --env-file：退出码 2 + 中文报错" bash -c \
+  '[ "$1" = "2" ] && grep -q "需要 --env-file" "$2"' bash "$M56_NOFILE_RC" "$M56_DIR/rollback-nofile.txt"
+cp "$M56_DIR/rollback-nofile.txt" "$M56_CHECKS/m56-rollback-nofile.txt"
 
 # ---------- 13. 证据目录凭据扫描（0 命中真凭据与 vendor-prefix 字面量） ----------
 python3 - "$EVIDENCE_DIR" "$WORK/secrets" > "$EVIDENCE_DIR/checks/evidence-secret-scan.txt" <<'PY'

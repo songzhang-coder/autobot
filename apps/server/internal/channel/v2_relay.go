@@ -53,6 +53,10 @@ func (m *IngressModule) relayIngress(ctx context.Context, userID, sessionID, cha
 	if botID == "" {
 		return false, "", nil
 	}
+	// M5.6 / S8：host=gateway 或未命中灰度时，IM 入站也回落既有本地路径，不向节点发 turn.prompt。
+	if !nodes.ShouldRouteToRuntime(botID, userID) {
+		return false, "", nil
+	}
 	nodeID, err := m.ctx.Store.BotOwnerNodeID(ctx, botID)
 	if err != nil {
 		return false, "", err
