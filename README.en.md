@@ -70,6 +70,8 @@ cd autobot
 
 The script checks dependencies (bun / go / PostgreSQL), creates `.env` (existing files are kept), starts a script-managed local dev PostgreSQL, builds what is missing, starts the gateway in the background, and prints the URL, local login and model setup steps. Use `--dry-run` to preview actions, `--no-runtime` to skip the runtime artifact build, or `--help` for all options. It only manages the processes it starts (PID/log under `.autobot/`).
 
+You only need `autoai-runtime` when you want to "Add this machine": without Rust (cargo) the script **does not fail** — it skips the runtime build and prints the verified commands to download `autoai-runtime-<os>-<arch>` plus its `.json` from GitHub Releases (see the [5-minute quickstart](docs/quickstart.en.md#no-rust-cargo-you-can-still-start)).
+
 ### Manual setup (advanced)
 
 For manual control over PostgreSQL and builds, follow the steps below:

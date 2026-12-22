@@ -27,6 +27,35 @@ The script checks dependencies, creates `.env` (keeps an existing one), starts a
 
 > The script only manages the processes it starts (PID/log under `.autobot/`) and never stops other services. **Do not** run install scripts that restart an existing runtime on a shared machine.
 
+#### No Rust (cargo)? You can still start
+
+If `cargo` is not on `PATH`, `quickstart.sh` **does not fail**: it skips the `autoai-runtime` build (the gateway and web workbench still come up) and prints copy-paste commands to download the prebuilt runtime (binary + matching `.json`) from GitHub Releases together with the SHA256 check. Only "Add this machine" needs a runtime, so you can start the gateway first and add the runtime later.
+
+```bash
+# Start gateway + web first (the script takes this path automatically when cargo is missing)
+./scripts/quickstart.sh
+
+# Or skip the runtime build explicitly
+./scripts/quickstart.sh --no-runtime
+
+# Add the runtime later: download both files for the same version as the gateway
+# (version = "version" in the repo's package.json)
+VER=2.0.0-alpha.2
+BASE="https://github.com/songzhang-coder/autobot/releases/download/v${VER}"
+mkdir -p .ws-agents/runtime-artifacts && cd .ws-agents/runtime-artifacts
+curl -fsSLO "${BASE}/autoai-runtime-linux-x64"
+curl -fsSLO "${BASE}/autoai-runtime-linux-x64.json"
+
+# Verify (use `shasum -a 256` on macOS)
+exp=$(sed -n 's/.*"sha256" *: *"\([0-9a-f]*\)".*//p' autoai-runtime-linux-x64.json)
+got=$(sha256sum autoai-runtime-linux-x64 | awk '{print $1}')
+[ "$exp" = "$got" ] && echo 'SHA256 OK'
+chmod +x autoai-runtime-linux-x64
+./autoai-runtime-linux-x64 --version   # smoke check
+```
+
+> If that release does not ship the runtime assets (`v2.0.0-alpha.N` currently carries only server / web / `SHA256SUMS.txt`), the `curl` above returns 404: install Rust 1.96+ and rerun `./scripts/quickstart.sh` to build locally, or start with `--no-runtime` and use a runtime from another machine / an SSH environment. Without a runtime, "Add this machine" returns 404 by design; the gateway itself is still usable.
+
 ### Option B: Docker Compose
 
 ```bash

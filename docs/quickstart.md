@@ -27,6 +27,34 @@ cd autobot
 
 > 脚本只管理自己启动的进程（PID / 日志在 `.autobot/`），不会停止或修改其它服务。**不要**在共享机器上执行会停掉既有 runtime 的安装脚本。
 
+#### 没有 Rust（cargo）也能先跑
+
+`quickstart.sh` 在 PATH 里找不到 `cargo` 时**不会直接报错退出**：它会跳过 `autoai-runtime` 构建（网关与 Web 工作台照常起来），并打印从 GitHub Release 下载预编译 runtime 的两文件命令与 SHA256 校验命令。只有「添加本机」需要 runtime，所以先跑通网关、之后再补 runtime 也来得及。
+
+```bash
+# 网关与 Web 先跑起来（没有 cargo 时脚本会自己走到这一步）
+./scripts/quickstart.sh
+
+# 或显式跳过 runtime 构建
+./scripts/quickstart.sh --no-runtime
+
+# 稍后补 runtime：下载与当前网关同版本的两文件（版本取仓库 package.json 的 version）
+VER=2.0.0-alpha.2
+BASE="https://github.com/songzhang-coder/autobot/releases/download/v${VER}"
+mkdir -p .ws-agents/runtime-artifacts && cd .ws-agents/runtime-artifacts
+curl -fsSLO "${BASE}/autoai-runtime-linux-x64"
+curl -fsSLO "${BASE}/autoai-runtime-linux-x64.json"
+
+# 校验（macOS 用 shasum -a 256）
+exp=$(sed -n 's/.*"sha256" *: *"\([0-9a-f]*\)".*//p' autoai-runtime-linux-x64.json)
+got=$(sha256sum autoai-runtime-linux-x64 | awk '{print $1}')
+[ "$exp" = "$got" ] && echo 'SHA256 OK'
+chmod +x autoai-runtime-linux-x64
+./autoai-runtime-linux-x64 --version   # 验证可执行
+```
+
+> 该版本 Release 若未附带 runtime 资产（`v2.0.0-alpha.N` 目前只带 server / web / `SHA256SUMS.txt`），上面的 `curl` 会 404：此时安装 Rust 1.96+ 后重跑 `./scripts/quickstart.sh` 本机编译，或先 `--no-runtime` 在「添加环境」里用另一台机器 / SSH 环境。没有 runtime 时「添加本机」会 404，这是预期行为，不代表网关不可用。
+
 ### 方式 B：Docker Compose
 
 ```bash
