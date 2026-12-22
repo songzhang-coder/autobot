@@ -113,7 +113,7 @@ daemon 持锁运行中也可读（WAL 模式）。
 - 可执行文件名是 `autoai-runtime.exe`；命令、输出与退出码与 Unix 一致。
 - 单进程锁在 Windows 用 `LockFileEx`，进程退出由内核自动释放；崩溃/断电残留的 `.lock` 文件**不阻塞**下次启动（R24 修复，Unix `flock` 语义相同）。`--v2-status` 的 `lockPresent` 与 doctor 的 `lock` 项只判断 `<dbPath>.lock` 文件是否存在，不表示「锁被持有」。
 - `tokenFile` 在 Windows 不校验 `0600` 位（由 ACL 控制）；`--v2-doctor` 的 `workspace` 与 `credentialExpiry` detail 会带 `windows: 文件权限由 ACL 控制，0600 校验 skipped` / `windows LockFileEx：进程退出自动释放，残留 .lock 文件不阻塞下次启动`，这是平台说明，不是 FAIL。
-- `curl` 用 `curl.exe` 由 PATH 解析（Windows 10+ 自带）；`--v2-doctor` 的 `curl` 项判定与 Unix 相同。
+- `curl` 用 `curl.exe` 由 PATH 解析（Windows 10+ 自带）；`--v2-doctor` 的 `curl` 项判定与 Unix 相同。注意 Windows 的 CreateProcess 会搜索 `System32` 等系统目录，清空 `PATH` 不能隐藏系统自带 `curl.exe`（对应「PATH 移除 curl → FAIL」用例仅 Unix 断言）。
 - 可执行文件查找（`exec` 工具 / 沙箱 plan）在 Windows 按 `PATHEXT`（缺省 `.COM;.EXE;.BAT;.CMD`）补全扩展名，无扩展名文件不视为可执行；Unix 仍按 `0o111` 权限位。
 - 写 0600 的辅助动作（例如 curl 配置临时文件 chmod）在 Windows 跳过；`nv1:` 密文仍只落本地 DB，日志/审计不出现明文。
 - CI 覆盖见 [`v2-node.md`](v2-node.md) §4.1：Windows job 跑编译 + 全量测试 + CLI 冒烟；依赖临时 PostgreSQL 的 e2e / chaos 脚本不在 Windows 执行。
