@@ -20,6 +20,8 @@ use crate::v2bot::protocol::Envelope;
 use crate::v2bot::turn::{self, EventLog, EVENT_TURN_TERMINAL, KIND_TERMINAL};
 use crate::v2bot::{now_secs, V2Result};
 
+use super::permission::PermissionGate;
+
 /// `turn.prompt.data.text` 的最大字节数（与网关侧 64 KiB 上限一致）。
 pub const MAX_PROMPT_BYTES: usize = 64 * 1024;
 
@@ -175,6 +177,7 @@ pub fn handle_turn_prompt(
     cfg: &V2BotConfig,
     node_token: &str,
     active: &ActiveRuns,
+    gate: Option<Arc<PermissionGate>>,
     env: &Envelope,
     now: i64,
 ) -> V2Result<PromptOutcome> {
@@ -245,6 +248,7 @@ pub fn handle_turn_prompt(
         let cancel2 = Arc::clone(&cancel);
         let req_session2 = requested_session.clone();
         let text2 = text.clone();
+        let gate2 = gate.clone();
         let spawned = std::thread::Builder::new()
             .name("v2-node-turn".to_string())
             .spawn(move || {
@@ -259,6 +263,7 @@ pub fn handle_turn_prompt(
                         &key2,
                         &run_id2,
                         &cancel2,
+                        gate2.as_deref(),
                     );
                     persist_events(&tdb, &bot_id2, &session_id2, &execution, now_secs())
                 });
@@ -290,6 +295,7 @@ pub fn handle_turn_prompt(
             &key,
             &run_id,
             &cancel,
+            gate.as_deref(),
         );
         persist_events(db, &bot_id, &session_id, &execution, now_secs())?;
         if let Ok(mut map) = active.lock() {

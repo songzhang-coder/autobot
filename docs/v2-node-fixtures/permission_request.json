@@ -13,6 +13,8 @@
       "echo",
       "hi"
     ],
-    "reason": "exec disabled"
+    "reason": "ask policy requires browser confirmation",
+    "expiresAt": "2026-12-21T15:01:00Z",
+    "runId": "gw-run-fixture-1"
   }
 }

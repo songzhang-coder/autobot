@@ -377,6 +377,10 @@ func (m *Module) readLoop(wc *wsConn, nodeID string) {
 			if _, err := m.ReclaimExpiredLeases(ctx); err != nil && m.ctx != nil && m.ctx.Logger != nil {
 				m.ctx.Logger.Warn("reclaim expired bot leases failed", "error", err)
 			}
+			// M4.4：心跳顺带扫描过期权限请求（超时一律 deny 并回 permission.response）。
+			if _, err := m.ExpireNodePermissions(ctx, time.Now().UTC()); err != nil && m.ctx != nil && m.ctx.Logger != nil {
+				m.ctx.Logger.Warn("expire node permissions failed", "error", err)
+			}
 			cancel()
 		case v2proto.MsgPing:
 			data := map[string]any{}
@@ -436,12 +440,19 @@ func (m *Module) readLoop(wc *wsConn, nodeID string) {
 				}
 			}
 		case v2proto.MsgPermissionResponse:
+			// L9 方向：permission.response 是 gw→runtime，runtime 入站误发只审计。
 			ctx, cancel := dbCtx()
-			m.handlePermissionResponse(ctx, nodeID, env)
+			m.handlePermissionResponseFrame(ctx, nodeID, env)
 			cancel()
 		case v2proto.MsgPermissionRequest:
+			// L9 方向：permission.request 是 runtime→gw；落库 + 推浏览器确认（无浏览器立即 deny）。
 			ctx, cancel := dbCtx()
-			m.handlePermissionRequest(ctx, nodeID, env)
+			if err := m.handlePermissionRequestFrame(ctx, nodeID, env); err != nil {
+				if m.ctx != nil && m.ctx.Logger != nil {
+					m.ctx.Logger.Warn("v2 permission.request rejected", "nodeId", nodeID, "error", err)
+				}
+				m.sendReject(wc, nodeID, "invalid_permission_request", err.Error(), nil)
+			}
 			cancel()
 		default:
 			// 未知/后续切片帧忽略（前向兼容）。

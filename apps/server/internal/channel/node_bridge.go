@@ -10,6 +10,8 @@ import (
 	"autoai/agent/internal/common/app"
 	"autoai/agent/internal/common/wsx"
 	"autoai/agent/internal/nodes"
+
+	"github.com/google/uuid"
 )
 
 // v2PromptMaxBytes 与节点调试端点的 text 上限一致（64 KiB）。
@@ -22,6 +24,8 @@ type NodeBridge interface {
 	PromptNodeBot(ctx context.Context, nodeID, botID, sessionID, text, idempotencyKey string) (nodes.PromptNodeResult, error)
 	CancelNodeBot(ctx context.Context, botID, sessionID, runID string) (nodes.CancelResult, error)
 	ActiveNodeRun(ctx context.Context, botID, sessionID string) (string, bool, error)
+	// RespondNodePermission 处理浏览器 permission.response：命中 v2 待决时回节点并返回 true。
+	RespondNodePermission(ctx context.Context, ownerUserID, sessionID, requestID, behavior string) (bool, error)
 }
 
 // SetNodeBridge 组装期注入 v2 节点桥。
@@ -68,6 +72,73 @@ func (m *Manager) PushNodeTurnEvent(ev nodes.NodeTurnEvent) error {
 		Data:            data,
 	}
 	return m.pushV2Envelope(sessionID, envelope)
+}
+
+// PushNodePermissionRequest 实现 nodes.PermissionSink：把 runtime→gw 的 permission.request
+// 转成浏览器 v4 permission.request（复用 pushEnvelope），返回是否有连接可投递。
+// 只转发工具名/argv/reason/expiresAt 等确认信息，不含凭据；argv 由 runtime 侧裁剪过。
+func (m *Manager) PushNodePermissionRequest(req nodes.NodePermissionRequest) (bool, error) {
+	if m == nil {
+		return false, nil
+	}
+	sessionID := NormalizeSessionID(req.SessionID)
+	userID := ""
+	if sessionID != "" && sessionID != "-" {
+		if session, ok := m.sessionInfo(sessionID); ok {
+			userID = strings.TrimSpace(session.UserID)
+		}
+	}
+	if userID == "" {
+		if owner, err := m.store.ResolveSessionOwnerUser(context.Background(), sessionID); err == nil {
+			userID = strings.TrimSpace(owner)
+		}
+	}
+	if userID == "" {
+		return false, nil
+	}
+	conns := m.sessionConnections(sessionID, userID)
+	if len(conns) == 0 {
+		return false, nil
+	}
+	created := req.CreatedAt
+	if created.IsZero() {
+		created = time.Now().UTC()
+	}
+	input := map[string]any{}
+	if len(req.Argv) > 0 {
+		input["argv"] = req.Argv
+	}
+	data := map[string]any{
+		"requestId":   req.RequestID,
+		"sessionId":   sessionID,
+		"toolName":    req.Tool,
+		"title":       req.Tool,
+		"description": req.Reason,
+		"input":       input,
+		"expiresAt":   req.ExpiresAt.UTC().Format(time.RFC3339),
+	}
+	if strings.TrimSpace(req.RunID) != "" {
+		data["runId"] = strings.TrimSpace(req.RunID)
+	}
+	if req.ExpiresAt.IsZero() {
+		delete(data, "expiresAt")
+	}
+	envelope := wsx.Envelope{
+		ProtocolVersion: wsx.ProtocolVersion,
+		EventID:         uuid.NewString(),
+		SessionID:       sessionID,
+		OwnerUserID:     userID,
+		TurnID:          strings.TrimSpace(req.RunID),
+		RunID:           strings.TrimSpace(req.RunID),
+		Timestamp:       created,
+		Kind:            "snapshot",
+		Type:            TypePermissionRequest,
+		Data:            data,
+	}
+	if err := m.pushEnvelope(sessionID, envelope); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // handleV2Prompt 把浏览器 prompt 分流到 v2 节点（与调试端点共用 PromptNodeBot）。

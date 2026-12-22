@@ -142,26 +142,6 @@ func (m *Module) handleTurnEventFrame(ctx context.Context, nodeID string, env *v
 	return m.recordTurnEvent(ctx, nodeID, f)
 }
 
-// handlePermissionResponse 记录人工/本地权限答复（M4 之前只审计，不转发给浏览器）。
-func (m *Module) handlePermissionResponse(ctx context.Context, nodeID string, env *v2proto.Envelope) {
-	requestID, _ := env.Data["requestId"].(string)
-	decision, _ := env.Data["decision"].(string)
-	m.recordAudit(ctx, nodeID, m.nodeOwner(ctx, nodeID), "permission.response", map[string]any{
-		"requestId": strings.TrimSpace(requestID),
-		"decision":  strings.TrimSpace(decision),
-	})
-}
-
-// handlePermissionRequest 记录 runtime 发来的权限请求（M4 由浏览器答复，M3 先审计）。
-func (m *Module) handlePermissionRequest(ctx context.Context, nodeID string, env *v2proto.Envelope) {
-	requestID, _ := env.Data["requestId"].(string)
-	tool, _ := env.Data["tool"].(string)
-	m.recordAudit(ctx, nodeID, m.nodeOwner(ctx, nodeID), "permission.request", map[string]any{
-		"requestId": strings.TrimSpace(requestID),
-		"tool":      strings.TrimSpace(tool),
-	})
-}
-
 // PromptNodeResult 是调试端点 /prompt 的返回（只含幂等键与投递状态）。
 type PromptNodeResult struct {
 	IdempotencyKey string `json:"idempotencyKey"`

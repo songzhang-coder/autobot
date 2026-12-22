@@ -330,6 +330,10 @@ class Handler(BaseHTTPRequestHandler):
             ("hello", "hello e2e marker"),
             ("slow", "slow-marker"),
             ("offline", "offline queued e2e"),
+            ("perm_allow", "perm-allow-marker"),
+            ("perm_deny", "perm-deny-marker"),
+            ("perm_timeout", "perm-timeout-marker"),
+            ("perm_nobrowser", "perm-nobrowser-marker"),
         ):
             if needle in text:
                 markers.append(name)
@@ -369,6 +373,34 @@ class Handler(BaseHTTPRequestHandler):
             ],
             "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
         }
+        perm_paths = {
+            "perm_allow": "perm-allow.txt",
+            "perm_deny": "perm-deny.txt",
+            "perm_timeout": "perm-timeout.txt",
+            "perm_nobrowser": "perm-nobrowser.txt",
+        }
+        perm_hit = next((k for k in perm_paths if k in markers), None)
+        if perm_hit:
+            # M4.4：首轮返回 write_file 工具调用（ask 策略下触发 permission.request）；
+            # 第二轮最后一条为 tool 结果（不含 marker），走普通文本回复结束本轮。
+            reply["choices"][0]["message"] = {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": f"call_perm_{n}",
+                        "type": "function",
+                        "function": {
+                            "name": "write_file",
+                            "arguments": json.dumps(
+                                {"path": perm_paths[perm_hit], "content": "hello perm e2e"},
+                                separators=(",", ":"),
+                            ),
+                        },
+                    }
+                ],
+            }
+            reply["choices"][0]["finish_reason"] = "tool_calls"
         raw = json.dumps(reply).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -456,7 +488,8 @@ def main():
                     "reconnectMaxMs": 8000,
                     "reportSchedule": True,
                     "leaseGraceSec": 15,
-                    "permissionPolicy": "deny",
+                    "permissionPolicy": "ask",
+                    "permissionTimeoutSec": 5,
                 },
             }
         }
@@ -1684,6 +1717,319 @@ pg_sql "SELECT detail FROM agent.node_audit" > "$WORK/audit-details-m43.txt"
 check "M4.3 新 token 明文未进入 node_audit 与网关日志" bash -c \
   '! grep -qF -f "$0" "$1" && ! grep -qF -f "$0" "$2"' \
   "$WORK/secrets/node.token" "$WORK/audit-details-m43.txt" "$GW_LOG"
+# runtime 本地 provider 密文由节点 token 派生密钥封装；轮换 token 后需用 provider-sync 重新下发（新 token 现加密文）。
+# 与真实运维路径一致：轮换 → 更新本机 token → 重连 → provider-sync（或由网关后续 provider 变更触发）。
+gw_api "$GW_PORT" POST "/api/runtime/nodes/$NODE_UUID/provider-sync" > "$WORK/resp-provider-sync-after-rotate.json"
+check "M4.3 轮换重连后 provider-sync 用新 token 重推 provider=$PROVIDER_ID" jq -e --arg pid "$PROVIDER_ID" \
+  '.ok == true and (.data.pushed | index($pid) != null)' "$WORK/resp-provider-sync-after-rotate.json"
+sleep 1
+
+# ---------- 11.4 M4.4 浏览器权限确认转发（ask 策略 + 工具执行门） ----------
+# 浏览器等价 WS 客户端：收到 permission.request → 校验字段 → 回 permission.response(allow/deny)/不回(超时)。
+PERM_JSON="$EVIDENCE_DIR/checks/m4.4-permission-ws.json"
+PERM_DEBUG="$EVIDENCE_DIR/checks/m4.4-permission-ws-debug.txt"
+PERM_STDERR="$EVIDENCE_DIR/checks/m4.4-permission-ws-stderr.txt"
+: > "$PERM_DEBUG"
+: > "$PERM_STDERR"
+PERM_WS="$WORK/runtime/workspace"
+rm -f "$PERM_WS/perm-allow.txt" "$PERM_WS/perm-deny.txt" "$PERM_WS/perm-timeout.txt" "$PERM_WS/perm-nobrowser.txt"
+if python3 - "$GW_PORT" "$WORK/cookie-$GW_PORT.jar" "$PERM_JSON" "$PERM_DEBUG" <<'PY' >/dev/null 2>"$PERM_STDERR"
+import base64, json, os, socket, struct, sys, time
+
+port = int(sys.argv[1])
+jar = sys.argv[2]
+out_path = sys.argv[3]
+debug_path = sys.argv[4]
+SESSION = "sess-e2e-1"
+BOT = "bot-e2e"
+CRLF = "\r\n"
+
+
+def debug(msg):
+    with open(debug_path, "a", encoding="utf-8") as f:
+        f.write(msg + "\n")
+
+
+cookie_lines = []
+for raw in open(jar, encoding="utf-8").read().splitlines():
+    line = raw.strip()
+    if not line:
+        continue
+    if line.startswith("#HttpOnly_"):
+        line = line[len("#HttpOnly_"):]
+    elif line.startswith("#"):
+        continue
+    parts = line.split("\t")
+    if len(parts) >= 7:
+        cookie_lines.append(parts[5] + "=" + parts[6])
+assert cookie_lines, "empty cookie jar"
+
+
+class WS:
+    def __init__(self):
+        self.pending = bytearray()
+        self.sock = socket.create_connection(("127.0.0.1", port), timeout=30)
+        key = base64.b64encode(os.urandom(16)).decode()
+        req = CRLF.join([
+            "GET /ws?userId=local&channel=web HTTP/1.1",
+            f"Host: 127.0.0.1:{port}",
+            f"Origin: http://127.0.0.1:{port}",
+            "Upgrade: websocket",
+            "Connection: Upgrade",
+            "Sec-WebSocket-Key: " + key,
+            "Sec-WebSocket-Version: 13",
+            "Cookie: " + "; ".join(cookie_lines),
+            "", "",
+        ])
+        self.sock.sendall(req.encode())
+        buf = b""
+        while b"\r\n\r\n" not in buf:
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise AssertionError("ws handshake closed")
+            buf += chunk
+        head, rest = buf.split(b"\r\n\r\n", 1)
+        assert head.startswith(b"HTTP/1.1 101"), head[:160]
+        self.pending.extend(rest)
+
+    def _read(self, n, deadline):
+        while len(self.pending) < n:
+            rem = deadline - time.time()
+            if rem <= 0:
+                raise socket.timeout("deadline")
+            self.sock.settimeout(rem)
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise AssertionError("ws closed")
+            self.pending.extend(chunk)
+        out = bytes(self.pending[:n])
+        del self.pending[:n]
+        return out
+
+    def send(self, obj):
+        data = json.dumps(obj, separators=(",", ":")).encode()
+        header = bytearray([0x81])
+        if len(data) < 126:
+            header.append(0x80 | len(data))
+        elif len(data) < 65536:
+            header.append(0x80 | 126)
+            header.extend(struct.pack("!H", len(data)))
+        else:
+            header.append(0x80 | 127)
+            header.extend(struct.pack("!Q", len(data)))
+        mask = os.urandom(4)
+        header.extend(mask)
+        self.sock.sendall(bytes(header) + bytes(b ^ mask[i % 4] for i, b in enumerate(data)))
+
+    def recv(self, timeout):
+        deadline = time.time() + timeout
+        while True:
+            b1, b2 = self._read(2, deadline)
+            opcode = b1 & 0x0F
+            n = b2 & 0x7F
+            masked = bool(b2 & 0x80)
+            if n == 126:
+                n = struct.unpack("!H", self._read(2, deadline))[0]
+            elif n == 127:
+                n = struct.unpack("!Q", self._read(8, deadline))[0]
+            mask = self._read(4, deadline) if masked else b""
+            data = self._read(n, deadline)
+            if masked:
+                data = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+            if opcode == 1:
+                return json.loads(data.decode())
+            if opcode == 8:
+                raise AssertionError("server closed ws")
+            if opcode == 9:
+                pong = bytearray([0x8A])
+                pong.append(0x80 | len(data))
+                pong.extend(struct.pack("!B", 0))
+                self.sock.sendall(bytes(pong))
+            continue
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+def collect(ws, stop, idle=15.0, total=30.0):
+    got = []
+    deadline = time.time() + total
+    while time.time() < deadline:
+        try:
+            env = ws.recv(min(idle, max(0.1, deadline - time.time())))
+        except socket.timeout:
+            break
+        got.append(env)
+        if stop(env):
+            return got, True
+    return got, False
+
+
+def attach(ws):
+    ready, ok = collect(ws, lambda e: e.get("type") == "channel.ready", idle=15, total=20)
+    assert ok, "no channel.ready"
+    ws.send({"type": "listen", "sessionId": SESSION})
+    att, ok = collect(
+        ws, lambda e: e.get("type") == "session.ready" and e.get("sessionId") == SESSION, idle=20, total=25
+    )
+    assert ok, "no session.ready"
+
+
+def validate_request(env, want_path):
+    d = env.get("data") or {}
+    assert env.get("protocolVersion") == 4, env.get("protocolVersion")
+    assert env.get("sessionId") == SESSION, env.get("sessionId")
+    assert env.get("kind") == "snapshot", env.get("kind")
+    assert env.get("type") == "permission.request", env.get("type")
+    rid = d.get("requestId")
+    assert isinstance(rid, str) and rid.startswith("perm-"), d
+    assert d.get("toolName") == "write_file", d
+    assert d.get("title") == "write_file", d
+    assert d.get("description") == "ask policy requires browser confirmation", d
+    inp = d.get("input") or {}
+    assert inp.get("argv") == [want_path], inp
+    assert "content" not in inp, inp
+    assert isinstance(d.get("expiresAt"), str) and "T" in d["expiresAt"], d
+    run_id = d.get("runId") or env.get("runId") or ""
+    assert run_id.startswith("gw-"), d
+    raw = json.dumps(env, ensure_ascii=False)
+    assert "hello perm e2e" not in raw, "tool content leaked into permission frame"
+    return {
+        "requestId": rid,
+        "toolName": d.get("toolName"),
+        "description": d.get("description"),
+        "argv": inp.get("argv"),
+        "expiresAt": d.get("expiresAt"),
+        "runId": run_id,
+        "protocolVersion": env.get("protocolVersion"),
+        "kind": env.get("kind"),
+        "type": env.get("type"),
+        "sessionId": env.get("sessionId"),
+    }
+
+
+def run_case(client_id, marker, want_path, behavior):
+    ws = WS()
+    attach(ws)
+    start = time.time()
+    ws.send({"type": "prompt", "sessionId": SESSION, "text": f"{marker} permission e2e", "clientMsgId": client_id})
+    reqs, errors, term = [], [], None
+    frames = 0
+    sent = False
+    deadline = start + 90
+    while time.time() < deadline:
+        try:
+            env = ws.recv(min(20.0, max(0.1, deadline - time.time())))
+        except socket.timeout:
+            break
+        if env.get("sessionId") != SESSION:
+            continue
+        frames += 1
+        typ = env.get("type")
+        if typ == "permission.request":
+            info = validate_request(env, want_path)
+            reqs.append(info)
+            if behavior and not sent:
+                ws.send({
+                    "type": "permission.response",
+                    "sessionId": SESSION,
+                    "requestId": info["requestId"],
+                    "behavior": behavior,
+                })
+                sent = True
+        elif typ == "session.error":
+            errors.append((env.get("data") or {}).get("code"))
+        elif typ == "turn.terminal":
+            term = env
+            break
+    ws.close()
+    assert term is not None, f"{client_id}: no turn.terminal"
+    assert len(reqs) >= 1, f"{client_id}: no permission.request frame"
+    assert all(r["requestId"] == reqs[0]["requestId"] for r in reqs), reqs
+    assert not errors, errors
+    tdata = term.get("data") or {}
+    assert (tdata.get("status") or "") == "ok", tdata
+    return {
+        "clientMsgId": client_id,
+        "request": reqs[0],
+        "requestFrames": len(reqs),
+        "responded": behavior or "",
+        "terminalStatus": tdata.get("status"),
+        "terminalReason": str(tdata.get("reason") or ""),
+        "durationMs": int((time.time() - start) * 1000),
+        "frames": frames,
+    }
+
+
+doc = {"ok": False, "session": SESSION, "bot": BOT, "cases": {}}
+try:
+    doc["cases"]["allow"] = run_case("ws-perm-allow", "perm-allow-marker", "perm-allow.txt", "allow")
+    debug("allow done " + json.dumps(doc["cases"]["allow"], ensure_ascii=False))
+    doc["cases"]["deny"] = run_case("ws-perm-deny", "perm-deny-marker", "perm-deny.txt", "deny")
+    debug("deny done " + json.dumps(doc["cases"]["deny"], ensure_ascii=False))
+    doc["cases"]["timeout"] = run_case("ws-perm-timeout", "perm-timeout-marker", "perm-timeout.txt", "")
+    debug("timeout done " + json.dumps(doc["cases"]["timeout"], ensure_ascii=False))
+    assert doc["cases"]["allow"]["request"]["requestId"] != doc["cases"]["deny"]["request"]["requestId"]
+    assert doc["cases"]["timeout"]["durationMs"] >= 4000, doc["cases"]["timeout"]
+    doc["ok"] = True
+except Exception as exc:  # noqa: BLE001
+    doc["error"] = f"{type(exc).__name__}: {exc}"
+    debug("FAILED " + doc["error"])
+    with open(out_path, "w", encoding="utf-8") as f:
+        json.dump(doc, f, ensure_ascii=False, indent=2)
+    raise SystemExit(1)
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump(doc, f, ensure_ascii=False, indent=2)
+PY
+then
+  ok "M4.4 ask 权限确认浏览器等价 WS（allow/deny/timeout 各 1 次 permission.request → turn.terminal）"
+else
+  bad "M4.4 ask 权限确认浏览器等价 WS（allow/deny/timeout）"
+fi
+if [ ! -f "$PERM_JSON" ]; then echo '{"ok":false,"cases":{}}' > "$PERM_JSON"; fi
+check "M4.4 浏览器 permission.request 帧为 v4 live-only 信封（toolName=write_file、description、argv 只含路径）" jq -e '.ok == true and ([.cases[] | .request.protocolVersion] | all(. == 4)) and ([.cases[] | .request.type] | all(. == "permission.request")) and (.cases.allow.request.argv == ["perm-allow.txt"])' "$PERM_JSON"
+PERM_ALLOW_ID="$(jq -r '.cases.allow.request.requestId // ""' "$PERM_JSON")"
+PERM_DENY_ID="$(jq -r '.cases.deny.request.requestId // ""' "$PERM_JSON")"
+PERM_TIMEOUT_ID="$(jq -r '.cases.timeout.request.requestId // ""' "$PERM_JSON")"
+check "M4.4 allow：工具真正执行，workspace 写出 perm-allow.txt 且内容一致" bash -c '[ "$(cat "$1" 2>/dev/null)" = "hello perm e2e" ]' bash "$PERM_WS/perm-allow.txt"
+PERM_DENY_MSG="$(rt_sql "SELECT count(*) AS c FROM messages WHERE content LIKE '%ERROR: permission denied%'" | jq -r '.[0].c // 0')"
+check "M4.4 deny：工具被拒绝，不写文件；runtime 消息含 permission denied" test ! -e "$PERM_WS/perm-deny.txt" -a "$PERM_DENY_MSG" -ge 1
+PERM_TIMEOUT_MSG="$(rt_sql "SELECT count(*) AS c FROM messages WHERE content LIKE '%ERROR: permission timeout%'" | jq -r '.[0].c // 0')"
+check "M4.4 timeout（5s）：超时一律 deny，不写文件；runtime 消息含 permission timeout" test ! -e "$PERM_WS/perm-timeout.txt" -a "$PERM_TIMEOUT_MSG" -ge 1
+PERM_ROW_ALLOW="$(pg_sql "SELECT status || '|' || decision || '|' || decided_by FROM agent.v2_node_permission_requests WHERE request_id='$PERM_ALLOW_ID'")"
+PERM_ROW_DENY="$(pg_sql "SELECT status || '|' || decision || '|' || decided_by FROM agent.v2_node_permission_requests WHERE request_id='$PERM_DENY_ID'")"
+PERM_ROW_TIMEOUT="$(pg_sql "SELECT status || '|' || decision || '|' || decided_by FROM agent.v2_node_permission_requests WHERE request_id='$PERM_TIMEOUT_ID'")"
+note "M4.4 permission rows: allow=$PERM_ROW_ALLOW deny=$PERM_ROW_DENY timeout=$PERM_ROW_TIMEOUT"
+check "M4.4 PG 071 待决行：allow→allowed/allow/local、deny→denied/deny/local" bash -c '[ "$1" = "allowed|allow|local" ] && [ "$2" = "denied|deny|local" ]' bash "$PERM_ROW_ALLOW" "$PERM_ROW_DENY"
+perm_timeout_state() { [ "$(pg_sql "SELECT status || '|' || decision || '|' || decided_by FROM agent.v2_node_permission_requests WHERE request_id='$PERM_TIMEOUT_ID'")" = "expired|deny|timeout" ]; }
+if wait_for 15 perm_timeout_state; then ok "M4.4 PG 071 待决行：timeout→expired/deny/timeout（超时扫描回 permission.response deny）"; else bad "M4.4 timeout 待决行未过期（$PERM_ROW_TIMEOUT）"; fi
+PERM_AUDIT_REQ="$(pg_sql "SELECT count(*) FROM agent.node_audit WHERE event_type='permission.request'")"
+PERM_AUDIT_RESP="$(pg_sql "SELECT count(*) FROM agent.node_audit WHERE event_type='permission.response' AND (detail::jsonb->>'sent')='true'")"
+check "M4.4 网关审计 permission.request=3、permission.response(sent=true)=2（allow+deny）" test "$PERM_AUDIT_REQ" = "3" -a "$PERM_AUDIT_RESP" = "2"
+PERM_AUDIT_ARGV="$(pg_sql "SELECT count(*) FROM agent.node_audit WHERE detail LIKE '%perm-allow.txt%' OR detail LIKE '%perm-deny.txt%' OR detail LIKE '%hello perm e2e%'")"
+check "M4.4 审计 detail 不写 argv 与工具内容（0 命中）" test "$PERM_AUDIT_ARGV" = "0"
+PERM_PROJ="$(pg_sql "SELECT count(*) FROM agent.session_events WHERE payload_json::text LIKE '%permission.request%'")"
+check "M4.4 permission.request 为 live-only（不投影进 session_events，0 行）" test "$PERM_PROJ" = "0"
+
+# 无浏览器连接：关掉 WS 后经调试端点触发 write_file，网关立即 deny(by=no_browser) 回 runtime。
+sleep 2
+printf '{"botId":"bot-e2e","sessionId":"sess-e2e-1","text":"perm-nobrowser-marker permission e2e","idempotencyKey":"e2e-perm-nobrowser"}' > "$WORK/req-perm-nobrowser.json"
+gw_api "$GW_PORT" POST "/api/runtime/nodes/$NODE_UUID/prompt" "$WORK/req-perm-nobrowser.json" > "$WORK/resp-perm-nobrowser.json"
+check "M4.4 无浏览器场景 prompt 已投递（queued=false）" jq -e '.ok == true and .data.queued == false' "$WORK/resp-perm-nobrowser.json"
+perm_nobrowser_state() {
+  [ "$(pg_sql "SELECT count(*) FROM agent.v2_node_permission_requests WHERE status='denied' AND decision='deny' AND decided_by='no_browser' AND payload_json->'argv'->>0='perm-nobrowser.txt'")" = "1" ]
+}
+if wait_for 25 perm_nobrowser_state; then ok "M4.4 浏览器未连接：待决立即 denied/deny/no_browser 并回 permission.response"; else bad "M4.4 无浏览器场景未立即 deny"; fi
+PERM_NB_AUDIT="$(pg_sql "SELECT count(*) FROM agent.node_audit WHERE event_type='permission.denied' AND detail::jsonb->>'reason'='no_browser'")"
+check "M4.4 无浏览器 deny 审计 permission.denied(reason=no_browser)=1" test "$PERM_NB_AUDIT" = "1"
+check "M4.4 无浏览器场景同样不写文件" test ! -e "$PERM_WS/perm-nobrowser.txt"
+PERM_NB_MSG="$(rt_sql "SELECT count(*) AS c FROM messages WHERE content LIKE '%ERROR: permission denied%'" | jq -r '.[0].c // 0')"
+check "M4.4 无浏览器场景 runtime 收到 deny（messages 中 permission denied 累计 2）" test "$PERM_NB_MSG" = "2"
+PERM_SCAN_HIT="$(grep -c "hello perm e2e" "$EVIDENCE_DIR/checks/m4.4-permission-ws.json" 2>/dev/null || true)"
+check "M4.4 浏览器权限证据不含工具写入内容字面量" test "$PERM_SCAN_HIT" = "0"
 
 # ---------- 12. 旧 runtime /ws/device 回归 + 反向开关 WS_V2_NODE 未开启 ----------
 # 旧 runtime 已在 §11.1.5 启动并在线（供浏览器入口解析工作环境），这里只保留健康检查与收尾。

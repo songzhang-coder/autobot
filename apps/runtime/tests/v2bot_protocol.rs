@@ -37,7 +37,7 @@ fn fixture_names() -> Vec<String> {
 #[test]
 fn p1_all_fixtures_decode_on_both_sides() {
     let names = fixture_names();
-    assert_eq!(names.len(), 12, "expected 12 shared fixtures: {names:?}");
+    assert_eq!(names.len(), 13, "expected 13 shared fixtures: {names:?}");
     for name in &names {
         let raw = read_fixture(name);
         let env = Envelope::parse(&raw).unwrap_or_else(|e| panic!("{name}: {e}"));
@@ -115,6 +115,13 @@ fn p1_fixture_details() {
     let perm = Envelope::parse(&read_fixture("permission_request.json")).unwrap();
     assert_eq!(perm.msg_type, MessageType::PermissionRequest);
     assert_eq!(perm.data["tool"], json!("exec"));
+    assert_eq!(perm.data["expiresAt"], json!("2026-12-21T15:01:00Z"));
+    assert_eq!(perm.data["runId"], json!("gw-run-fixture-1"));
+
+    let perm_resp = Envelope::parse(&read_fixture("permission_response.json")).unwrap();
+    assert_eq!(perm_resp.msg_type, MessageType::PermissionResponse);
+    assert_eq!(perm_resp.data["requestId"], json!("perm-1"));
+    assert_eq!(perm_resp.data["decision"], json!("allow"));
 
     let push = Envelope::parse(&read_fixture("sync_push.json")).unwrap();
     assert_eq!(push.msg_type, MessageType::SyncPush);

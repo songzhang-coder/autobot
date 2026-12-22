@@ -14,7 +14,7 @@ bot 分配/配置、模型服务商（provider）与加密凭据、在线 `turn.
 |---|---|---|
 | 网关 WS 端点 | `GET /ws/v2/node` | 仅 `WS_V2_NODE=1` 时注册；未开启返回 404；默认关闭 |
 | 网关管理 API | `/api/runtime/nodes`、`/api/runtime/nodes/<nodeRef>/...` | Web 登录 Cookie（`ws_auth`）鉴权；节点、令牌、分配、provider 重推、调试 prompt |
-| 网关存储（PG） | `066_runtime_nodes.sql`、`067_runtime_node_tokens.sql`、`068_bot_node_assign.sql`、`069_node_outbox_audit.sql` | `runtime_nodes` / `runtime_node_tokens` / `node_outbox` / `node_audit`，`bots` 增加 `owner_node_id`/`lease_expires_at`/`config_version` |
+| 网关存储（PG） | `066_runtime_nodes.sql`、`067_runtime_node_tokens.sql`、`068_bot_node_assign.sql`、`069_node_outbox_audit.sql`、`070_v2_node_events.sql`、`071_node_permission_requests.sql` | `runtime_nodes` / `runtime_node_tokens` / `node_outbox` / `node_audit`；M4.1 `v2_node_sessions`/`v2_node_bot_cursor`/`v2_node_events`；M4.4 `v2_node_permission_requests`；`bots` 增加 `owner_node_id`/`lease_expires_at`/`config_version` |
 | runtime 客户端 | `apps/runtime/src/v2bot/node/`（feature `v2-node`） | `--v2-node --config PATH` 前台常驻；只出站，不监听本地端口（D4） |
 | runtime 本地库 | 同一 SQLite（schema v7） | `providers`（本地 `nv1:` 密文）、`processed_prompts`、`node_cursor`、`outbox`（`type='turn.event'`） |
 
@@ -45,7 +45,7 @@ curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
 
 | 操作 | 请求 | 效果 |
 |---|---|---|
-| 轮换（推荐） | `POST /api/runtime/nodes/<ref>/tokens` `{"rotate":true}` | 吊销该节点全部活跃 token 并签发新 token；当前连接被踢（close `4002 auth_revoked`），runtime 用新 token 重连 |
+| 轮换（推荐） | `POST /api/runtime/nodes/<ref>/tokens` `{"rotate":true}` | 吊销该节点全部活跃 token 并签发新 token；当前连接被踢（close `4002 auth_revoked`），runtime 用新 token 重连；runtime 本地 provider 密文由旧 token 派生密钥封装，请随后调用一次 `POST /api/runtime/nodes/<ref>/provider-sync` 用新 token 重推密文 |
 | 增发（可选过期） | `POST /api/runtime/nodes/<ref>/tokens` `{}` 或 `{"expiresAt":"2027-01-01T00:00:00Z"}` | 新增一枚 token（旧 token 仍有效），适合灰度切换 |
 | 吊销单枚 | `DELETE /api/runtime/nodes/<ref>/tokens/<tokenId>` | 标记 `revoked_at`；使用该 token 的连接被踢（`4002`） |
 | 删除节点 | `DELETE /api/runtime/nodes/<ref>` | 级联删除 token，释放该节点名下 bot 绑定，并踢掉连接 |
@@ -109,7 +109,8 @@ curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
 | `reconnectMinMs` / `reconnectMaxMs` | `1000` / `60000` | clamp 100–60000 / 1000–600000 且 max≥min；指数退避 ±20% 抖动，收到 welcome 后重置 |
 | `reportSchedule` | `true` | 是否上报 `schedule.report`（仅展示，不覆盖本地计划） |
 | `leaseGraceSec` | `15` | gateway bot 租约到期后的本地宽限秒数（≤600） |
-| `permissionPolicy` | `deny` | `deny` 全部拒绝 / `readonly` 仅 `read_file`/`list_dir`/`stat` 放行 / `allow` 全部放行（仅受控调试）；非法值配置解析失败 |
+| `permissionPolicy` | `deny` | `deny` 全部拒绝 / `readonly` 仅 `read_file`/`list_dir`/`stat` 放行 / `allow` 全部放行（仅受控调试）/ `ask` 只读工具直放、`write_file`/`exec` 经网关转发浏览器确认（M4.4，见 §8.4）；非法值配置解析失败 |
+| `permissionTimeoutSec` | `60` | 仅 `ask` 策略使用：浏览器权限确认等待秒数，clamp 5–600；超时一律 deny（`by="timeout"`） |
 
 `--v2-node` 启动命令（需以 `--features headless,v2-bot,v2-node` 构建）：
 
@@ -280,6 +281,37 @@ curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
 - **内部调试**：详情底部「内部调试」面板（明确标注仅供排障）直接 `POST /api/runtime/nodes/<ref>/prompt`
   下发一条 prompt，不进入普通聊天记录；普通对话请走 §8.1 的浏览器入口。
 
+### 8.4 浏览器权限确认转发（M4.4，`ask` 策略）
+
+`permissionPolicy="ask"` 时，runtime 的权限门在真正执行工具前向网关发起确认：
+
+- **方向（L9 修正）**：`permission.request` 统一为 **runtime→gw**；`permission.response` 为 **gw→runtime**。
+  `permission.request.data`：`{requestId, tool, argv?, reason?, expiresAt?, runId?}`；`permission.response.data`：
+  `{requestId, decision:"allow"|"deny", by?}`。帧字段与 fixtures 见
+  [`ws-v2-node-protocol.md`](ws-v2-node-protocol.md) §2/§8/§10。
+- **直放与确认**：只读工具（`read_file`/`list_dir`/`stat`）直接放行，不发请求；`write_file`/`exec` 发
+  `permission.request` 等待答复。`argv` 只含脱敏后的动作摘要（`exec` 截断 256 字符；`write_file` 只给目标
+  路径，**不含写入内容**），且不含 token/凭据；`reason` 固定为 `ask policy requires browser confirmation`。
+- **网关落库**：`apps/server/internal/nodes/permission.go` 把请求写入 `agent.v2_node_permission_requests`
+  （迁移 `071_node_permission_requests.sql`，主键 `request_id`，状态 `pending`/`allowed`/`denied`/`expired`/
+  `cancelled`，`expires_at` 缺省 `now+60s`、上限 600s），并记 `node_audit`（`permission.request`/`permission.denied`/
+  `permission.response`/`permission.expired`/`permission.response.ignored`，detail 只含 `requestId/tool/decision/
+  reason/by/sent`，**不写 `argv` 与任何凭据**）。
+- **推浏览器**：网关通过 `channel.Manager.PushNodePermissionRequest` 复用既有 `pushEnvelope` 推 v4 帧
+  `permission.request`（字段 `requestId/toolName/title/description/input{argv}/expiresAt/runId`，live-only，
+  不落 `session_events`）。浏览器回 `permission.response`（既有控制消息，`sessionId/requestId/behavior`）时，
+  `channel` 先走 `nodeBridge.RespondNodePermission`：命中 v2 待决则更新状态并回节点 `permission.response`；
+  未命中继续走原本地 backend 路径。owner 隔离：非会话 owner 返回 `permission request forbidden`。
+- **超时/离线一律拒绝**：网关心跳（及 `ExpireNodePermissions` 扫描）把 `expires_at <= now` 的待决置
+  `expired` 并回 `permission.response{decision:"deny", by:"timeout"}`；推浏览器时无在线会话连接则立即
+  `denied`（`by:"no_browser"`）；runtime 取消/断线释放等待（`permission cancelled` / 超时 `permission timeout`），
+  runtime 在等待期间每 20ms 检查取消与超时，默认 60s（clamp 5–600，配置 `permissionTimeoutSec`）。
+- **runtime 侧**：`apps/runtime/src/v2bot/node/permission.rs` 的 `PermissionGate` 管理待决表与 oneshot；
+  `turn_handler.rs` 把 gate 挂到 `AgentLoopOpts.permission_gate`，工具执行前调用；`state.rs` 路由入站
+  `permission.response` 并回出站 `permission.request`。工具被拒绝时给模型返回 `ERROR: permission denied`
+  （超时为 `ERROR: permission timeout`，取消为 `ERROR: permission cancelled`），不执行工具。
+- **非 `ask` 策略**：`deny`/`readonly`/`allow` 保持 M3 本地判定，不发权限帧。
+
 ## 9. 排障
 
 | 现象 | 检查 | 处理 |
@@ -297,6 +329,8 @@ curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
 | `turn.event.duplicate` 审计增多 | runtime 重发未 ack 事件（正常重试）或同一事件被上送多次 | 属幂等忽略；若持续增长检查 runtime `node_cursor`/outbox 是否卡在 pending |
 | runtime 拒绝启动：`needs v2bot.node.enabled=true` / 缺 token / 文件权限 | `--v2-check-config` 脱敏摘要；`stat -c %a <tokenFile>` 应为 `600` | 修正配置/权限；不要用 `chmod 644` 之类的权限 |
 | 本地模型 DB 中出现明文 key | 扫描 `providers` 表与 DB 原始字节（测试/验收要求 0 命中） | 说明 token 缺失或配置错误；检查 `providers.sealed_*` 应为 `nv1:` 前缀，勿手工写入明文 |
+| `ask` 策略下工具一直不执行 | 浏览器是否连接到对应会话（未连接时立即 deny，`by=no_browser`）；`SELECT request_id,status,decision,decided_by,expires_at FROM agent.v2_node_permission_requests ORDER BY created_at DESC LIMIT 20;`；runtime 日志是否 `permission timeout` | 打开会话后在确认框点允许/拒绝；超时（默认 60s，`permissionTimeoutSec`）会一律 deny；检查 `expires_at` 与网关/system 时区 |
+| `permission.request` 被拒 `invalid_permission_request` | 帧是否缺 `requestId`/`tool` 或方向写反 | 按 §8.4 方向（runtime→gw request，gw→runtime response）发送；fixtures 见 `docs/v2-node-fixtures/` |
 
 ## 10. 安全注意事项
 
@@ -310,6 +344,9 @@ curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
   HTTPS（`AUTH_PUBLIC_URL=https://...`），并在前面加反向代理/防火墙。
 - 需要隔离暴露时优先使用 wss + 反代；当前版本未实现 mTLS（见安全评审「未做项」），token 泄露即可冒用节点，
   因此令牌需定期轮换、按节点单独吊销。
+- 权限请求（M4.4）：`permission.request.argv` 只含动作摘要（`write_file` 不含内容、`exec` 截断 256 字符），
+  审计/日志/证据不得写 `argv` 与 `permission.response` 的真实用户标识细节之外的凭据；浏览器确认框只对会话
+owner 可见；超时/无浏览器/离线一律 deny。
 
 ## 11. 隔离端到端验收脚本
 
@@ -322,7 +359,9 @@ curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
 4. `turn.prompt` → `turn.event`（eventId/seq/kind/type、网关审计与 runtime outbox 一致、幂等重复不重跑）；
 5. 断线约 30s 后自动重连：断线期间慢 turn 继续 + 网关离线队列 prompt 重连补发，按游标续传无重复/无丢失；
 6. 旧 runtime `/ws/device` 回归 + 反向开关（未设 `WS_V2_NODE` 时 `/ws/v2/node` 404、旧路径正常）；
-7. 证据目录扫描：0 命中 token/key 明文与厂商密钥前缀字面量。
+7. M4.4 权限确认（`ask`）：runtime 发 `permission.request` → 浏览器收到 v4 `permission.request` → allow/deny 回传 →
+   runtime 执行/拒绝工具；无浏览器连接时立即 deny；超时 deny（`by=timeout`）；
+8. 证据目录扫描：0 命中 token/key 明文与厂商密钥前缀字面量。
 
 ```bash
 # 先让工具链在 PATH（本机：source ~/.local/env.sh）

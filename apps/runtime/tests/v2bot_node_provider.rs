@@ -59,6 +59,7 @@ fn node_cfg() -> NodeConfig {
         report_schedule: false,
         lease_grace_sec: 15,
         permission_policy: autoai_runtime::v2bot::config::PermissionPolicy::Deny,
+        permission_timeout_sec: 60,
     }
 }
 

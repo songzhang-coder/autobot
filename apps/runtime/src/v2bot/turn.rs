@@ -175,6 +175,7 @@ pub fn execute_turn(
         idempotency_key,
         &run_id,
         cancel,
+        None,
     )
 }
 
@@ -191,6 +192,7 @@ pub fn execute_turn_with_run_id(
     idempotency_key: &str,
     run_id: &str,
     cancel: &std::sync::atomic::AtomicBool,
+    permission_gate: Option<&super::node::permission::PermissionGate>,
 ) -> TurnExecution {
     let run_id = run_id.to_string();
     let mut events = EventLog::new(run_id.clone());
@@ -202,6 +204,7 @@ pub fn execute_turn_with_run_id(
         node_token,
         cancel: Some(cancel),
         legacy_outbox: false,
+        permission_gate,
     };
     let result = super::agent::run_turn(db, cfg, bot, &opts, &mut events, now_secs());
     let (status, reason, session_id, outcome) = match result {

@@ -8,7 +8,8 @@
 //!   `sync.ack` 清理 outbox + 推进 `node_cursor` + `node.hello.resumeCursor`；
 //! - T3 幂等键去重（重复 prompt 不重复执行）、未知 bot / 非法帧拒绝、自动幂等键前缀；
 //! - T4 `turn.cancel` 命中活跃 run 并取消（terminal status=cancelled）；
-//! - T5 permission.request 本地策略三档（deny / readonly / allow）+ 占位响应帧；
+//! - T5 L9 方向：入站 permission.request 不再回占位响应；非 ask 三档不拦截工具执行；
+//!   ask 配置四档 + permissionTimeoutSec 缺省/clamp；fixtures 不含密钥/token；
 //! - T6 会话循环内 `sync.push` 上送、ack 后不重发、断开重置 in-flight 可重发、hello 带游标。
 
 #![cfg(all(feature = "headless", feature = "v2-bot", feature = "v2-node"))]
@@ -25,7 +26,8 @@ use autoai_runtime::v2bot::db::{BotRow, Db, OutboxRow};
 use autoai_runtime::v2bot::node::{
     build_hello, handle_turn_cancel, handle_turn_prompt, handshake_with_hello,
     prompt_idempotency_key, session_loop_with_handler, ActiveRuns, NodeError, NodeSession,
-    PromptAction, SessionHandler, SessionOptions, Transport, WelcomeInfo,
+    PermissionGate, PermissionVerdict, PromptAction, SessionHandler, SessionOptions, Transport,
+    WelcomeInfo,
 };
 use autoai_runtime::v2bot::now_secs;
 use autoai_runtime::v2bot::protocol::{Envelope, MessageType, PROTOCOL_VERSION};
@@ -124,12 +126,6 @@ fn ack_env(ids: &[i64], cursor: i64) -> Envelope {
         idempotency_key: None,
         data: json!({"botId": "bot-1", "cursor": cursor, "ackedIds": ids}),
     }
-}
-
-fn perm_env(tool: &str) -> Envelope {
-    let mut env = fixture("permission_request.json");
-    env.data["tool"] = json!(tool);
-    env
 }
 
 #[test]
@@ -420,7 +416,8 @@ fn t4_turn_cancel_marks_active_run_cancelled() {
     let now = now_secs();
     let prompt = fixture("turn_prompt.json");
 
-    let outcome = handle_turn_prompt(&db, &cfg, TOKEN, &active, &prompt, now).expect("prompt");
+    let outcome =
+        handle_turn_prompt(&db, &cfg, TOKEN, &active, None, &prompt, now).expect("prompt");
     assert_eq!(outcome.action, PromptAction::Accepted);
     let run_id = outcome.run_id.expect("run id");
 
@@ -452,7 +449,7 @@ fn t4_turn_cancel_marks_active_run_cancelled() {
 }
 
 #[test]
-fn t5_permission_local_policy_and_placeholder_response() {
+fn t5_permission_l9_inbound_ignored_and_ask_config() {
     let mut cfg = config(
         "http://127.0.0.1:9",
         &temp_path("node-turn-perm.sqlite"),
@@ -460,7 +457,8 @@ fn t5_permission_local_policy_and_placeholder_response() {
     );
     cfg.node.enabled = true;
 
-    // deny（默认）：fixture 的 exec 被拒，回占位 permission.response。
+    // L9（M4.4）：`permission.request` 方向改为 runtime→gw；网关误发的入站
+    // permission.request 不再产生占位 permission.response，也不计入统计。
     cfg.node.permission_policy = PermissionPolicy::Deny;
     let mut deny = NodeSession::new(
         Db::open_in_memory().unwrap(),
@@ -471,62 +469,53 @@ fn t5_permission_local_policy_and_placeholder_response() {
     .with_config(cfg.clone());
     let frames = deny
         .apply_frame(&fixture("permission_request.json"), 100)
-        .expect("perm deny");
-    assert_eq!(frames.len(), 1);
-    assert_eq!(frames[0].msg_type, MessageType::PermissionResponse);
-    assert_eq!(frames[0].node_id, NODE_ID);
-    assert_eq!(frames[0].bot_id.as_deref(), Some("bot-1"));
-    assert_eq!(frames[0].data["requestId"], "perm-1");
-    assert_eq!(frames[0].data["tool"], "exec");
-    assert_eq!(frames[0].data["decision"], "deny");
-    assert_eq!(frames[0].data["policy"], "deny");
-    assert_eq!(frames[0].data["placeholder"], true);
-    assert_eq!(deny.stats().permission_requests, 1);
-    assert_eq!(deny.stats().permission_denied, 1);
+        .expect("perm inbound ignored");
+    assert!(
+        frames.is_empty(),
+        "L9: inbound permission.request must not answer: {frames:?}"
+    );
+    assert_eq!(deny.stats().permission_requests, 0);
     assert_eq!(deny.stats().permission_allowed, 0);
+    assert_eq!(deny.stats().permission_denied, 0);
+    assert_eq!(deny.permission_gate().pending_count(), 0);
+    assert!(deny.permission_gate().drain_outbound().is_empty());
 
-    // readonly：只读工具放行，写/执行仍拒。
-    cfg.node.permission_policy = PermissionPolicy::ReadOnly;
-    let mut ro = NodeSession::new(
-        Db::open_in_memory().unwrap(),
-        cfg.node.clone(),
-        NODE_ID.into(),
-        480,
-    );
-    for tool in ["read_file", "list_dir", "stat"] {
-        let out = ro
-            .apply_frame(&perm_env(tool), 101)
-            .expect("readonly allow");
-        assert_eq!(out[0].data["decision"], "allow", "tool={tool}");
-        assert_eq!(out[0].data["policy"], "readonly");
+    // 未知 permission.response（无对应待决）路由后被忽略，不回帧、不改统计。
+    let resp = fixture("permission_response.json");
+    assert_eq!(resp.msg_type, MessageType::PermissionResponse);
+    assert_eq!(resp.data["requestId"], "perm-1");
+    assert_eq!(resp.data["decision"], "allow");
+    let out = deny.apply_frame(&resp, 101).expect("perm response ignored");
+    assert!(out.is_empty());
+    assert_eq!(deny.stats().permission_requests, 0);
+
+    // 非 ask 三档（deny / readonly / allow）：工具执行门不拦截（保持 M3 行为），无出站帧。
+    for policy in [
+        PermissionPolicy::Deny,
+        PermissionPolicy::ReadOnly,
+        PermissionPolicy::Allow,
+    ] {
+        let gate = PermissionGate::new(NODE_ID, policy, Duration::from_secs(5));
+        let verdict = gate.authorize(
+            "exec",
+            &json!({"argv": ["echo", "hi"]}),
+            "run-1",
+            "bot-1",
+            "s-1",
+            None,
+        );
+        assert_eq!(verdict, PermissionVerdict::Allow, "policy={policy:?}");
+        assert!(gate.drain_outbound().is_empty());
+        assert_eq!(gate.pending_count(), 0);
     }
-    for tool in ["write_file", "exec", "unknown_tool"] {
-        let out = ro.apply_frame(&perm_env(tool), 102).expect("readonly deny");
-        assert_eq!(out[0].data["decision"], "deny", "tool={tool}");
-    }
-    assert_eq!(ro.stats().permission_allowed, 3);
-    assert_eq!(ro.stats().permission_denied, 3);
-    assert_eq!(ro.stats().permission_requests, 6);
 
-    // allow：全部放行。
-    cfg.node.permission_policy = PermissionPolicy::Allow;
-    let mut allow = NodeSession::new(
-        Db::open_in_memory().unwrap(),
-        cfg.node.clone(),
-        NODE_ID.into(),
-        480,
-    );
-    let out = allow.apply_frame(&perm_env("exec"), 103).expect("allow");
-    assert_eq!(out[0].data["decision"], "allow");
-    assert_eq!(out[0].data["policy"], "allow");
-    assert_eq!(allow.stats().permission_allowed, 1);
-
-    // 配置解析：permissionPolicy 三档 + 非法值报错。
+    // 配置解析：permissionPolicy 四档（M4.4 增 ask）+ 非法值报错。
     for (raw, expected) in [
         ("deny", PermissionPolicy::Deny),
         ("readonly", PermissionPolicy::ReadOnly),
         ("read-only", PermissionPolicy::ReadOnly),
         ("allow", PermissionPolicy::Allow),
+        ("ask", PermissionPolicy::Ask),
     ] {
         let root = json!({"v2bot": {
             "enabled": true,
@@ -547,10 +536,37 @@ fn t5_permission_local_policy_and_placeholder_response() {
     }});
     assert!(V2BotConfig::from_value(&bad, false).is_err());
 
-    // permission.request 帧不含任何密钥/token。
-    let encoded = frames[0].encode().expect("encode response");
-    assert!(!encoded.contains("test-key"));
-    assert!(!encoded.contains(TOKEN));
+    // M4.4：permissionTimeoutSec 缺省 60，越界 clamp 到 5–600。
+    for (raw, expected) in [
+        (None, 60u64),
+        (Some(1), 5),
+        (Some(5), 5),
+        (Some(60), 60),
+        (Some(600), 600),
+        (Some(9999), 600),
+    ] {
+        let mut node = json!({"enabled": true, "url": "ws://127.0.0.1:1/ws/v2/node", "permissionPolicy": "ask"});
+        if let Some(sec) = raw {
+            node["permissionTimeoutSec"] = json!(sec);
+        }
+        let root = json!({"v2bot": {
+            "enabled": true,
+            "workspaceRoot": "/tmp/node-turn-config-ws",
+            "llm": {"baseUrl": "http://127.0.0.1:1/v1", "apiKey": "test-key", "model": "mock-model"},
+            "node": node
+        }});
+        let parsed = V2BotConfig::from_value(&root, false)
+            .expect("parse timeout")
+            .expect("v2bot section");
+        assert_eq!(parsed.node.permission_timeout_sec, expected, "raw={raw:?}");
+    }
+
+    // permission.request / permission.response fixture 不含任何密钥/token。
+    for env in [fixture("permission_request.json"), resp] {
+        let encoded = env.encode().expect("encode fixture");
+        assert!(!encoded.contains("test-key"));
+        assert!(!encoded.contains(TOKEN));
+    }
 }
 
 enum InItem {
@@ -759,7 +775,7 @@ fn t7_prompt_honors_caller_run_id() {
     let mut prompt = fixture("turn_prompt.json");
     prompt.data["runId"] = json!("gw-run-fixed-1");
     let outcome =
-        handle_turn_prompt(&db, &cfg, TOKEN, &active, &prompt, now_secs()).expect("prompt");
+        handle_turn_prompt(&db, &cfg, TOKEN, &active, None, &prompt, now_secs()).expect("prompt");
     assert_eq!(outcome.action, PromptAction::Accepted);
     assert_eq!(outcome.run_id.as_deref(), Some("gw-run-fixed-1"));
     let rows = wait_for_terminal(&db, Duration::from_secs(5));
