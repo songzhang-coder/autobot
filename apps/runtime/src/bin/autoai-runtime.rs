@@ -561,6 +561,7 @@ fn print_usage() {
     eprintln!("  --v2-status [--json] [--config PATH]  只读运行态摘要（不启动调度、不取锁、不写 DB）");
     eprintln!("  --v2-metrics [--config PATH]  输出 Prometheus 文本指标（只读 DB，供抓取/落盘）");
     eprintln!("  --v2-doctor [--config PATH]  离线自检（配置/DB/workspace/curl/LLM/锁/凭据到期/outbox 积压），全 PASS 退出 0，否则 1");
+    eprintln!("  --v2-import --from <jsonl> [--dry-run] [--bot ID] [--config PATH]  从 PG 导出的 JSONL 迁移到本地库（单事务、幂等、失败回滚）");
     eprintln!("  --v2-log-json  把 v2bot 唤醒日志输出为单行 JSON（等价 v2bot.logJson=true；不打印密钥）");
   }
   #[cfg(feature = "v2-node")]
@@ -594,6 +595,10 @@ struct CliOptions {
   sessions_json: bool,
   #[cfg(feature = "v2-bot")]
   log_json: bool,
+  #[cfg(feature = "v2-bot")]
+  import_from: Option<String>,
+  #[cfg(feature = "v2-bot")]
+  import_dry_run: bool,
 }
 
 fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
@@ -624,9 +629,19 @@ fn parse_cli(args: &[String]) -> Result<CliOptions, String> {
       }
       #[cfg(feature = "v2-bot")]
       "--v2-init" | "--v2-check-config" | "--v2-daemon" | "--v2-sessions" | "--v2-status"
-      | "--v2-metrics" | "--v2-doctor" => {
+      | "--v2-metrics" | "--v2-doctor" | "--v2-import" => {
         out.command = Some(arg.to_string());
       }
+      #[cfg(feature = "v2-bot")]
+      "--from" => {
+        i += 1;
+        let Some(value) = args.get(i).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+          return Err("--from requires a path".into());
+        };
+        out.import_from = Some(value.to_string());
+      }
+      #[cfg(feature = "v2-bot")]
+      "--dry-run" => out.import_dry_run = true,
       #[cfg(feature = "v2-node")]
       "--v2-node" => {
         out.command = Some(arg.to_string());
@@ -860,6 +875,55 @@ fn dispatch_metrics(cli: &CliOptions) -> ! {
     }
     Err(err) => {
       eprintln!("autoai-runtime: --v2-metrics 读取本地库失败: {err}");
+      std::process::exit(1);
+    }
+  }
+}
+
+#[cfg(feature = "v2-bot")]
+fn dispatch_import(cli: &CliOptions) -> ! {
+  use autoai_runtime::v2bot::db::Db;
+  use autoai_runtime::v2bot::migrate;
+  use autoai_runtime::v2bot::config::V2BotConfig;
+
+  let Some(from) = cli.import_from.as_deref() else {
+    eprintln!("autoai-runtime: --v2-import 需要 --from <jsonl>");
+    std::process::exit(2);
+  };
+  if !migrate::file_exists(from) {
+    eprintln!("autoai-runtime: 迁移文件不存在: {from}");
+    std::process::exit(2);
+  }
+  let path = config_path(cli);
+  let cfg = match V2BotConfig::load_from_file_lenient(&path, false) {
+    Ok(Some(cfg)) => cfg,
+    Ok(None) => {
+      eprintln!("autoai-runtime: --v2-import 配置缺少 v2bot 段: {}", path.display());
+      std::process::exit(1);
+    }
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-import 读取配置失败: {err}");
+      std::process::exit(1);
+    }
+  };
+  let result = if cli.import_dry_run {
+    migrate::dry_run_jsonl(from, cli.sessions_bot.as_deref())
+  } else {
+    match Db::open(&cfg.db_path) {
+      Ok(db) => migrate::import_jsonl(&db, from, cli.sessions_bot.as_deref(), false),
+      Err(err) => {
+        eprintln!("autoai-runtime: --v2-import 打开本地库失败: {err}");
+        std::process::exit(1);
+      }
+    }
+  };
+  match result {
+    Ok(report) => {
+      println!("{}", report.to_text());
+      std::process::exit(0);
+    }
+    Err(err) => {
+      eprintln!("autoai-runtime: --v2-import 失败（已回滚）: {err}");
       std::process::exit(1);
     }
   }
@@ -1147,6 +1211,10 @@ fn dispatch_cli(command: &str, cli: &CliOptions) -> ! {
     #[cfg(feature = "v2-bot")]
     "--v2-doctor" => {
       dispatch_doctor(cli);
+    }
+    #[cfg(feature = "v2-bot")]
+    "--v2-import" => {
+      dispatch_import(cli);
     }
     #[cfg(feature = "v2-node")]
     "--v2-node" => {
@@ -1509,6 +1577,18 @@ mod tests {
     let cli = parse_cli(&args(&["--v2-selftest", "--v2-log-json", "--config", "/tmp/c.json"])).unwrap();
     assert_eq!(cli.command.as_deref(), Some("--v2-selftest"));
     assert!(cli.log_json);
+
+    let cli = parse_cli(&args(&[
+      "--v2-import", "--from", "/tmp/m.jsonl", "--dry-run", "--bot", "bot-a", "--config", "/tmp/c.json",
+    ])).unwrap();
+    assert_eq!(cli.command.as_deref(), Some("--v2-import"));
+    assert_eq!(cli.import_from.as_deref(), Some("/tmp/m.jsonl"));
+    assert!(cli.import_dry_run);
+    assert_eq!(cli.sessions_bot.as_deref(), Some("bot-a"));
+    let cli = parse_cli(&args(&["--v2-import", "--config", "/tmp/c.json"])).unwrap();
+    assert_eq!(cli.import_from, None);
+    assert!(!cli.import_dry_run);
+    assert!(parse_cli(&args(&["--v2-import", "--from"])).is_err());
   }
 
   #[cfg(feature = "v2-node")]
@@ -1538,6 +1618,9 @@ mod tests {
       "--v2-doctor",
       "--v2-log-json",
       "--v2-sessions",
+      "--v2-import",
+      "--from",
+      "--dry-run",
     ] {
       let err = parse_cli(&args(&[flag])).unwrap_err();
       assert!(err.contains("unknown argument"), "{flag}: {err}");
