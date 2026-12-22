@@ -150,6 +150,47 @@ jobs:
       - name: bash -n (v2-node chaos script)
         run: bash -n scripts/v2-node-chaos.sh
 
+  # R24：Windows 节点验收（M5 S2 无凭据部分）。
+  # 只验证 Windows 上的编译/测试与 CLI 冒烟；chaos/e2e 需临时 PG 与端口，仍只在本机人工执行，
+  # 因此这里不跑任何 bash 脚本。rustfmt 仍由 runtime job（ubuntu）负责。
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/runtime
+      - name: cargo test (headless,v2-bot,v2-node)
+        working-directory: apps/runtime
+        run: cargo test --features headless,v2-bot,v2-node
+      - name: Build CLI binary
+        working-directory: apps/runtime
+        run: cargo build --bin autoai-runtime --features headless,v2-bot,v2-node
+      # 已知断言：--v2-init 生成模板；--v2-check-config exit 0（需 apiKey 已配置，故 smoke 内注入测试用
+      # OPENAI_API_KEY，与真实 key 无关）；--v2-status --json schemaVersion=0（未初始化库）。
+      - name: CLI smoke (--v2-init / --v2-check-config / --v2-status)
+        working-directory: apps/runtime
+        env:
+          OPENAI_API_KEY: ci-test-key-not-a-secret
+        run: |
+          set -euo pipefail
+          bin="./target/debug/autoai-runtime.exe"
+          test -x "$bin"
+          cfg=ci-v2bot.json
+          "$bin" --v2-init --config "$cfg" --bot-id ci-bot --model ci-model --force
+          grep -q 'v2bot' "$cfg"
+          "$bin" --v2-check-config --config "$cfg"
+          status_out="$("$bin" --v2-status --json --config "$cfg")"
+          echo "$status_out" | head -5
+          echo "$status_out" | grep -q '"schemaVersion": 0'
+          rm -f "$cfg"
+
   # O5c / R5：prompt injection 红队用例集（O5b / R4 交付）作为阻断 job。
   # 用例 17 条 = 13 wake + 4 approval gate；4 条审批门用例只在 v2-node 构建下存在，
   # 因此 features 必须带 v2-node（只跑 headless,v2-bot 时这 4 条会打印 NOTE 被跳过）。

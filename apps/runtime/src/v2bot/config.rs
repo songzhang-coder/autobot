@@ -246,6 +246,8 @@ impl NodeConfig {
                 ));
             }
         }
+        // R24：Windows 没有 Unix 0600 位语义，token 文件由 ACL 控制；这里不校验权限位。
+        // 部署时建议用 `icacls <tokenFile> /inheritance:r /grant:r "%USERNAME%:R"` 只留读权限。
         #[cfg(not(unix))]
         let _ = meta;
         let raw = std::fs::read_to_string(path)
@@ -1317,7 +1319,16 @@ fn env_value(key: &str) -> Option<String> {
 }
 
 fn home_dir() -> Option<String> {
-    ["HOME", "USERPROFILE"].iter().find_map(|k| env_value(k))
+    // R24：Windows 上优先 USERPROFILE。Git Bash 的 HOME 常是 `/c/Users/...`（MSYS 形态），
+    // 交给 Windows API 会解析成「当前盘符下的 \c\Users\...」，导致 `~/` 展开失败。
+    #[cfg(windows)]
+    {
+        return ["USERPROFILE", "HOME"].iter().find_map(|k| env_value(k));
+    }
+    #[cfg(not(windows))]
+    {
+        ["HOME", "USERPROFILE"].iter().find_map(|k| env_value(k))
+    }
 }
 
 fn expand_home(path: &str) -> String {

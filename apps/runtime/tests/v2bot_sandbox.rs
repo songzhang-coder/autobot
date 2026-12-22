@@ -364,7 +364,19 @@ fn s5_build_plan_bwrap_missing_and_docker_missing() {
             Some(e.to_string_lossy().as_ref())
         );
         // 含 `/` 的名字按路径检查。
+
         assert!(sandbox::find_executable(e.to_string_lossy().as_ref(), "").is_some());
+    }
+    #[cfg(windows)]
+    {
+        // Windows：按 PATHEXT 补全扩展名，仅含扩展名的文件才算可执行。
+        let w = bin.join("toolx.exe");
+        std::fs::write(&w, "MZ").expect("write");
+        assert_eq!(
+            sandbox::find_executable("toolx", bin.to_string_lossy().as_ref()).as_deref(),
+            Some(w.to_string_lossy().as_ref())
+        );
+        assert!(sandbox::find_executable(w.to_string_lossy().as_ref(), "").is_some());
     }
     let _ = std::fs::remove_dir_all(&bin);
 }
@@ -557,6 +569,9 @@ fn run_one_exec(
     text
 }
 
+// R24：s9 三个分支都会真正执行 `/bin/echo`（argv allowlist + PATH/env_clear 属 Unix 语义），
+// 因此只在 Unix 上跑；Windows 上的 exec 配置/拒绝路径由 v2bot_tools.rs 与 CLI 用例覆盖。
+#[cfg(unix)]
 #[test]
 fn s9_exec_tool_refuses_when_sandbox_unavailable_and_honors_allow_unsafe() {
     let ws = workspace("s9-ws");

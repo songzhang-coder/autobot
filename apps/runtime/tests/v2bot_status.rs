@@ -431,19 +431,26 @@ fn s4_doctor_pass_and_fail_cases() {
         let _ = std::fs::remove_dir_all(&ro_ws);
     }
 
-    // 4d) PATH 移除 curl → FAIL
+    // 4d) PATH 移除 curl → FAIL（仅 Unix 可借此隐藏 curl；Windows CreateProcess 仍会搜索 System32）
     let empty_bin = workspace("s4-empty-bin");
-    let out = run_cli(
-        &[
-            "--v2-doctor",
-            "--config",
-            cfg_path.to_string_lossy().as_ref(),
-        ],
-        &[("PATH", empty_bin.as_path())],
-    );
-    let stdout = stdout_of(&out);
-    assert_eq!(out.status.code(), Some(1), "stdout={stdout}");
-    assert!(stdout.contains("[FAIL] curl"), "{stdout}");
+    #[cfg(unix)]
+    {
+        let out = run_cli(
+            &[
+                "--v2-doctor",
+                "--config",
+                cfg_path.to_string_lossy().as_ref(),
+            ],
+            &[("PATH", empty_bin.as_path())],
+        );
+        let stdout = stdout_of(&out);
+        assert_eq!(out.status.code(), Some(1), "stdout={stdout}");
+        assert!(stdout.contains("[FAIL] curl"), "{stdout}");
+    }
+    #[cfg(not(unix))]
+    {
+        eprintln!("s4 4d skip: Windows CreateProcess 对缺省搜索目录（System32）不受 PATH 影响，curl.exe 仍可找到");
+    }
 
     // 4e) 配置缺 llm.model → config FAIL，退出 1
     let bad_cfg_path = temp_path("s4-nomodel.json");

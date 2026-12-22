@@ -133,6 +133,22 @@ autoai-runtime --v2-node --config ~/.config/autobot/v2.json
 `--v2-status [--json]`（`llm.providers` 只列已启用 provider id，`node` 摘要只含 `tokenConfigured`）、
 `--v2-doctor`、`--v2-sessions`、`--v2-outbox status|dump|ack|prune`。所有输出均不包含 token/key 明文。
 
+### 4.1 Windows 节点（R24 预验收）
+
+Windows 与 Unix 共用同一份配置与同一套 CLI，差异集中在构建产物、路径、文件权限与锁语义：
+
+| 项 | Windows 做法 |
+|---|---|
+| 获取可执行文件 | 从 `v2.0.0-alpha.*` Release 下载 `autoai-runtime-<版本>-windows-x64.exe`（v2 资产按 `v2-bot,v2-node` 特性构建）；或本机 `cargo build --release --manifest-path apps/runtime/Cargo.toml --features headless,v2-bot,v2-node`（需 MSVC 生成工具） |
+| 运行 | `autoai-runtime.exe --v2-node --config %USERPROFILE%\.config\autobot\v2.json`（PowerShell/CMD）；`--v2-check-config` / `--v2-status --json` / `--v2-doctor` 与 Unix 用法一致 |
+| 路径 | `dbPath` / `workspaceRoot` / `tokenFile` 用 Windows 绝对路径（`C:\Users\...`）或 `~/`、`~\`；`~/` 在 Windows 优先按 `USERPROFILE` 展开（Git Bash 的 `HOME=/c/Users/...` 不会被误当成「当前盘符下的路径」）。不要直接把 `/c/Users/...` 这类 MSYS 形态写进 JSON |
+| 单进程锁 | `<dbPath>.lock` 用跨平台文件锁（Windows `LockFileEx`）：进程退出由内核释放；崩溃/断电残留的 `.lock` 文件**不再**阻塞下次启动（R24 前 Windows 走「独占创建」，残留会让 daemon 永久 `lock busy`）。`--v2-status` 的 `lockPresent` 与 doctor 的 `lock` 项只看文件是否存在，不取锁 |
+| token 权限 | Windows 没有 Unix `0600` 位语义，`read_token` 不校验权限位（Unix 仍强制 0600，其余位一律拒绝）；用 ACL 收紧：`icacls "%USERPROFILE%\.config\autobot\node.token" /inheritance:r /grant:r "%USERNAME%:R"` |
+| 沙箱 | Landlock 仅 Linux x86_64/aarch64。Windows 上 `tools.exec.sandbox.mode=auto` 在无 bwrap/docker 时按既有规则降级（未开 `allowUnsafe` 则拒绝执行）；需要隔离时用 Docker 桌面并把 mode 设为 `docker` |
+| CI 覆盖 | `.github/workflows/v2-ci.yml` 的 `windows` job（`windows-latest`）：`cargo test --features headless,v2-bot,v2-node` + `--v2-init` / `--v2-check-config` / `--v2-status --json` 冒烟；`v2-node-e2e.sh` / chaos 需要临时 PostgreSQL 与端口，仍只在 Linux 本机执行 |
+
+已知平台差异（**不承诺等价**）：`exec` 工具的 argv allowlist / PATH / `env_clear` 端到端用例只在 Unix 执行；Windows 上 `PATH` 取进程自身 PATH（可用 `tools.exec.path` 显式指定），可执行文件查找按 `PATHEXT` 补全扩展名（例如 `toolx` 匹配 `toolx.exe`），无扩展名的普通文件不视为可执行。以 Unix 为中心的真正端到端（e2e / chaos / PostgreSQL）目前不在 Windows 验收，Windows 侧只保证编译、单测/集成测试与 CLI 冒烟。
+
 ## 5. 握手、心跳与连接生命周期
 
 - runtime 在 `Authorization: Bearer <node_token>` 头携带 token 连接；网关在 Upgrade 前校验，失败返回 HTTP 401。
@@ -462,12 +478,16 @@ curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
 | `ask` 策略下工具一直不执行 | 浏览器是否连接到对应会话（未连接时立即 deny，`by=no_browser`）；`SELECT request_id,status,decision,decided_by,expires_at FROM agent.v2_node_permission_requests ORDER BY created_at DESC LIMIT 20;`；runtime 日志是否 `permission timeout` | 打开会话后在确认框点允许/拒绝；超时（默认 60s，`permissionTimeoutSec`）会一律 deny；检查 `expires_at` 与网关/system 时区 |
 | `permission.request` 被拒 `invalid_permission_request` | 帧是否缺 `requestId`/`tool` 或方向写反 | 按 §8.4 方向（runtime→gw request，gw→runtime response）发送；fixtures 见 `docs/v2-node-fixtures/` |
 | 连接被踢 `1008 rate_limited` | 是否短时间突发大量帧（如批量 `sync.push` 未分批）；`node_audit` 的 `node.rate_limited` 计数 | 按 §8.5 调整 `WS_NODE_RATE_LIMIT_PER_SEC`（默认 50/s）；runtime 会自动退避重连 |
+| Windows：`--v2-doctor` 的 `workspace` / `credentialExpiry` 带 `windows: ... skipped` | 正常：Windows 无 Unix `0600` 位语义，权限项由 ACL 控制 | 无需处理；按 §10 用 `icacls` 收紧 token 文件 ACL |
+| Windows：启动报「另一个 v2 daemon 正持有 …」 | 是否已有 `--v2-node`/`--v2-daemon` 在跑（`Get-Process autoai-runtime`）；报错文本含 `.lock` 文件与创建时长 | 停掉重复实例；进程退出后锁由内核自动释放，残留 `.lock` 不阻塞（可直接重试；确认无实例后可删 `.lock`） |
+| Windows：`~/` 配置路径解析到当前盘符下 | JSON 里写的是 Git Bash 的 `/c/Users/...`（MSYS 形态） | 改成 `C:\Users\...` 或 `~/`（Windows 优先按 `USERPROFILE` 展开），见 §4.1 |
 
 ## 10. 安全注意事项
 
 - node token、provider apiKey/authToken、`AUTOBOT_SECRET_KEY` 一律不进日志、审计、`--v2-status`、CLI 输出与
   验收证据；网关日志只记录 token 前 8 字符前缀（`tokenPrefix`）。
-- runtime 的 `tokenFile` 必须 `0600`（由 owner 独占），配置 JSON 建议 `0600`；不要把 token/key 写在命令行参数里
+- runtime 的 `tokenFile` 必须 `0600`（由 owner 独占），配置 JSON 建议 `0600`；Windows 无 0600 位语义，
+  用 ACL 收紧（`icacls <tokenFile> /inheritance:r /grant:r "%USERNAME%:R"`）。不要把 token/key 写在命令行参数里
   （会进 shell history/`ps` argv），用 0600 文件或环境变量传入。
 - `nv1:` 密文只允许出现在 `provider.config` 协议帧与本地 `providers.sealed_*` 列；`node_audit`/outbox/log
   不得出现密文或明文。

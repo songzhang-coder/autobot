@@ -266,10 +266,10 @@ pub fn find_executable(name: &str, path_value: &str) -> Option<String> {
         }
         #[cfg(not(unix))]
         {
-            true
+            has_windows_exec_ext(p)
         }
     };
-    if name.contains('/') {
+    if name.contains('/') || (cfg!(windows) && name.contains('\\')) {
         let p = Path::new(name);
         return if is_exec(p) {
             Some(name.to_string())
@@ -278,16 +278,51 @@ pub fn find_executable(name: &str, path_value: &str) -> Option<String> {
         };
     }
     let sep = if cfg!(windows) { ';' } else { ':' };
+    #[cfg(windows)]
+    let suffixes: Vec<String> = windows_pathext();
+    #[cfg(not(windows))]
+    let suffixes: Vec<String> = vec![String::new()];
     for dir in path_value.split(sep).map(str::trim) {
         if dir.is_empty() {
             continue;
         }
-        let cand = Path::new(dir).join(name);
-        if is_exec(&cand) {
-            return Some(cand.to_string_lossy().to_string());
+        for suffix in &suffixes {
+            let cand = Path::new(dir).join(format!("{name}{suffix}"));
+            if is_exec(&cand) {
+                return Some(cand.to_string_lossy().to_string());
+            }
         }
     }
     None
+}
+
+/// Windows：PATHEXT 列表（缺省 `.COM;.EXE;.BAT;.CMD`）。
+#[cfg(windows)]
+fn windows_pathext() -> Vec<String> {
+    let raw = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string());
+    raw.split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+        .collect()
+}
+
+/// 非 Unix 平台：文件扩展名是否在 PATHEXT 中（Windows 不以 mode 位判断可执行）。
+#[cfg(not(unix))]
+fn has_windows_exec_ext(p: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let ext = match p.extension().and_then(|e| e.to_str()) {
+            Some(e) => format!(".{}", e.to_ascii_lowercase()),
+            None => return false,
+        };
+        windows_pathext().iter().any(|x| *x == ext)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = p;
+        true
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -752,8 +787,16 @@ mod landlock_impl {
     }
 }
 
+/// Landlock 规则集句柄：只有 Linux x86_64/aarch64 真正使用（Unix 用 `OwnedFd`）；
+/// 其它平台（含 Windows / macOS）恒返回错误，句柄类型用 `()` 占位，保证跨平台可编译。
+#[cfg(unix)]
+pub type LandlockFd = std::os::fd::OwnedFd;
+/// 非 Unix：Landlock 不可用（返回错误），句柄占位为 `()`。
+#[cfg(not(unix))]
+pub type LandlockFd = ();
+
 /// 准备 Landlock 规则集；非 Linux x86_64/aarch64 直接返回错误。
-pub fn prepare_landlock(workspace: &Path) -> Result<std::os::fd::OwnedFd, String> {
+pub fn prepare_landlock(workspace: &Path) -> Result<LandlockFd, String> {
     #[cfg(all(
         target_os = "linux",
         any(target_arch = "x86_64", target_arch = "aarch64")

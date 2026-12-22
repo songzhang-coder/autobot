@@ -1123,6 +1123,21 @@ mod tests {
         std::fs::remove_dir_all(&ws).ok();
     }
 
+    // R24：exec 端到端会真正 spawn 子进程，`printf/true/sleep/env` 与 `/usr/bin:/bin` 是 Unix 语义；
+    // Windows 上由 CLI/config 用例覆盖配置与拒绝路径，执行路径见 `docs/v2-node.md` Windows 说明。
+    // R24：跨平台（不 spawn）：allowlist 外的 argv 在启动子进程前就被拒绝，Windows 同样成立。
+    #[test]
+    fn exec_allowlist_rejects_before_spawn_cross_platform() {
+        let ws = temp_ws("execreject");
+        let mut p = policy_for(&ws);
+        p.exec.enabled = true;
+        p.exec.allow = vec!["echo".into()];
+        let err = run_tool(&p, TOOL_EXEC, &json!({"argv": ["not-in-allowlist", "x"]})).unwrap_err();
+        assert!(err.to_string().contains("not allowed"), "{err}");
+        std::fs::remove_dir_all(&ws).ok();
+    }
+
+    #[cfg(unix)]
     #[test]
     fn exec_allowlist_success_denied_and_cwd_escape() {
         let ws = temp_ws("execok");
@@ -1158,6 +1173,7 @@ mod tests {
         std::fs::remove_dir_all(&ws).ok();
     }
 
+    #[cfg(unix)]
     #[test]
     fn exec_timeout_kills_and_output_truncates_and_env_cleared() {
         let ws = temp_ws("exectime");
