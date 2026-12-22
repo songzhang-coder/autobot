@@ -258,15 +258,23 @@ fn a3_violations_fail_and_exit_nonzero() {
         Some(1),
         "stdout={stdout} stderr={stderr}"
     );
+    // R24：tokenFilePermissions 仅在 Unix 检查 0600；Windows 走 ACL，报 PASS + 非 Unix 提示。
+    #[cfg(unix)]
+    let token_expectation = "[FAIL] tokenFilePermissions";
+    #[cfg(not(unix))]
+    let token_expectation = "[PASS] tokenFilePermissions";
     for expected in [
-        "[FAIL] tokenFilePermissions",
+        token_expectation,
         "[FAIL] permissionPolicy",
         "[FAIL] wsLocalLogin",
         "[WARN] execEnabled",
     ] {
         assert!(stdout.contains(expected), "missing {expected}: {stdout}");
     }
+    #[cfg(unix)]
     assert!(stdout.contains("chmod 600"), "{stdout}");
+    #[cfg(not(unix))]
+    assert!(stdout.contains("非 Unix 平台跳过 mode 检查"), "{stdout}");
     assert_no_secrets(&stdout);
     assert_no_secrets(&stderr);
 
