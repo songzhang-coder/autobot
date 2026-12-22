@@ -116,6 +116,7 @@ For containers, mount `AUTOAI_RUNTIME_ARTIFACTS` and **never** pass `WS_LOCAL_LO
 ## 8. Backup and upgrade
 
 - **Backup**: schedule daily `pg_dump` plus archives of `WS_AGENTS_ROOT` (sessions and bot workspaces) and `AUTOAI_RUNTIME_ARTIFACTS`; take an extra backup before every upgrade. See [self-hosting.en.md §5.1](self-hosting.en.md#51-backup-schedule-daily).
+  Prove a backup is actually restorable with `bash scripts/v2-backup-restore-drill.sh` (isolated PG + SQLite snapshot + count/integrity assertions; see [v2-ops.md §9](v2-ops.md#9-备份与恢复演练r2--o8a)).
 - **Upgrade**: download the new release artifacts (server / web / runtime), stop the gateway, replace the binary and `dist/web`, refresh runtime artifacts, start again and run `scripts/smoke.sh --deploy-dir <dir>`; confirm the log has no `ERROR` and `/api/runtime/version` returns the new version without a placeholder `gatewayVersion`.
 - **Rollback**: keep the previous binary, web bundle and runtime artifacts; switch back as described in [self-hosting.en.md §5.3](self-hosting.en.md#53-rollback) and restart.
 

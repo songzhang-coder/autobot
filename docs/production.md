@@ -120,6 +120,7 @@ systemd、Docker Compose、GHCR 镜像部署见 [self-hosting.md](self-hosting.m
 
 - **备份**：每日定时 `pg_dump` 数据库 + 打包 `WS_AGENTS_ROOT`（会话与岗位目录）与 `AUTOAI_RUNTIME_ARTIFACTS`；
   升级前额外做一次完整备份。命令示例见 [self-hosting.md §5.1](self-hosting.md#51-备份建议每日定时)。
+  备份是否**真能恢复**用 `bash scripts/v2-backup-restore-drill.sh` 演练（隔离 PG/SQLite 快照 + 计数与完整性断言，见 [v2-ops.md §9](v2-ops.md#9-备份与恢复演练r2--o8a)）。
 - **升级**：下载新版本 Release 资产（server / web / runtime），先停网关，替换二进制与 `dist/web`，
   更新 runtime 制品，再启动并跑 `scripts/smoke.sh --deploy-dir <部署目录>` 做只读自检；
   最后检查日志无 `ERROR`、`/api/runtime/version` 返回新版本且不带占位 `gatewayVersion`。
