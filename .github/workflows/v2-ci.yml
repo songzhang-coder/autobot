@@ -150,6 +150,46 @@ jobs:
       - name: bash -n (v2-node chaos script)
         run: bash -n scripts/v2-node-chaos.sh
 
+  # O5c / R5：prompt injection 红队用例集（O5b / R4 交付）作为阻断 job。
+  # 用例 17 条 = 13 wake + 4 approval gate；4 条审批门用例只在 v2-node 构建下存在，
+  # 因此 features 必须带 v2-node（只跑 headless,v2-bot 时这 4 条会打印 NOTE 被跳过）。
+  # 运行命令 = scripts/v2-redteam.sh（等价 cargo test --test v2bot_redteam），离线 mock 模型、零外网。
+  # 用时口径：测试二进制约 3–9s；job 总耗时含 cargo 编译，缓存命中后通常 <3 分钟。
+  redteam:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/runtime
+      # run: | 块内不要写列 0 heredoc；断言用 test/grep 单行。
+      - name: Redteam corpus (17 cases, features headless,v2-bot,v2-node)
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          bash scripts/v2-redteam.sh | tee /tmp/redteam.log
+          test "$(grep -c 'SUMMARY wake-path cases: 13/13 PASS' /tmp/redteam.log)" -eq 1
+          test "$(grep -c 'SUMMARY approval-gate cases: 4/4 PASS' /tmp/redteam.log)" -eq 1
+          test "$(grep -c 'ALL REDTEAM CASES PASS' /tmp/redteam.log)" -eq 1
+          echo "redteam_corpus_seconds=$(( $(date +%s) - start ))"
+      # 负对照：故意放宽策略的 3 条 #[ignore] 用例必须失败（cargo test 退出码 101），
+      # 证明断言能抓越权；若它们反而通过（rc=0）说明检测器失效，本 step 直接失败。
+      - name: Negative control (expect cargo test rc=101)
+        working-directory: apps/runtime
+        run: |
+          set -euo pipefail
+          set +e
+          cargo test --features headless,v2-bot,v2-node --test v2bot_redteam -- --ignored --nocapture > /tmp/redteam-negative.log 2>&1
+          rc=$?
+          set -e
+          echo "negative_control_rc=$rc"
+          test "$rc" -eq 101
+          test "$(grep -c 'FAILED' /tmp/redteam-negative.log)" -ge 3
+          test "$(grep -c 'test result: FAILED' /tmp/redteam-negative.log)" -eq 1
+
   # M5.1 起：版本钉 + workflow YAML 校验（v2 分支自己的门禁；main 的 ci.yml 只对 main PR 生效）。
   # fetch-depth: 0 让第 8 条能读到 v2.* tag 列表做旧版本号扫描。
   pins:
