@@ -19,6 +19,8 @@ M5 首批：把 v2 分支的版本号与发布流水线切到 `2.0.0-alpha.N` �
   server（linux-amd64）+ web tar + 5 平台 runtime + `SHA256SUMS.txt`，创建 **pre-release**
   （`prerelease: true`）并上传资产；容器镜像只推 `ghcr.io/songzhang-coder/autobot:v2.0.0-alpha.N`
   （**不推 `latest`**、不推 `0.2.x` 类标签）。`workflow_dispatch` 为干跑：只构建与打包，不建 Release、不推镜像。
+  `verify` job 断言 prerelease 状态、资产数 ≥ 13 且 13 个必需资产名逐个存在（v2 不产出 image `tar.gz`/`.sha256`，
+  比 main 的 15 件少 2）。
 - **v2-ci 增加 workflow YAML 校验**：`.github/workflows/*.yml` 全部用 `js-yaml` 解析，避免 YAML 语法错误静默失效。
 - **文档**：`docs/v2.md` 新增「版本与发布」小节（版本方案、tag 规则、发布链隔离、回滚口径）。
 - **文档修正**（承接 M4 收口核对）：`docs/ws-v2-node-protocol.md` 三处 `§` 交叉引用改为带文件名的正确指向
