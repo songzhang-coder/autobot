@@ -16,6 +16,7 @@
   - [ ] `bash -n scripts/smoke.sh`、`bash -n scripts/quickstart.sh`
   - [ ] `bash scripts/check-version-pins.sh` 通过（package.json / optionalDependency / bun.lock / Cargo / pubspec / desk-worker / Dockerfile+compose 默认版本 / 旧版本号残留）
 - [ ] 提交说明清晰（结构重构 / 文档 / `chore(release): vX.Y.Z` 分开提交），工作树干净
+- [ ] 涉及数据/目录结构的发布前跑一次恢复演练：`bash scripts/v2-backup-restore-drill.sh`（期望 `[drill] RESULT ... fail=0`，见 [v2-ops.md §8](v2-ops.md#8-备份与恢复演练r2--o8a)）
 
 ## 2. 发布
 

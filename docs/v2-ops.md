@@ -276,3 +276,78 @@ runtime 侧（`v2bot.node.tls`，env 覆盖前缀 `AUTOBOT_V2_NODE_TLS_*`）见 
 | `certificate_invalid` | CA 不匹配、证书无法解析、SNI/服务端名校验失败 | 检查两侧 `caFile` 是否同一 CA；服务端证书 `server-names` 是否覆盖连接地址 |
 | `node_mismatch` | 证书里的 nodeId 与 `hello.nodeId` 不一致 | 确认签发时用的 `--node-id` 与该节点实际 `nodeId` 一致 |
 | `insecure_transport` | `required` 下使用非回环 `ws://` 明文地址 | 改成 `wss://` |
+
+## 8. 备份与恢复演练（R2 / O8a）
+
+一句话：`scripts/v2-backup-restore-drill.sh` 把「备份 → 恢复到新实例 → 逐项校验 → 记录 RTO」跑成一条命令；
+备份能不能用，以脚本退出码与 `restore-checks.txt` 为准，不看「备份文件存在」这种假象。
+
+### 8.1 一条命令
+
+```bash
+source /home/autoai/.local/env.sh        # 把 PG 二进制与 cargo 加进 PATH（按你的环境替换）
+bash scripts/v2-backup-restore-drill.sh  # 末行 [drill] RESULT pass=15 fail=0 即通过
+```
+
+- runtime 二进制默认现场 `cargo build --features headless,v2-bot --bin autoai-runtime`；
+  已构建过可 `R2_RUNTIME_BIN=/path/to/autoai-runtime` 直接复用。
+- 产物在 `R2_EVIDENCE_DIR`（默认 `/tmp/r2-drill-evidence-<run>`）：
+  `manifest.json`（源端计数 + 工作区文件清单）、`restore-checks.txt`（逐项 PASS/FAIL + 失败原因）、
+  `rto.json`（各阶段耗时与 RTO）、`drill.log`。
+- `--keep` 保留工作目录与两个临时 PG 数据目录，便于排查；默认退出即清理。
+
+### 8.2 备份什么、怎么恢复、断言什么
+
+| 对象 | 备份方式 | 恢复方式 | 校验 |
+|---|---|---|---|
+| 网关 PG（`bots` / `sessions` / `session_events`） | `pg_dump --format=custom --compress=6`（只读快照事务） | `pg_restore --no-owner --no-privileges` 到新库 | 三张表计数与源端一致；`sessions` 无悬空 `bot_id` |
+| runtime 本地库（SQLite） | 只读连接 + `Connection.backup()`（等价 `VACUUM INTO`，处理 WAL，不阻塞写） | 快照拷贝进新目录 | `PRAGMA integrity_check=ok`；`--v2-status --json` 的 `counts` 与 `schemaVersion` 与源端一致 |
+| `WS_AGENTS_ROOT`（会话/工作区 + `runtime-artifacts`） | `tar -czf` | 解包到新目录 | 文件数、逐文件 sha256 与 `manifest.json` 的 `treeDigest` 全等 |
+
+备份文件（`pg.dump` / `agents.tar.gz` / `runtime.sqlite`）一律 `chmod 600`：工作区与会话文本属敏感数据，
+**`AUTOBOT_SECRET_KEY` 必须与备份分开保管**，否则恢复后服务商 Key 解不开。
+
+### 8.3 隔离要求（硬性）
+
+- 源端、恢复端各起一个**临时** PG：`127.0.0.1:15461` / `15462`，数据目录 `/tmp/r2-src-pgdata`、`/tmp/r2-dst-pgdata`；
+- 端口只允许 `15xxx`：脚本对 `14509`（宿主 PG）、`15432`、`5432`、`18080`（线上网关）**直接拒绝**；
+- 不跑 Docker、不连线上网关、不碰宿主 runtime；`--keep` 之外退出时停 PG 并删 `/tmp/r2-*`；
+- 对**真实**备份源演练（全程只读）：`bash scripts/v2-backup-restore-drill.sh --dsn <DSN> --sqlite <runtime.db> --agents-root <WS_AGENTS_ROOT>`；
+  `pg_dump` 走只读事务、SQLite 用只读连接，脚本只写 `$BACKUP` 与恢复目录。
+
+### 8.4 实测 RTO（2026-12-23，Ubuntu 云桌面，合成数据）
+
+同机、同一脚本、两种数据规模（`--bots/--sessions/--events`），数字取自各次 `rto.json` 的 `stagesMs`：
+
+| 规模（bots/sessions/events） | 备份 pgDump · agentsTar · sqliteSnapshot → `backupMs` | 恢复 pgRestore · sqliteRestore · agentsExtract → `restoreMs` | 校验 `verify` | **RTO** | backup+restore+verify | 备份文件字节（dump/tar/sqlite） |
+|---|---|---|---|---|---|---|
+| 20 / 40 / 200 | 323 · 22 · 66 → **411 ms** | 131 · 63 · 16 → **210 ms** | 277 ms | **487 ms** | 898 ms | 8,820 / 66,337 / 163,840 |
+| 200 / 2,000 / 50,000 | 499 · 23 · 180 → **702 ms** | 750 · 88 · 18 → **856 ms** | 576 ms | **1,432 ms** | 2,134 ms | 713,804 / 66,337 / 7,696,384 |
+
+两次都是 `pass=15 fail=0`、退出码 0。结论：这个量级下恢复本身是**秒级**（大样本 1.4 s），
+RTO 的实际瓶颈在「拿到备份文件」而不是「恢复」——要控的是备份窗口与备份文件的异地留存，不是恢复脚本。
+数据量继续放大时按上表逐项看 `pgRestore` 与 SQLite 快照拷贝两项即可；
+`exportFromPg` / `importToSqlite` 只在**换机重建** runtime 本库时才发生，不计入 RTO。
+
+破坏场景（同日实测）：`broken-sqlite` → `pass=13 fail=2`、`broken-agents` → `pass=14 fail=1`，
+退出码均为 **1**，失败项都带「原因」行（见 §8.6）——证明校验不是空转。
+
+RTO 口径：**从备份文件就绪到恢复实例通过全部校验**（restore + verify），不含备份动作本身耗时。
+备份耗时单独记在 `rto.json` 的 `backupMs`，便于推算「每日备份窗口 + 故障恢复」的总时长。
+
+### 8.5 恢复后检查清单
+
+1. 脚本末行 `[drill] RESULT ... fail=0`；`restore-checks.txt` 逐项 PASS（失败项会带「原因」一行）。
+2. 换机恢复时先确认 `AUTOBOT_SECRET_KEY` 与备份同时可用，再启动网关（否则加密的服务商 Key 解不开）。
+3. 对恢复库跑一次 `autoai-runtime --v2-status` 与 `--v2-doctor`，确认 `schemaVersion` 与网关版本匹配、无 FAIL。
+4. 抽样打开一个会话，比对历史消息内容与备份前一致（脚本已比对计数与文件 sha256，内容抽样是人工兜底）。
+5. 网关切到恢复实例前保留旧实例只读运行，确认新实例 `/healthz` 与登录周期正常后再切流量。
+
+### 8.6 破坏场景（脚本自检，用来证明校验真的在起作用）
+
+| 场景 | 命令 | 期望 |
+|---|---|---|
+| 快照损坏（截断 + 写坏文件头） | `bash scripts/v2-backup-restore-drill.sh --scenario broken-sqlite` | `FAIL ... integrity_check`、`FAIL ... --v2-status`，退出码 **1** |
+| 工作区包缺文件（排除 `blob.bin`） | `bash scripts/v2-backup-restore-drill.sh --scenario broken-agents` | `FAIL ... 文件清单一致` 且「原因」里列出 `缺文件: [...]`，退出码 **1** |
+
+两个场景都必须在演练阶段就「明确报错 + 非 0 退出」——只备份不校验，等于没有备份。
