@@ -53,7 +53,9 @@ chmod +x autoai-runtime-linux-x64
 ./autoai-runtime-linux-x64 --version   # 验证可执行
 ```
 
-> 该版本 Release 若未附带 runtime 资产（`v2.0.0-alpha.N` 目前只带 server / web / `SHA256SUMS.txt`），上面的 `curl` 会 404：此时安装 Rust 1.96+ 后重跑 `./scripts/quickstart.sh` 本机编译，或先 `--no-runtime` 在「添加环境」里用另一台机器 / SSH 环境。没有 runtime 时「添加本机」会 404，这是预期行为，不代表网关不可用。
+> `v2.0.0-alpha.N` 的 Release 资产含 5 平台 runtime（`linux-x64` / `linux-arm64` / `darwin-x64` / `darwin-arm64` / `windows-x64.exe`，各带 `.json` 清单；以 [Release 资产清单](https://github.com/songzhang-coder/autobot/releases) 为准）。若某次 Release 的 `curl` 返回 404，说明该次未附对应平台资产：此时安装 Rust 1.96+ 后重跑 `./scripts/quickstart.sh` 本机编译，或先 `--no-runtime` 在「添加环境」里用另一台机器 / SSH 环境。没有 runtime 时「添加本机」会 404，这是预期行为，不代表网关不可用。
+>
+> **v2 预发布试用**：从 [docs/v2-quickstart.md](v2-quickstart.md) 开始（本地 `--v2-daemon` 与网关节点 `--v2-node` 两条路径、排障与 alpha 边界）。注意 alpha.2 的 runtime 资产尚未内置 v2 特性（`--v2-daemon` / `--v2-node` 会报 `unknown argument`）；v2 特性 runtime 自后续 alpha（计划 `alpha.3`）起提供，以各次 Release 资产清单与实测为准。
 
 ### 方式 B：Docker Compose
 
