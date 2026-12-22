@@ -284,3 +284,30 @@ M4.3 与 M4.4 回归及本节 M4.5 断言）：
 `TestSyncPullAfterEventsAndAudit`（Go `internal/nodes/sync_pull_test.go`）、WS `sync.pull`→`sync.pull.result`
 往返（`sync_test.go`）、Rust `tests/v2bot_node_pull.rs`（v7→v8 迁移、分页导入与上下文、跳过自身 outbox、
 fixture、`recover_interrupted_prompts`）。e2e 未制造跨 20 页上限与 multipage `hasMore` 场景。
+
+## 16. M4.8 实测冻结（2026-12-22，隔离环境 chaos）
+
+取自 `scripts/v2-node-chaos.sh` 在隔离环境（临时 PG 15440/`agent_v2_chaos`、网关 18085、mock LLM 18086、
+预留备用端口 18087；不触碰 e2e 端口段 15439/18082–18084，也不触碰线上 18080/PG 14509/宿主 120，不跑 Docker）的实跑。
+脚本两种模式：`--smoke`（预算 180s、租约缩短为 5s，用于快速回归）与 `--full`（预算 1800s、租约 90s、整段断网 200s）；
+`CHAOS_RUN_PHASE_SEC = CHAOS_DURATION_SEC - CHAOS_OUTAGE_SEC - CHAOS_TAIL_RESERVE_SEC`（默认 tail 余量 0，
+即运行窗口覆盖完整预算）。证据目录 `chaos-<mode>-<run_id>/`（`summary.txt`、`assertions.log`、
+`checks/`、网关/runtime/mock 日志）。
+
+| 项 | 实测冻结值 |
+|---|---|
+| 最终 `--full` 运行 | `run_id=20261222-143141-1378030`、墙钟 **1848s**、运行段 1600s + 断网 200s、租约 90s；**134 PASS / 0 FAIL** |
+| 最终 `--smoke` 运行 | `run_id=20261222-142729-1375933`、墙钟 **209s**、运行段 165s + 断网 15s、租约 5s；**103 PASS / 0 FAIL** |
+| 长跑与故障注入 | full：prompt **172** 个（长跑段 160）、`kill -9` runtime **13** 次、`kill -9` 网关 **8** 次；网关累计事件 **1156** 行、`max(bot_seq)=1156` |
+| 租约回收与重指派 | 断网 200s（> 租约 90s）后 `ReclaimExpiredLeases` 回收，bot 重指派到节点 B；旧节点重连后不再持有 bot，日志出现多次 `v2 node connected`（重启/重连 ≥ 3） |
+| 离线队列与历史恢复 | 断网期间入站排队，恢复后 `turn.prompt` 补发完成；新节点 `sync.pull` 拉回历史并与网关事件集合一致 |
+| SIGKILL 中途 turn | `recover_interrupted_prompts` 产出 `status:"failed"`、`reason:"interrupted"` 的 terminal；该 prompt 的 mock 调用次数 ≤ 1（不重复调模型副作用） |
+| 终态与幂等 | 172 个已发 prompt 全部 settled，每个 key 恰一个有效终态（ok 171 / failed 1，`duplicate` 回执仅 `already_processed`）；A∩B∩C 执行集合不重复 |
+| 事件与序号 | `v2_node_events` 无重复 `event_id`（1156/1156）；`bot_seq` 连续 1..1156 无重复；同 run `seq` 连续（runs=173） |
+| 本地库一致性 | runtime A/B 均 `PRAGMA integrity_check=ok`；`processed_prompts` 无 `running` 残留、与 outbox/终态一致；outbox `turn.event` 全部 `sent` |
+| 重放 | 网关重启后重放 `sync.push`：**accepted 0 / duplicate 1156 / rejected 0**，事件行数与 `max(bot_seq)` 不变 |
+| 日志与脱敏 | 网关与两个 runtime 日志 0 `panic`/`FATAL`/`ERROR`（除白名单：注入故障的预期错误，full 运行标注 66 行）；日志只出现 `tokenPrefix`，`node_audit` 与证据目录扫描节点 token/provider key/本地兜底 key 明文与厂商密钥前缀 **0 命中** |
+| 同批 e2e | `scripts/v2-node-e2e.sh` 最终一轮 **268 PASS / 0 FAIL**（M3 74 + M4.1–M4.7 各片追加，含 M4.6 限流/清理/过期 token 与 M4.7 渠道 relay） |
+
+**本次未在 chaos 中覆盖的项**：真实公网丢包/跨机房分区、多节点集群调度与 HA、mTLS、Windows 跨平台 chaos
+（均已在规划中留待 M5）；chaos 只做单网关 + 两节点（A/B）与一个重放节点，不作连接数上限压测。
