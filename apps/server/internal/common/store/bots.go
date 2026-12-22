@@ -284,6 +284,21 @@ func (s *Store) SessionBotID(ctx context.Context, ownerUserID, sessionID string)
 	return NormalizeSessionBotID(botID), err
 }
 
+// BotOwnerNodeID 读 bots.owner_node_id；未分配节点（或没有该助手）返回空串。
+// M4.7：渠道 ingress 只有归属 v2 节点的助手才走 relay，其余保持本地 backend 路径。
+func (s *Store) BotOwnerNodeID(ctx context.Context, botID string) (string, error) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return "", nil
+	}
+	var nodeID string
+	err := s.queryRow(ctx, `SELECT COALESCE(owner_node_id, '') FROM bots WHERE id = $1`, botID).Scan(&nodeID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return strings.TrimSpace(nodeID), err
+}
+
 // SetSessionBotID 给会话写 bot_id，不改 bots.session_id。
 func (s *Store) SetSessionBotID(ctx context.Context, ownerUserID, sessionID, botID string) error {
 	ownerUserID, sessionID, botID = strings.TrimSpace(ownerUserID), strings.TrimSpace(sessionID), strings.TrimSpace(botID)

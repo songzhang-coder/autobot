@@ -86,6 +86,8 @@ type Manager struct {
 	life AssistantLife
 	// nodeBridge v2 节点桥（M4.2）：bots.owner_node_id 非空的会话走节点路径；nil 时全走本地。
 	nodeBridge NodeBridge
+	// relayReplies 渠道 relay 的本轮末尾 assistant 文本（key=runId，M4.7）；terminal 后清空。
+	relayReplies map[string]string
 	// botServers 本尊常驻 agentloop（永远 loop）；key=sessionId。
 	botServers map[string]*botServer
 	// botRuntimeSync 设置变更触发的运行时刷新；同一会话串行，进行中再来一次会再跑一轮。
@@ -207,6 +209,7 @@ func NewManager(st *store.Store, cfg config.Config) *Manager {
 		recallNotes:         make(map[string][]string),
 		compactNotes:        make(map[string]string),
 		botRuntimeSync:      make(map[string]*botRuntimeSyncState),
+		relayReplies:        make(map[string]string),
 		desktop:             desktop.NewManager(cfg.AgentsRoot),
 	}
 	m.voiceHub = voice.NewHub(m)

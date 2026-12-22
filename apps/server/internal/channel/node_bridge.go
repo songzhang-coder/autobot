@@ -22,6 +22,9 @@ const v2PromptMaxBytes = 64 * 1024
 type NodeBridge interface {
 	RouteNodeSession(ctx context.Context, ownerUserID, sessionID string) (nodes.NodeRoute, error)
 	PromptNodeBot(ctx context.Context, nodeID, botID, sessionID, text, idempotencyKey string) (nodes.PromptNodeResult, error)
+	// PromptNodeBotWithTrigger 同 PromptNodeBot，但显式指定 turn.prompt.data.trigger
+	//（M4.7：IM/渠道 ingress relay 传 "channel"）。
+	PromptNodeBotWithTrigger(ctx context.Context, nodeID, botID, sessionID, text, idempotencyKey, trigger string) (nodes.PromptNodeResult, error)
 	CancelNodeBot(ctx context.Context, botID, sessionID, runID string) (nodes.CancelResult, error)
 	ActiveNodeRun(ctx context.Context, botID, sessionID string) (string, bool, error)
 	// RespondNodePermission 处理浏览器 permission.response：命中 v2 待决时回节点并返回 true。
@@ -71,7 +74,12 @@ func (m *Manager) PushNodeTurnEvent(ev nodes.NodeTurnEvent) error {
 		Type:            strings.TrimSpace(ev.Type),
 		Data:            data,
 	}
-	return m.pushV2Envelope(sessionID, envelope)
+	if err := m.pushV2Envelope(sessionID, envelope); err != nil {
+		return err
+	}
+	// M4.7：渠道 relay 在同一批已接受事件上聚合回复（只处理带 relay 幂等键的 terminal）。
+	m.relayNodeEvent(ev)
+	return nil
 }
 
 // PushNodePermissionRequest 实现 nodes.PermissionSink：把 runtime→gw 的 permission.request

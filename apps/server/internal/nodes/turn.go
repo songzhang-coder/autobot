@@ -149,9 +149,16 @@ type PromptNodeResult struct {
 	Duplicate      bool   `json:"duplicate,omitempty"`
 }
 
-// PromptNodeBot 触发一轮在线 turn.prompt：先按幂等键占位 node_outbox，
-// 在线直发成功标 delivered，离线/失败保持 pending 等重连补发；重复幂等键直接返回 duplicate。
+// PromptNodeBot 触发一轮在线 turn.prompt（trigger 固定 "web"，供浏览器/调试端点使用）。
+// 先按幂等键占位 node_outbox，在线直发成功标 delivered，离线/失败保持 pending 等重连补发；
+// 重复幂等键直接返回 duplicate。
 func (m *Module) PromptNodeBot(ctx context.Context, nodeID, botID, sessionID, text, idempotencyKey string) (PromptNodeResult, error) {
+	return m.PromptNodeBotWithTrigger(ctx, nodeID, botID, sessionID, text, idempotencyKey, "web")
+}
+
+// PromptNodeBotWithTrigger 同 PromptNodeBot，但显式指定 turn.prompt.data.trigger
+// （M4.7：IM/渠道 ingress relay 用 "channel"）；trigger 为空回退 "web"。
+func (m *Module) PromptNodeBotWithTrigger(ctx context.Context, nodeID, botID, sessionID, text, idempotencyKey, trigger string) (PromptNodeResult, error) {
 	sessionID = strings.TrimSpace(sessionID)
 	nodeID = strings.TrimSpace(nodeID)
 	botID = strings.TrimSpace(botID)
@@ -181,11 +188,15 @@ func (m *Module) PromptNodeBot(ctx context.Context, nodeID, botID, sessionID, te
 	// runId 由网关生成并随 turn.prompt 下发：浏览器 abort 只知道会话，网关据此精确发 turn.cancel。
 	// 与 outbox 同一行持久化，重投/重试 runId 不变；runtime 未收到该字段时仍自行生成。
 	runID := "gw-" + uuid.NewString()
+	trigger = strings.TrimSpace(trigger)
+	if trigger == "" {
+		trigger = "web"
+	}
 	data := map[string]any{
 		"botId":          botID,
 		"runId":          runID,
 		"text":           text,
-		"trigger":        "web",
+		"trigger":        trigger,
 		"idempotencyKey": key,
 	}
 	if sessionID != "" {
@@ -215,7 +226,7 @@ func (m *Module) PromptNodeBot(ctx context.Context, nodeID, botID, sessionID, te
 			if sendErr := m.hub.Send(nodeID, raw); sendErr == nil {
 				m.markTurnPromptDelivered(ctx, outboxID)
 				m.recordAudit(ctx, nodeID, owner, "turn.prompt", map[string]any{
-					"botId": botID, "sessionId": sessionID, "idempotencyKey": key, "runId": runID, "mode": "online",
+					"botId": botID, "sessionId": sessionID, "idempotencyKey": key, "runId": runID, "mode": "online", "trigger": trigger,
 				})
 				return res, nil
 			}
@@ -223,7 +234,7 @@ func (m *Module) PromptNodeBot(ctx context.Context, nodeID, botID, sessionID, te
 	}
 	res.Queued = true
 	m.recordAudit(ctx, nodeID, owner, "turn.prompt", map[string]any{
-		"botId": botID, "sessionId": sessionID, "idempotencyKey": key, "runId": runID, "mode": "queued",
+		"botId": botID, "sessionId": sessionID, "idempotencyKey": key, "runId": runID, "mode": "queued", "trigger": trigger,
 	})
 	return res, nil
 }

@@ -20,6 +20,8 @@ func (m *Manager) Start(ctx context.Context) {
 		return
 	}
 	go m.resumeRunningSessions(ctx)
+	// M4.7：渠道 relay 入站待终态超时扫描（WS_V2_CHANNEL_TIMEOUT_SEC，未配置时不启动）。
+	go m.runChannelRelaySweeper(ctx)
 	if m.store != nil {
 		linuxhost.StartIdleReaper(ctx, m.store, time.Duration(m.config.DesktopIdleStopHours)*time.Hour, m.linuxHost)
 	}

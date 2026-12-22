@@ -63,6 +63,7 @@ curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
 | `WS_NODE_OUTBOX_RETENTION_DAYS` | `7` | outbox 保留天数：只删除 `acked` 与 `provider delivered` 且早于该窗口的行，`pending` 永不清理 |
 | `WS_NODE_PERMISSION_SWEEP_SEC` | `5` | 权限请求过期扫描间隔（秒，`<=0` 回退默认），复用 M4.4 `ExpireNodePermissions` |
 | `WS_NODE_TOKEN_SWEEP_SEC` | `300` | 过期 node token 扫描间隔（秒，`<=0` 回退默认）：置 `revoked_at` 并踢连接 `4002 auth_revoked` |
+| `WS_V2_CHANNEL_TIMEOUT_SEC` | `600` | M4.7 渠道 ingress relay 入站待终态超时（秒，默认 600）；超时由后台 sweeper 把入站置 `expired` 并推 `channel.reply{kind:"error",text:"执行超时",code:"timeout"}`；`<=0` 回退默认 600 |
 | `WS_LOCAL_LOGIN` | 关闭 | 仅本机调试用；开启后 `GET /api/auth/local/login` 免登；**对外部署必须关闭**并配置正式登录与 HTTPS `AUTH_PUBLIC_URL` |
 | `AUTOBOT_SECRET_KEY` | 无 | 32 字节主密钥（base64/base64url/hex）；网关用它静态加密 PG 中的 `llm_providers` 凭据（`enc:v1:`）。未配置会告警并按明文兼容模式工作，仅限开发环境 |
 
@@ -350,6 +351,44 @@ curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
   `idx_node_audit_type_created (event_type, created_at DESC)`、`idx_node_audit_node_id_desc (node_id, id DESC)`，
   只加索引、不改表结构；回滚无需降级。
 
+### 8.6 渠道 ingress relay（M4.7）
+
+外部聊天插件或任意渠道 ingress 对**归属 v2 节点**的助手（`bots.owner_node_id != ''`）发来的文本，经网关转
+`turn.prompt` 到节点执行，最终回复以既有 `channel.reply` 推回会话连接（浏览器/IM 监听者）并物化 `bot_im_messages`。
+本地助手（`owner_node_id` 为空）保持原有本地 backend 路径不变；`v=2`、消息类型 22 种、能力位协商都不变。
+
+- **入口**：`POST /api/channel/ingress`（Web/Runner 鉴权）body `{channel,text,sessionId?,botId?,attrs?,plain?}`。
+  `channel="web"|"mobile"` 为用户 UI 通道（不校验插件安装、不包装正文）；其它 channel 仍先经 `allowIngress`
+  插件 `session.ingress` 授权。`IngressModule.ingest` 在 `wrapInbound` 之后检测助手归属：`bot.OwnerNodeID == ""`
+  → 原本地 `EnqueuePrompt` 路径；非空 → relay。
+- **PG 迁移 `073_v2_channel_relay.sql`**：`v2_channel_messages`（`channel_message_id` 主键、`channel_type`、`bot_id`、
+  `session_id`、`node_id`、`idempotency_key` 唯一、`direction in|out`、`text`、`status accepted|replied|failed|expired`、
+  `created_at`、`updated_at`）与索引 `idx_v2_channel_messages_session (session_id, created_at DESC)`；只增表/索引，
+  `IF NOT EXISTS` 可重复执行。
+- **入站与幂等**：`channel_message_id = "<channel>:<attrs.messageId 或 uuid>"`，
+  `idempotency_key = "im:<channel>:<botId>:<messageId>"`（同时作为 `turn.prompt.idempotencyKey` 与 HTTP 响应
+  `{ok:true,data:{runId:<idempotencyKey>}}`）。同一 `channel_message_id` 重复 POST 直接返回既有 runId，不再写
+  `node_outbox`、不再调用模型。入站先写 `in` 行 `accepted`，再调 `PromptNodeBotWithTrigger(..., trigger="channel")`；
+  节点在线直发并标 `delivered`，节点离线则 `node_outbox` 留 `pending` 等待重连补发。发送失败把入站置 `failed`。
+- **出站聚合**：`Manager.relayNodeEvent` 在已接受的 `turn.event` 上聚合：`item.completed` 且
+  `data.message.role=="assistant"` 的非空 `content` 取最后一条；`turn.terminal` 到达时按带 `promptIdempotencyKey`/
+  `idempotencyKey` 的 `in` 行状态决定：
+  - `status=="ok"` → 若没有可用 assistant 文本则回退固定提示「执行完成，但本轮没有可发送的文本回复」，
+    写 `out` 行（`out:<channel_message_id>`、`idempotency_key + ":out"`）`replied`、把 `in` 行置 `replied`，
+    推 `channel.reply{kind:"text",text,sessionId,botId,runId,channelType}`；
+  - `status=="duplicate"` → 只把 `in` 行置 `replied`，不重复推回复；
+  - 其它 → `code` 只保留 `[a-z0-9_-]{1,40}` 的安全串（其余回落 `failed`），推
+    `channel.reply{kind:"error",text:"执行失败",code,sessionId,botId,runId,channelType}`（不含内部栈/凭据），
+    写 `out`/`in` 行 `failed`。
+  `channel.reply` 经既有 `pushChannelReply`（`pushEnvelope`）落 `session_events` 并同步物化 `bot_im_messages`
+  （`MaterializeBotImFromEnvelope` 已覆盖 `channel.reply`，无需额外投影映射）；out 行唯一约束保证同一入站只推一次。
+- **超时 sweeper**：`WS_V2_CHANNEL_TIMEOUT_SEC`（默认 600）控制后台 `runChannelRelaySweeper`；扫描
+  `direction='in' AND status='accepted' AND created_at < now-timeout` 的行，置 `out`/`in` 行 `expired` 并推
+  `channel.reply{kind:"error",text:"执行超时",code:"timeout"}`。节点离线导致 `node_outbox` 仍 `pending` 时，
+  重连补发后若 Runtime 按 `processed_prompts`/幂等键完成仍会走正常出站；超时只会发生一次（状态机保证）。
+- **限制/未做**：仅文本（附件/图片/语音等富媒体不支持）；真实 IM 插件（如 tuitui-bot）未在本片联调，隔离环境用
+  `channel:"web"` 等价验证；跨通道广播/指令斜杠菜单不做；通道认证与插件安装校验保持原样。
+
 ## 9. 排障
 
 | 现象 | 检查 | 处理 |
@@ -404,6 +443,10 @@ owner 可见；超时/无浏览器/离线一律 deny。
    `synced_events` 行数 == 网关 `v2_node_events` 行数、`messages` 重建 user/assistant 文本、新 prompt 的 mock LLM
    请求体包含历史 assistant 文本、不产生重复 outbox 上送、`synced_cursor` 单调；
 9. M4.6 运维与安全：短间隔 env 起网关（清理/扫描秒级）→ outbox `acked` 旧行被清理而 `pending` 仍在；
+9.5. M4.7 渠道 ingress relay：`POST /api/channel/ingress {channel:"web",botId,sessionId,text,attrs:{messageId}}` →
+   v2 节点收到 `turn.prompt{trigger:"channel"}` → mock LLM 回复 → 会话事件/`bot_im_messages` 可见且 WS 监听者收到
+   `channel.reply`；重复 POST 同 `messageId` 不重复调用 mock；节点离线入队、重连后补发并完成回复；mock 失败时推送
+   `channel.reply{kind:"error",text:"执行失败"}`；`v2_channel_messages` in/out 行状态正确；
    `WS_NODE_RATE_LIMIT_PER_SEC=5` 下突发 >5 帧/秒收到 `1008 rate_limited`（且 `node.rate_limited` 审计一条）；
       签发 `expiresAt=now+4s` 的 token（`WS_NODE_TOKEN_SWEEP_SEC=2`）连上后等扫描 → 被 `4002 auth_revoked` 踢、DB `revoked_at` 非空、重连 401；
 10. 证据目录扫描：0 命中 token/key 明文与厂商密钥前缀字面量。
