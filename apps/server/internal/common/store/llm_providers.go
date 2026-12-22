@@ -22,13 +22,26 @@ type LLMProvider struct {
 	IsDefault bool
 	CreatedAt time.Time
 	UpdatedAt time.Time
+	// M5.4 / S6：凭据轮转元数据（只加列；既有行 key_version 默认 1）。
+	KeyVersion   int64
+	KeyRotatedAt *time.Time
+	KeyExpiresAt *time.Time
 }
 
-const llmProviderColumns = `id, name, protocol, base_url, model, api_key, auth_token, is_default, created_at, updated_at`
+const llmProviderColumns = `id, name, protocol, base_url, model, api_key, auth_token, is_default, created_at, updated_at, key_version, key_rotated_at, key_expires_at`
 
 func scanLLMProvider(row interface{ Scan(...any) error }) (LLMProvider, error) {
 	var p LLMProvider
-	err := row.Scan(&p.ID, &p.Name, &p.Protocol, &p.BaseURL, &p.Model, &p.APIKey, &p.AuthToken, &p.IsDefault, &p.CreatedAt, &p.UpdatedAt)
+	var rotatedAt, expiresAt sql.NullTime
+	err := row.Scan(&p.ID, &p.Name, &p.Protocol, &p.BaseURL, &p.Model, &p.APIKey, &p.AuthToken, &p.IsDefault, &p.CreatedAt, &p.UpdatedAt, &p.KeyVersion, &rotatedAt, &expiresAt)
+	if rotatedAt.Valid {
+		t := rotatedAt.Time
+		p.KeyRotatedAt = &t
+	}
+	if expiresAt.Valid {
+		t := expiresAt.Time
+		p.KeyExpiresAt = &t
+	}
 	return p, err
 }
 
@@ -90,12 +103,37 @@ func (s *Store) CreateLLMProvider(ctx context.Context, p LLMProvider) error {
 	if err := sealProviderSecrets(&p); err != nil {
 		return err
 	}
+	if p.KeyVersion <= 0 {
+		p.KeyVersion = 1
+	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO llm_providers
-(id, name, protocol, base_url, model, api_key, auth_token, is_default)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+(id, name, protocol, base_url, model, api_key, auth_token, is_default, key_version)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
 		p.ID, strings.TrimSpace(p.Name), strings.TrimSpace(p.Protocol), strings.TrimRight(strings.TrimSpace(p.BaseURL), "/"),
-		strings.TrimSpace(p.Model), p.APIKey, p.AuthToken, p.IsDefault)
+		strings.TrimSpace(p.Model), p.APIKey, p.AuthToken, p.IsDefault, p.KeyVersion)
 	return err
+}
+
+// UpdateLLMProviderKeyRotation 重新封装凭据（当前 secretbox 主密钥版本）并写入轮转版本与到期时间（M5.4 / S6）。
+// 只更新凭据与轮转元数据列，不改名称/协议/默认标记；api_key/auth_token 为空时保持为空。
+func (s *Store) UpdateLLMProviderKeyRotation(ctx context.Context, p LLMProvider) error {
+	if s == nil {
+		return sql.ErrConnDone
+	}
+	if err := sealProviderSecrets(&p); err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE llm_providers SET
+	api_key = $2, auth_token = $3, key_version = $4, key_rotated_at = $5, key_expires_at = $6, updated_at = NOW()
+WHERE id = $1`,
+		strings.TrimSpace(p.ID), p.APIKey, p.AuthToken, p.KeyVersion, p.KeyRotatedAt, p.KeyExpiresAt)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 // UpdateLLMProvider 覆盖服务商的公开字段与凭据；id 必须已存在。

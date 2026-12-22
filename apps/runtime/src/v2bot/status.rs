@@ -665,10 +665,46 @@ fn check_credential_expiry(cfg: &V2BotConfig, db_path: &str) -> DoctorCheck {
             }
         }
     }
-    // M5.3 / S1：节点 token 是不透明随机串、provider key 只存密文（无到期元数据）；
-    // mTLS 客户端证书有明确到期时间：到期前 14 天（TLS_WARN_DAYS）告警并让 doctor 判 FAIL。
+    // M5.3 / S1：mTLS 客户端证书有明确到期时间：到期前 14 天（TLS_WARN_DAYS）告警并让 doctor 判 FAIL。
     #[allow(unused_mut)]
     let mut ok = true;
+    #[allow(unused_mut)]
+    let mut provider_keys_json: Vec<Value> = Vec::new();
+    // M5.4 / S6：provider key 到期状态（<14 天 WARN、已过期 EXPIRED 都让 doctor 判 FAIL）。
+    // provider_store 只在 v2-node 构建里存在；没有 v2-node 的构建收不到网关注入的 provider 行，输出空数组。
+    #[cfg(feature = "v2-node")]
+    {
+        let mut key_statuses: Vec<super::provider_store::ProviderKeyStatus> = Vec::new();
+        if db_path != ":memory:" && Path::new(db_path).exists() {
+            if let Ok(db) = Db::open_readonly(db_path) {
+                if let Ok(list) =
+                    super::provider_store::provider_key_statuses(&db, super::now_secs())
+                {
+                    key_statuses = list;
+                }
+            }
+        }
+        for st in &key_statuses {
+            let level = match st.status.as_str() {
+                "warn" => {
+                    ok = false;
+                    "WARN"
+                }
+                "expired" => {
+                    ok = false;
+                    "EXPIRED"
+                }
+                _ => "OK",
+            };
+            provider_keys_json.push(json!({
+                "providerId": st.provider_id,
+                "keyVersion": st.key_version,
+                "expiresInDays": st.expires_in_days,
+                "status": level,
+            }));
+        }
+    }
+    let provider_keys_detail = Value::Array(provider_keys_json).to_string();
     #[cfg(feature = "v2-node")]
     let mtls_detail = {
         let mode = normalize_mode(&cfg.node.tls.mode);
@@ -722,9 +758,10 @@ fn check_credential_expiry(cfg: &V2BotConfig, db_path: &str) -> DoctorCheck {
         name: "credentialExpiry",
         ok,
         detail: format!(
-            "nodeToken={} providers={} {mtls_detail}",
+            "nodeToken={} providers={} providerKeys={} {mtls_detail}",
             if node_token { "configured" } else { "missing" },
-            providers
+            providers,
+            provider_keys_detail
         ),
     }
 }
@@ -824,6 +861,7 @@ mod tests {
             context: super::super::context::ContextPolicy::default(),
             memory_file: "MEMORY.md".into(),
             log_json: false,
+            key_rotation_grace_sec: 3600,
             node: super::super::config::NodeConfig::default(),
             bots: Vec::new(),
             llm: super::super::config::LlmConfig {

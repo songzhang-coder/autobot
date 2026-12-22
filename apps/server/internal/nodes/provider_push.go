@@ -14,6 +14,46 @@ import (
 // ErrProviderUnsupported 表示服务商协议不在 M3 v2-node 支持范围（仅 OpenAI 兼容）。
 var ErrProviderUnsupported = errors.New("provider protocol not supported by node")
 
+// ErrProviderNotFound 表示轮转/下发的服务商不存在（M5.4 / S6）。
+var ErrProviderNotFound = errors.New("provider not found")
+
+// M5.4 / S6：凭据轮转周期与到期告警窗口（拍板 S6-D2 90 天；与 S1 证书 14 天告警一致）。
+const (
+	ProviderKeyValidity       = 90 * 24 * time.Hour
+	ProviderKeyExpiryWarnDays = 14
+)
+
+// ProviderKeyRotationInput 是手动轮转时可选的替换凭据；留空表示用当前 secretbox 主密钥重新封装原凭据。
+type ProviderKeyRotationInput struct {
+	APIKey    string
+	AuthToken string
+}
+
+// ProviderRotateResult 是一次凭据轮转的结果（只含元信息，不含明文/密文）。
+type ProviderRotateResult struct {
+	ProviderID string
+	KeyVersion int64
+	RotatedAt  time.Time
+	ExpiresAt  time.Time
+	Mode       string
+	Pushed     bool
+	Queued     bool
+}
+
+func providerKeyVersion(p store.LLMProvider) int64 {
+	if p.KeyVersion > 0 {
+		return p.KeyVersion
+	}
+	return 1
+}
+
+func providerKeyTimeString(t *time.Time) string {
+	if t == nil {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
 // ProviderPushResult 是一次 provider 下发/补发的结果（只含 provider id，不含任何密文/明文）。
 type ProviderPushResult struct {
 	Pushed  []string `json:"pushed"`
@@ -53,19 +93,26 @@ func buildProviderConfigData(p store.LLMProvider, nodeID string, key []byte) (ma
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{
+	data := map[string]any{
 		"providerId":    p.ID,
 		"configVersion": 1,
 		"protocol":      proto,
 		"baseUrl":       p.BaseURL,
 		"model":         p.Model,
 		"authScheme":    "bearer",
-		"keyVersion":    1,
+		"keyVersion":    providerKeyVersion(p),
 		"sealed": map[string]any{
 			"apiKey":    apiKeySealed,
 			"authToken": authTokenSealed,
 		},
-	}, nil
+	}
+	if p.KeyRotatedAt != nil {
+		data["keyRotatedAt"] = providerKeyTimeString(p.KeyRotatedAt)
+	}
+	if p.KeyExpiresAt != nil {
+		data["keyExpiresAt"] = providerKeyTimeString(p.KeyExpiresAt)
+	}
+	return data, nil
 }
 
 // pushProviderFrameOnline 用当前连接的会话密钥加密并发送 provider.config。
@@ -91,7 +138,7 @@ func (m *Module) pushProviderFrameOnline(ctx context.Context, nodeID string, p s
 	m.recordAudit(ctx, nodeID, ownerUserID, "provider.push", map[string]any{
 		"providerId": p.ID,
 		"protocol":   p.Protocol,
-		"keyVersion": 1,
+		"keyVersion": providerKeyVersion(p),
 		"mode":       "online",
 	})
 }
@@ -102,7 +149,10 @@ func (m *Module) queueProviderConfig(ctx context.Context, nodeID string, p store
 		"protocol":      p.Protocol,
 		"model":         p.Model,
 		"configVersion": 1,
-		"keyVersion":    1,
+		"keyVersion":    providerKeyVersion(p),
+	}
+	if p.KeyExpiresAt != nil {
+		payload["keyExpiresAt"] = providerKeyTimeString(p.KeyExpiresAt)
 	}
 	if err := m.queueNodeOutbox(ctx, nodeID, "", "provider.config", "provider.config:"+p.ID, payload); err != nil {
 		return
@@ -152,12 +202,93 @@ func (m *Module) PushProvidersToNode(ctx context.Context, nodeID string) (Provid
 			m.recordAudit(ctx, nodeID, ownerUserID, "provider.push", map[string]any{
 				"providerId": p.ID,
 				"protocol":   p.Protocol,
-				"keyVersion": 1,
+				"keyVersion": providerKeyVersion(p),
 				"mode":       "queued",
 			})
 		}
 	}
 	return res, nil
+}
+
+// RotateProviderKey 手动轮转模型凭据（M5.4 / S6）：
+//   - 用当前 secretbox 主密钥版本重新封装凭据（或采用 input 传入的新凭据），key_version+1；
+//   - 写入 key_rotated_at=now、key_expires_at=now+90 天；
+//   - 给目标节点推 provider.config（在线直发；离线入 outbox 以新版本补发）；
+//   - 记 node_audit{event_type:"provider.rotate", detail:{providerId,keyVersion}}（只含元信息）。
+func (m *Module) RotateProviderKey(ctx context.Context, nodeID, providerID string, input ProviderKeyRotationInput) (ProviderRotateResult, error) {
+	var out ProviderRotateResult
+	if m == nil || m.store == nil || m.ctx == nil || m.ctx.Store == nil {
+		return out, errors.New("nodes module not ready")
+	}
+	nodeID = strings.TrimSpace(nodeID)
+	providerID = strings.TrimSpace(providerID)
+	if nodeID == "" {
+		return out, ErrNotFound
+	}
+	if providerID == "" {
+		return out, ErrProviderNotFound
+	}
+	p, ok, err := m.ctx.Store.GetLLMProvider(ctx, providerID)
+	if err != nil {
+		return out, err
+	}
+	if !ok {
+		return out, ErrProviderNotFound
+	}
+	now := time.Now().UTC()
+	nextVersion := providerKeyVersion(p) + 1
+	apiKey := strings.TrimSpace(input.APIKey)
+	if apiKey == "" {
+		apiKey = p.APIKey
+	}
+	authToken := strings.TrimSpace(input.AuthToken)
+	if authToken == "" {
+		authToken = p.AuthToken
+	}
+	expiresAt := now.Add(ProviderKeyValidity)
+	p.APIKey = apiKey
+	p.AuthToken = authToken
+	p.KeyVersion = nextVersion
+	p.KeyRotatedAt = &now
+	p.KeyExpiresAt = &expiresAt
+	// 先落库（重新 secretbox.Seal，AAD 不变），再做下发；失败直接返回且不改审计。
+	if err := m.ctx.Store.UpdateLLMProviderKeyRotation(ctx, p); err != nil {
+		return out, err
+	}
+	ownerUserID := m.nodeOwner(ctx, nodeID)
+	res := newProviderPushResult()
+	if _, supported := providerProtocolForNode(p.Protocol); supported {
+		if m.hub != nil && m.hub.Online(nodeID) {
+			m.pushProviderFrameOnline(ctx, nodeID, p, &res, ownerUserID)
+		} else {
+			m.queueProviderConfig(ctx, nodeID, p, &res)
+			m.recordAudit(ctx, nodeID, ownerUserID, "provider.push", map[string]any{
+				"providerId": p.ID,
+				"protocol":   p.Protocol,
+				"keyVersion": p.KeyVersion,
+				"mode":       "queued",
+			})
+		}
+	}
+	m.recordAudit(ctx, nodeID, ownerUserID, "provider.rotate", map[string]any{
+		"providerId": p.ID,
+		"keyVersion": p.KeyVersion,
+	})
+	out = ProviderRotateResult{
+		ProviderID: p.ID,
+		KeyVersion: p.KeyVersion,
+		RotatedAt:  now,
+		ExpiresAt:  expiresAt,
+		Mode:       "skipped",
+	}
+	if len(res.Pushed) > 0 {
+		out.Mode = "online"
+		out.Pushed = true
+	} else if len(res.Queued) > 0 {
+		out.Mode = "queued"
+		out.Queued = true
+	}
+	return out, nil
 }
 
 func (m *Module) botsAssignedToNode(ctx context.Context, nodeID string) ([]leasedBot, error) {

@@ -118,7 +118,7 @@ fn s1_status_empty_db_json_and_text() {
     );
     assert_no_secrets(&stdout);
     let report: Value = serde_json::from_str(stdout.trim()).expect("json status");
-    assert_eq!(report["schemaVersion"], 8, "{report}");
+    assert_eq!(report["schemaVersion"], 9, "{report}");
     assert_eq!(report["dbPath"], db_path.to_string_lossy().as_ref());
     assert_eq!(report["configSource"], cfg_path.to_string_lossy().as_ref());
     assert_eq!(report["counts"]["sessions"], 0);
@@ -154,7 +154,7 @@ fn s1_status_empty_db_json_and_text() {
     );
     assert_no_secrets(&text);
     for want in [
-        "schemaVersion=8",
+        "schemaVersion=9",
         "counts: sessions=0 messages=0 outbox=0 wakeRuns=0",
         "bots: 0",
         "outbox: pending=0 sent=0 failed=0",
@@ -245,7 +245,7 @@ fn s2_status_counts_next_wake_and_recent_wake_runs() {
     );
     assert_no_secrets(&stdout);
     let report: Value = serde_json::from_str(stdout.trim()).expect("json status");
-    assert_eq!(report["schemaVersion"], 8, "{report}");
+    assert_eq!(report["schemaVersion"], 9, "{report}");
     assert_eq!(report["counts"]["sessions"], 1);
     assert_eq!(report["counts"]["messages"], 2);
     assert_eq!(report["counts"]["outbox"], 4);
@@ -719,7 +719,7 @@ fn s7_metrics_text_contains_expected_metrics() {
         );
     }
     assert!(
-        stdout.contains("autobot_v2_runtime_schema_version 8"),
+        stdout.contains("autobot_v2_runtime_schema_version 9"),
         "{stdout}"
     );
     assert!(

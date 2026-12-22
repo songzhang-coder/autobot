@@ -19,7 +19,7 @@ use crate::v2bot::{format_ts, V2Error, V2Result};
 use super::assign::{apply_bot_frame, AssignAction};
 use super::client::{NodeError, SessionHandler};
 use super::permission::PermissionGate;
-use super::provider::{apply_provider_frame, ProviderAction};
+use super::provider::{apply_provider_frame_with_grace, ProviderAction};
 use super::sync::{
     apply_sync_pull_result, build_sync_pull, build_sync_pushes, handle_sync_ack, SyncTracker,
     SYNC_PULL_LIMIT_MAX, SYNC_PULL_PAGE_DELAY,
@@ -406,9 +406,19 @@ impl NodeSession {
             env.msg_type,
             MessageType::ProviderConfig | MessageType::ProviderRevoke
         ) {
-            if let Some(outcome) =
-                apply_provider_frame(&self.db, &self.token, &self.node_id, env, now)?
-            {
+            let grace_sec = self
+                .v2cfg
+                .as_ref()
+                .map(|c| c.key_rotation_grace_sec)
+                .unwrap_or(crate::v2bot::config::DEFAULT_KEY_ROTATION_GRACE_SEC);
+            if let Some(outcome) = apply_provider_frame_with_grace(
+                &self.db,
+                &self.token,
+                &self.node_id,
+                env,
+                now,
+                grace_sec,
+            )? {
                 match outcome.action {
                     ProviderAction::Created | ProviderAction::Updated => {
                         if env.msg_type == MessageType::ProviderConfig {
