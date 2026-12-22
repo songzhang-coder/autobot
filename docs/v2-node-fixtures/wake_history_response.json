@@ -1,0 +1,47 @@
+{
+  "v": 2,
+  "type": "wake.history.response",
+  "id": "00000000-0000-4000-8000-000000000030",
+  "ts": "2026-12-23T02:00:01Z",
+  "nodeId": "rt-6c2112a44e224a4e",
+  "botId": "bot-1",
+  "data": {
+    "requestId": "wake-hist-1",
+    "ok": true,
+    "botId": "bot-1",
+    "paused": false,
+    "pausedAt": null,
+    "nextWakeAt": 1800000300,
+    "runs": [
+      {
+        "wakeId": "bot-1:event:evt-1",
+        "botId": "bot-1",
+        "sessionId": "s-1",
+        "trigger": "event",
+        "eventId": "evt-1",
+        "rerunOf": null,
+        "status": "failed",
+        "attempt": 2,
+        "lastError": "模型调用失败：上游超时",
+        "triggerText": "请总结今天的告警",
+        "scheduledAt": 1800000010,
+        "startedAt": 1800000011,
+        "finishedAt": 1800000040
+      }
+    ],
+    "queue": [
+      {
+        "queueId": "bot-1:rq:1800000050:0",
+        "botId": "bot-1",
+        "trigger": "rerun",
+        "eventId": null,
+        "rerunOf": "bot-1:event:evt-1",
+        "status": "pending",
+        "text": "请总结今天的告警",
+        "createdAt": 1800000050,
+        "consumedAt": null
+      }
+    ],
+    "counts": {"runs": 1, "queue": 1, "failed": 1}
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "v": 2,
+  "type": "wake.history.request",
+  "id": "00000000-0000-4000-8000-000000000029",
+  "ts": "2026-12-23T02:00:00Z",
+  "nodeId": "rt-6c2112a44e224a4e",
+  "botId": "bot-1",
+  "data": {
+    "requestId": "wake-hist-1",
+    "botId": "bot-1",
+    "status": "failed",
+    "queueStatus": "pending",
+    "limit": 20
+  }
+}

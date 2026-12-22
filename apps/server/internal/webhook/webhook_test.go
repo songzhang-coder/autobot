@@ -405,3 +405,34 @@ func TestBuildWakeControlFrame(t *testing.T) {
 		t.Fatalf("resume data=%v", env2.Data)
 	}
 }
+
+// TestBuildWakeRerunFrame 覆盖 R11：按 wakeId 重跑帧（action=rerun、wakeId 回显、中文 reason 截断）。
+func TestBuildWakeRerunFrame(t *testing.T) {
+	frame, err := buildWakeRerunFrame("node-1", "bot-1", "bot-1:event:evt-1", " 手动重跑 ")
+	if err != nil {
+		t.Fatalf("build rerun frame: %v", err)
+	}
+	env, err := v2proto.Decode(frame)
+	if err != nil {
+		t.Fatalf("decode frame: %v", err)
+	}
+	if env.Type != v2proto.MsgWakeControl {
+		t.Fatalf("type=%s want %s", env.Type, v2proto.MsgWakeControl)
+	}
+	if env.BotID != "bot-1" || env.NodeID != "node-1" {
+		t.Fatalf("bot=%q node=%q", env.BotID, env.NodeID)
+	}
+	data := env.Data
+	if data["action"] != "rerun" || data["botId"] != "bot-1" {
+		t.Fatalf("data=%v", data)
+	}
+	if data["wakeId"] != "bot-1:event:evt-1" {
+		t.Fatalf("wakeId=%v", data["wakeId"])
+	}
+	if data["reason"] != "手动重跑" {
+		t.Fatalf("reason=%v", data["reason"])
+	}
+	if !strings.HasPrefix(env.ID, "ctl-") {
+		t.Fatalf("id=%q want ctl- prefix", env.ID)
+	}
+}

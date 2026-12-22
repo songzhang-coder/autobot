@@ -4,7 +4,7 @@
 
 - 协议主版本：`v = 2`（信封字段 `v`）
 - 单帧上限：`1048576` 字节（1 MiB，按 UTF-8 编码后 JSON 字节数）
-- 共享 fixtures：`docs/v2-node-fixtures/*.json`（16 个；Go 与 Rust 两侧测试读取同一目录解码对比）
+- 共享 fixtures：`docs/v2-node-fixtures/*.json`（18 个；Go 与 Rust 两侧测试读取同一目录解码对比）
 - 双端实现：Go `apps/server/internal/common/v2proto/envelope.go`；Rust `apps/runtime/src/v2bot/protocol.rs`
 
 ## 1. 信封
@@ -54,7 +54,7 @@
 | gw→runtime | `provider.revoke` | 撤销服务商配置 | `providerId`, `reason` |
 | gw→runtime | `turn.prompt` | 在线触发一轮模型执行 | `botId`, `sessionId?`, `text`, `trigger`, `idempotencyKey` |
 | gw→runtime | `turn.cancel` | 取消进行中的 turn | `botId`, `sessionId`, `runId` |
-| gw→runtime | `wake.control` | 暂停/恢复 bot 或按 `wakeId` 重跑（R10；共 25 种消息类型） | `botId`, `action`（`pause`/`resume`/`rerun`）, `reason?`, `wakeId?` |
+| gw→runtime | `wake.control` | 暂停/恢复 bot 或按 `wakeId` 重跑（R10；当前白名单共 27 种） | `botId`, `action`（`pause`/`resume`/`rerun`）, `reason?`, `wakeId?` |
 | gw→runtime | `permission.response` | 人工权限答复（M4.4：浏览器确认后由网关转发） | `requestId`, `decision`（`allow`/`deny`）, `by?` |
 | runtime→gw | `turn.event` | turn 过程事件（对齐 v4 item 生命周期与 terminal） | `eventId`, `runId`, `seq`, `kind`, `type`, `data{}` |
 | runtime→gw | `permission.request` | `ask` 策略下需浏览器确认的权限请求（M4.4；只读工具直放） | `requestId`, `tool`, `argv?`, `reason?`, `expiresAt?`, `runId?` |
@@ -66,9 +66,11 @@
 | 双向 | `sync.ack` | 游标确认（单调） | `botId`, `cursor`, `ackedIds[]` |
 | gw→runtime | `memory.request` | 网关代理 Web 记忆页的读写请求（R9；live-only，按 `requestId` 关联） | `requestId`, `botId`, `action`（`list\|search\|add\|update\|forget`）, `layer?`, `key?`, `content?`, `id?`, `query?`, `limit?` |
 | runtime→gw | `memory.response` | `memory.request` 的应答（R9；live-only，不进 outbox） | `requestId`, `ok`, `action?`, `items?`, `item?`, `forgotten?`, `error?{code,message}` |
+| gw→runtime | `wake.history.request` | 任务历史查询（R11；live-only，按 `requestId` 关联） | `requestId`, `botId`, `status?`, `queueStatus?`, `limit?` |
+| runtime→gw | `wake.history.response` | `wake.history.request` 的应答（R11；live-only，不进 outbox） | `requestId`, `ok`, `botId?`, `paused?`, `pausedAt?`, `nextWakeAt?`, `runs?[]`, `queue?[]`, `counts?`, `error?{code,message}` |
 | 双向 | `ping` / `pong` | 保活 | `nonce?` |
 
-当前白名单共 **24** 种（M4.5 冻结时 22 种 + R9 新增 `memory.request`/`memory.response`）。
+当前白名单共 **27** 种（M4.5 冻结时 22 种 + R9 `memory.request`/`memory.response` 2 种 + R10 `wake.control` 1 种 + R11 `wake.history.request`/`wake.history.response` 2 种）。
 
 ## 3. 能力协商
 
@@ -201,6 +203,8 @@
 | `sync_pull_result.json` | `sync.pull.result` | `botId="bot-1"`、`supported=true`、`events` 长度 2、`events[0].payload.type="item.completed"`、`hasMore=false` |
 | `memory_request.json` | `memory.request` | `botId="bot-1"`、`requestId="mem-req-1"`、`action="add"`、`layer="profile"` |
 | `memory_response.json` | `memory.response` | `requestId="mem-req-1"`、`ok=true`、`item.source="web"`、`item.provenance="gateway-web"` |
+| `wake_history_request.json` | `wake.history.request` | `botId="bot-1"`、`requestId="wake-req-1"`、`status="failed"`、`limit=3` |
+| `wake_history_response.json` | `wake.history.response` | `requestId` 回显、`ok=true`、`runs`/`queue` 各 1 条、`counts.failed=1` |
 
 Go 测试：`cd apps/server && go test ./internal/common/v2proto -count=1`；Rust 测试：`cd apps/runtime && cargo test --features headless,v2-bot --test v2bot_protocol`。
 
@@ -329,3 +333,28 @@ Web 记忆页（`docs/v2.md` §29）不要求 runtime 监听入站 HTTP（D4）�
 - **安全边界**：runtime 只接受已分配给本节点（`source="gateway"` 且 `owner_node_id == 自身 nodeId`）的 bot；其它节点/本地/不存在 bot 分别回 `forbidden`/`bot_not_found`。动作白名单与 layer 白名单（`profile|projects|episodic`）；内容 ≤ 65536 字符、key/query/id ≤ 200 字符；`source` 由 runtime 固定写入（Web 新建为 `web`、`provenance="gateway-web"`，编辑保留原来源），响应不带节点 token/密文。参数/长度校验与归属校验在网关侧同样先做一遍（HTTP 状态码：400 参数/长度/JSON 校验失败或 runtime `invalid_args`，403 runtime `forbidden`，404 节点或助手/记忆不存在或 runtime `not_found`/`bot_not_found`，409 助手未分配给该节点或 runtime `conflict`，502 runtime 其他错误，503 节点离线，504 超时，500 网关内部错误）。
 - **失败与回滚**：节点离线 503、未超时未回 504；协议为新增消息类型，旧 runtime 不识别时网关超时/报错，不影响既有 22 种消息与 `v=2`；关闭 Web 入口（不点开记忆按钮）即无额外帧。
 - **共享 fixtures**：新增 `docs/v2-node-fixtures/memory_request.json`、`memory_response.json`（fixtures **14 → 16**，白名单 **22 → 24**）；Go/Rust 双端 `TestFixturesDecode`/`p1_all_fixtures_decode_on_both_sides` 断言 16 个。
+
+## 18. R11 任务历史（`wake.history.request` / `wake.history.response`）
+
+Web 任务历史页（`docs/v2.md` §31）沿用 D4：浏览器 → 网关 REST → `/ws/v2/node` → runtime 本地 SQLite
+（`wake_runs` / `wake_queue` / `bot_pauses`，schema v12），不要求 runtime 监听入站端口。
+
+- **方向与关联**：`wake.history.request` 仅 gw→runtime（信封带 `botId` 与 `data.requestId`）；runtime 对每个非空
+  `requestId` 回恰好一帧 `wake.history.response`（`data.requestId` 回显），live-only 不写 outbox；`requestId` 为空丢弃。
+  网关按 `(nodeId, requestId)` 在内存等待表关联，默认超时 8 秒（超时 504），不改 PG 表/迁移。
+- **`wake.history.request.data`**：`{requestId, botId, status?, queueStatus?, limit?}`；
+  `status ∈ running|ok|failed|cancelled`，`queueStatus ∈ pending|paused|consumed|done|failed`，`limit` 缺省 50、上限 200。
+- **`wake.history.response.data`**：成功 `{requestId, ok:true, botId, paused, pausedAt?, nextWakeAt?, runs[], queue[],
+  counts:{runs,queue,failed}}`；失败 `{requestId, ok:false, error:{code,message}}`，
+  `code ∈ invalid_args|bot_not_found|forbidden|internal`。
+  run 字段：`wakeId,botId,sessionId,trigger,eventId,rerunOf,status,attempt,lastError,triggerText,scheduledAt,startedAt,finishedAt`；
+  queue 字段：`queueId,botId,trigger,eventId,rerunOf,status,text,createdAt,consumedAt`。
+- **返回顺序与截断**：run 最近优先（同秒按写入顺序倒序）取前 `limit` 条；`triggerText` ≤500 字符、`lastError` ≤4000 字符、
+  队列 `text` ≤500 字符（含省略号，总长不超过上限）。`counts.failed` 按返回条目统计。
+- **安全边界**：runtime 只接受已分配本节点（`source="gateway"` 且 `owner_node_id == 自身 nodeId`）的 bot；
+  其它节点/本地/不存在 bot 分别回 `forbidden`/`bot_not_found`。响应不含节点 token、`nv1:` 密文或 API key。
+- **HTTP 映射（网关侧）**：400 `invalid_args`、403 `forbidden`、404 `bot_not_found`/`not_found`、409 `conflict`、
+  502 其它 runtime 错误、503 节点离线、504 超时、500 网关内部错误；文案中文并给下一步。
+- **共享 fixtures**：新增 `docs/v2-node-fixtures/wake_history_request.json`、`wake_history_response.json`
+  （fixtures **16 → 18**，白名单 **25 → 27**）；Go/Rust 双端 `TestFixturesDecode`/`p1_all_fixtures_decode_on_both_sides`
+  断言 18 个。
