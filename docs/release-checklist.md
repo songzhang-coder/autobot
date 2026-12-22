@@ -17,6 +17,7 @@
   - [ ] `bash scripts/check-version-pins.sh` 通过（package.json / optionalDependency / bun.lock / Cargo / pubspec / desk-worker / Dockerfile+compose 默认版本 / 旧版本号残留）
 - [ ] 提交说明清晰（结构重构 / 文档 / `chore(release): vX.Y.Z` 分开提交），工作树干净
 - [ ] 涉及数据/目录结构的发布前跑一次恢复演练：`bash scripts/v2-backup-restore-drill.sh`（期望 `[drill] RESULT ... fail=0`，见 [v2-ops.md §9](v2-ops.md#9-备份与恢复演练r2--o8a)）
+- [ ] 发布后在新/升级环境跑一遍用户自检：`bash scripts/doctor.sh`（末行 `0 failed` 或 `--json` 的 `ok=true`；FAIL 项按「修法」处理，见 [v2-ops.md §10](v2-ops.md#10-用户侧一键自检与告警模板o8b--r17)）
 
 ## 2. 发布
 

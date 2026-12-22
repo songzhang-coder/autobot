@@ -112,6 +112,7 @@ For containers, mount `AUTOAI_RUNTIME_ARTIFACTS` and **never** pass `WS_LOCAL_LO
 3. Use "Add local machine" to get the install command; run it on a user machine and see the device online.
 4. Create an assistant bound to that machine, configure a model (`/settings/models`), and send the first message.
 5. A Google account outside the allowlist gets the 403 Chinese page and no `agent.users` row is created.
+6. Run `bash scripts/doctor.sh` on the host: no FAIL (WARN usually means optional pieces such as "gateway not running / metrics disabled / DB not initialized"); fix each FAIL using the printed remedy or see [v2-ops.md §10](v2-ops.md#10-用户侧一键自检与告警模板o8b--r17).
 
 ## 8. Backup and upgrade
 

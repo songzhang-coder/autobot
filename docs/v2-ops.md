@@ -411,3 +411,66 @@ RTO 口径：**从备份文件就绪到恢复实例通过全部校验**（restor
 | 工作区包缺文件（排除 `blob.bin`） | `bash scripts/v2-backup-restore-drill.sh --scenario broken-agents` | `FAIL ... 文件清单一致` 且「原因」里列出 `缺文件: [...]`，退出码 **1** |
 
 两个场景都必须在演练阶段就「明确报错 + 非 0 退出」——只备份不校验，等于没有备份。
+
+## 10. 用户侧一键自检与告警模板（O8b / R17）
+
+前面 §2–§9 是分项工具（`--v2-status`、`--v2-doctor`、`--v2-security-audit`、备份演练）。
+这一节把它们收成**用户自己就能跑**的一条命令，并给出配套的告警规则模板。
+
+### 10.1 一条命令
+
+```bash
+bash scripts/doctor.sh                 # 人读输出（PASS/WARN/FAIL + 中文修法）
+bash scripts/doctor.sh --json          # 机读：stdout 只有 JSON，便于接监控/值班机器人
+bash scripts/doctor.sh --config ~/.autoai/config.json \
+  --gateway-url http://127.0.0.1:8765 --metrics-token "$WS_METRICS_TOKEN"
+```
+
+- runtime 二进制查找顺序：`--runtime-bin` → `$WS_AGENTS_ROOT/runtime-artifacts/autoai-runtime-<os>-<arch>` → `PATH`；
+  显式给了 `--runtime-bin` 就**不回退**（写错路径直接 FAIL，避免误用别的 runtime）。
+- 只读：不写库、不取锁、不重启服务、不起临时服务；只发 GET 请求与读文件。
+- 退出码：`0` 无 FAIL（允许 WARN）；`1` 至少一项 FAIL；`2` 用法/内部错误（缺 `curl`/`python3` 等）。
+
+### 10.2 检查项与判据
+
+| id | 检查 | PASS / WARN / FAIL |
+|---|---|---|
+| `runtime-bin` | runtime 是否可执行、版本 | PASS=找到；FAIL=找不到（给出制品下载指引） |
+| `runtime-config` | 配置可解析且含 `v2bot` | PASS=可解析；WARN=文件不存在（尚未初始化）；FAIL=不是 JSON/缺块 |
+| `runtime-doctor` | 调 `autoai-runtime --v2-doctor` | PASS=退出 0；FAIL=有 `[FAIL]`（原样带上摘要）；缺 runtime/配置则 WARN 跳过 |
+| `runtime-schema` | 调 `--v2-status --json` 读 `schemaVersion` | PASS=可读且版本匹配；WARN=`schemaVersion=0` 未初始化；FAIL=旧库需迁移（提示先跑 `--v2-daemon`/`--v2-selftest`）或读取失败 |
+| `node-token` | `node.tokenFile` 是否存在且权限 600 | PASS=600/400 或走 `tokenEnv` 或离线模式；WARN=离线时文件缺失；FAIL=权限过宽、或 `node.enabled=true` 却没令牌 |
+| `gateway-healthz` | GET `/healthz` 并解析 `data.modules` | PASS=全 `ok:true`；FAIL=不可达/非 2xx/任一 `ok:false`（列出模块名） |
+| `gateway-port` | `--gateway-url` 的端口 | PASS=可连且是本网关；FAIL=端口被其它进程占用；WARN=端口空闲（网关未启动） |
+| `gateway-metrics` | 有令牌时 GET `/metrics` | PASS=200 且 ≥8 行 `autobot_v2_node_*`；WARN=未给令牌（默认关闭）/404/200 但行数不足；FAIL=401 或其它错误码 |
+
+### 10.3 `--json` 结构
+
+```json
+{
+  "ok": false,
+  "checks": [
+    {"id": "runtime-bin", "status": "FAIL", "message": "找不到可执行的 runtime（查过 …）",
+     "fix": "把 Release 的 autoai-runtime-linux-x64（及 .json）放到 … 或用 --runtime-bin 指定"}
+  ],
+  "exitCode": 1
+}
+```
+
+- `status` 仅 `PASS|WARN|FAIL`；`fix` 对 PASS 为空串；`checks` 顺序固定（上表 8 项，缺 runtime/配置时后续项记 WARN）。
+- `exitCode` 与进程退出码一致（`ok=true` ⇔ `exitCode=0`），可直接用 `jq -e '.ok'` 判。
+- 输出不含任何令牌、apiKey、`sk-`、`enc:v1:` 明文。
+
+### 10.4 与其它分项工具的关系
+
+| 想做的事 | 用哪个 |
+|---|---|
+| 只看 runtime 本身六项（配置/DB/workspace/curl/LLM/锁/凭据到期/outbox） | `autoai-runtime --v2-doctor`（§3） |
+| 看安全项（令牌权限/exec/审批策略/节点通道/`WS_LOCAL_LOGIN`/工作区写范围/exec 白名单） | `autoai-runtime --v2-security-audit`（§8） |
+| 确认备份**真能恢复**并测 RTO | `bash scripts/v2-backup-restore-drill.sh`（§9） |
+| 一次性把 runtime + 网关 + 配置/schema/令牌/端口都过一遍 | `bash scripts/doctor.sh`（本节） |
+| 持续告警 | [`docs/alert-rules.md`](alert-rules.md)（模板，不含通知通道配置） |
+
+自检脚本自身的状态测试：`bash scripts/test-doctor.sh`——用临时目录 + 本地临时端口 stub 覆盖
+「正常 / 缺 runtime 与令牌 / 端口被占用 / 旧 schema」四态，并校验 `--json` 可解析、退出码 0/1/2 正确、
+运行后配置文件 sha256 不变且不产生 runtime 锁文件。
