@@ -206,11 +206,12 @@ func (m *Module) queueNodeOutbox(ctx context.Context, nodeID, botID, kind, idemp
 }
 
 func (m *Module) recordAudit(ctx context.Context, nodeID, userID, eventType string, detail map[string]any) {
-	raw, err := json.Marshal(detail)
+	// M4.6：写侧统一脱敏 + 截断（敏感键、nv1: 密文、单值 >512、总长 >4096）。
+	raw, err := json.Marshal(sanitizeAuditDetailForWrite(detail))
 	if err != nil {
 		return
 	}
-	// detail 只含元信息：调用方不得放入明文凭据或 nv1: 密文。
+	// detail 只含元信息：调用方不得放入明文凭据或 nv1: 密文（写侧已兜底）。
 	_, _ = m.store.db.ExecContext(ctx, `
 		INSERT INTO node_audit (node_id, user_id, event_type, detail)
 		VALUES ($1, $2, $3, $4)`, nodeID, userID, eventType, string(raw))

@@ -14,7 +14,7 @@ bot 分配/配置、模型服务商（provider）与加密凭据、在线 `turn.
 |---|---|---|
 | 网关 WS 端点 | `GET /ws/v2/node` | 仅 `WS_V2_NODE=1` 时注册；未开启返回 404；默认关闭 |
 | 网关管理 API | `/api/runtime/nodes`、`/api/runtime/nodes/<nodeRef>/...` | Web 登录 Cookie（`ws_auth`）鉴权；节点、令牌、分配、provider 重推、调试 prompt |
-| 网关存储（PG） | `066_runtime_nodes.sql`、`067_runtime_node_tokens.sql`、`068_bot_node_assign.sql`、`069_node_outbox_audit.sql`、`070_v2_node_events.sql`、`071_node_permission_requests.sql` | `runtime_nodes` / `runtime_node_tokens` / `node_outbox` / `node_audit`；M4.1 `v2_node_sessions`/`v2_node_bot_cursor`/`v2_node_events`；M4.4 `v2_node_permission_requests`；`bots` 增加 `owner_node_id`/`lease_expires_at`/`config_version` |
+| 网关存储（PG） | `066_runtime_nodes.sql`、`067_runtime_node_tokens.sql`、`068_bot_node_assign.sql`、`069_node_outbox_audit.sql`、`070_v2_node_events.sql`、`071_node_permission_requests.sql`、`072_node_ops_indexes.sql` | `runtime_nodes` / `runtime_node_tokens` / `node_outbox` / `node_audit`；M4.1 `v2_node_sessions`/`v2_node_bot_cursor`/`v2_node_events`；M4.4 `v2_node_permission_requests`；M4.6 三个运维索引（`idx_node_outbox_status_acked`/`idx_node_audit_type_created`/`idx_node_audit_node_id_desc`）；`bots` 增加 `owner_node_id`/`lease_expires_at`/`config_version` |
 | runtime 客户端 | `apps/runtime/src/v2bot/node/`（feature `v2-node`） | `--v2-node --config PATH` 前台常驻；只出站，不监听本地端口（D4） |
 | runtime 本地库 | 同一 SQLite（schema v8） | `providers`（本地 `nv1:` 密文）、`processed_prompts`、`node_cursor`、`outbox`（`type='turn.event'`）、M4.5 `synced_events`/`synced_cursor` 与 `messages.event_id` |
 
@@ -58,6 +58,11 @@ curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
 |---|---|---|
 | `WS_V2_NODE` | 关闭 | `1/true/yes/on` 时注册 `/ws/v2/node`；未开启时该路径 404，`/ws/device` 与其它路由不受影响 |
 | `WS_NODE_HEARTBEAT_SEC` | `20` | 握手 `node.welcome.heartbeatSec` 与心跳超时基数（读超时 = 3×，最小 5s） |
+| `WS_NODE_RATE_LIMIT_PER_SEC` | `50` | 每连接逐帧限流速率（帧/秒，令牌桶容量 `max(rate,10)`）；`<=0` 回退默认；超限回 `node.reject{code:"rate_limited",reason:"rate_limited"}` 并以 `1008` 关闭（§8.5） |
+| `WS_NODE_OUTBOX_PRUNE_INTERVAL` | `6h` | 后台 outbox 清理间隔（Go duration，如 `6h`/`30m`；`<=0` 回退默认） |
+| `WS_NODE_OUTBOX_RETENTION_DAYS` | `7` | outbox 保留天数：只删除 `acked` 与 `provider delivered` 且早于该窗口的行，`pending` 永不清理 |
+| `WS_NODE_PERMISSION_SWEEP_SEC` | `5` | 权限请求过期扫描间隔（秒，`<=0` 回退默认），复用 M4.4 `ExpireNodePermissions` |
+| `WS_NODE_TOKEN_SWEEP_SEC` | `300` | 过期 node token 扫描间隔（秒，`<=0` 回退默认）：置 `revoked_at` 并踢连接 `4002 auth_revoked` |
 | `WS_LOCAL_LOGIN` | 关闭 | 仅本机调试用；开启后 `GET /api/auth/local/login` 免登；**对外部署必须关闭**并配置正式登录与 HTTPS `AUTH_PUBLIC_URL` |
 | `AUTOBOT_SECRET_KEY` | 无 | 32 字节主密钥（base64/base64url/hex）；网关用它静态加密 PG 中的 `llm_providers` 凭据（`enc:v1:`）。未配置会告警并按明文兼容模式工作，仅限开发环境 |
 
@@ -131,8 +136,8 @@ autoai-runtime --v2-node --config ~/.config/autobot/v2.json
   `resumeCursor{botId,lastAckedOutboxId}`（有游标时）。成功后网关回 `node.welcome`，紧接着补发
   已分配 bot 的 `bot.assign` + `bot.config`、离线 provider 队列与未 ack 的 `turn.prompt`。
 - 认证/版本错误在握手阶段返回 `node.reject`；关闭码：`4001 replaced`（同 nodeId 新连接顶掉旧连接）、
-  `4002 auth_revoked`（token 被吊销/轮换/节点删除）、`4003 unsupported_version`、`4004 heartbeat_timeout`、
-  `1008 protocol_error`（非法帧/首帧错误等）。
+  `4002 auth_revoked`（token 被吊销/轮换/过期或节点删除）、`4003 unsupported_version`、`4004 heartbeat_timeout`、
+  `1008 protocol_error`（非法帧/首帧错误等）、`1008 rate_limited`（超出逐帧限流，见 §8.5）。
 - `4001/4002/4003` 为不可重试错误（runtime 退出）；网络断线/网关重启按退避自动重连，`welcome` 后重置退避。
 
 ## 6. bot 分配与配置
@@ -321,6 +326,30 @@ curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
   （超时为 `ERROR: permission timeout`，取消为 `ERROR: permission cancelled`），不执行工具。
 - **非 `ask` 策略**：`deny`/`readonly`/`allow` 保持 M3 本地判定，不发权限帧。
 
+### 8.5 运维与安全补强（M4.6）
+
+- **逐帧限流**：每个 `/ws/v2/node` 连接在解码前先过令牌桶（`apps/server/internal/nodes/ratelimit.go`）：
+  速率 `WS_NODE_RATE_LIMIT_PER_SEC`（默认 50 帧/秒）、容量 `max(rate,10)`、按经过时间补充，连接之间互不影响。
+  超限时网关先回 `node.reject{code:"rate_limited",reason:"rate_limited",message:"rate limit exceeded"}`，
+  写一条 `node.rate_limited` 审计（**每节点 30s 去重**，detail 只含 `nodeId` 与 `count`，不含帧内容），
+    再以关闭码 `1008`（`rate_limited`）关闭连接。正常请求与心跳不会误伤；`node.hello` 首帧在握手阶段单独校验，不计入令牌桶。
+  被限流后 runtime 会按退避重连（属于可重试错误），确认阈值是否被调得过低。
+- **outbox 清理**：网关后台每 `WS_NODE_OUTBOX_PRUNE_INTERVAL`（默认 `6h`）执行一次 `PruneNodeOutbox`，
+  只删除状态为 `acked` 或 `provider delivered` 且创建时间早于 `WS_NODE_OUTBOX_RETENTION_DAYS`（默认 7 天）的行；
+  `pending`（未送达）**永不清理**。日志只记录删除数量，不输出 outbox 内容。
+- **过期 token 吊销**：后台每 `WS_NODE_TOKEN_SWEEP_SEC`（默认 300s）把 `expires_at < now() AND revoked_at IS NULL`
+  的 token 置 `revoked_at`，并对使用该 token 的连接发 `KickToken(..., 4002, "auth_revoked")`；之后该 token
+  重连直接 401。`--v2-node` 遇到 4002 会退出，需要重新签发/更新令牌。
+- **权限请求过期扫描**：后台每 `WS_NODE_PERMISSION_SWEEP_SEC`（默认 5s）把 `expires_at <= now` 的待决权限
+  置 `expired` 并回 `permission.response{decision:"deny", by:"timeout"}`（复用 M4.4 语义）。
+- **审计脱敏双做**：`node_audit.detail` 在**写库前**统一脱敏（敏感键 `token|secret|password|api_?key|auth_?token|
+  authorization`，大小写不敏感，值替换为 `***`；任意字符串值以 `nv1:` 开头也替换为 `***`；单值超过 512 字符
+  截断；整条序列化超过 4096 字节时改存 `{"truncated":true,"preview":"<前若干字符>"}`）；读取侧（§8.3 审计接口）
+  仍保留同样的脱敏兜底，因此新旧数据都不会回显凭据。
+- **索引（迁移 `072_node_ops_indexes.sql`）**：`idx_node_outbox_status_acked (status, acked_at)`、
+  `idx_node_audit_type_created (event_type, created_at DESC)`、`idx_node_audit_node_id_desc (node_id, id DESC)`，
+  只加索引、不改表结构；回滚无需降级。
+
 ## 9. 排障
 
 | 现象 | 检查 | 处理 |
@@ -340,6 +369,7 @@ curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
 | 本地模型 DB 中出现明文 key | 扫描 `providers` 表与 DB 原始字节（测试/验收要求 0 命中） | 说明 token 缺失或配置错误；检查 `providers.sealed_*` 应为 `nv1:` 前缀，勿手工写入明文 |
 | `ask` 策略下工具一直不执行 | 浏览器是否连接到对应会话（未连接时立即 deny，`by=no_browser`）；`SELECT request_id,status,decision,decided_by,expires_at FROM agent.v2_node_permission_requests ORDER BY created_at DESC LIMIT 20;`；runtime 日志是否 `permission timeout` | 打开会话后在确认框点允许/拒绝；超时（默认 60s，`permissionTimeoutSec`）会一律 deny；检查 `expires_at` 与网关/system 时区 |
 | `permission.request` 被拒 `invalid_permission_request` | 帧是否缺 `requestId`/`tool` 或方向写反 | 按 §8.4 方向（runtime→gw request，gw→runtime response）发送；fixtures 见 `docs/v2-node-fixtures/` |
+| 连接被踢 `1008 rate_limited` | 是否短时间突发大量帧（如批量 `sync.push` 未分批）；`node_audit` 的 `node.rate_limited` 计数 | 按 §8.5 调整 `WS_NODE_RATE_LIMIT_PER_SEC`（默认 50/s）；runtime 会自动退避重连 |
 
 ## 10. 安全注意事项
 
@@ -373,7 +403,10 @@ owner 可见；超时/无浏览器/离线一律 deny。
 8. M4.5 重建节点：清空 runtime dbPath（保留 node token 与 nodeId）重启 → `sync.pull` 拉回历史 →
    `synced_events` 行数 == 网关 `v2_node_events` 行数、`messages` 重建 user/assistant 文本、新 prompt 的 mock LLM
    请求体包含历史 assistant 文本、不产生重复 outbox 上送、`synced_cursor` 单调；
-9. 证据目录扫描：0 命中 token/key 明文与厂商密钥前缀字面量。
+9. M4.6 运维与安全：短间隔 env 起网关（清理/扫描秒级）→ outbox `acked` 旧行被清理而 `pending` 仍在；
+   `WS_NODE_RATE_LIMIT_PER_SEC=5` 下突发 >5 帧/秒收到 `1008 rate_limited`（且 `node.rate_limited` 审计一条）；
+      签发 `expiresAt=now+4s` 的 token（`WS_NODE_TOKEN_SWEEP_SEC=2`）连上后等扫描 → 被 `4002 auth_revoked` 踢、DB `revoked_at` 非空、重连 401；
+10. 证据目录扫描：0 命中 token/key 明文与厂商密钥前缀字面量。
 
 ```bash
 # 先让工具链在 PATH（本机：source ~/.local/env.sh）

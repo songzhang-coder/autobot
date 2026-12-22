@@ -1,9 +1,11 @@
 package nodes
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"autoai/agent/internal/access"
@@ -19,6 +21,11 @@ const (
 	defaultHelloTimeout    = 10 * time.Second
 	defaultRateLimitPerSec = 50
 	apiPrefix              = "/api/runtime/nodes"
+	// 后台任务默认间隔（M4.6 运维补强）。
+	defaultOutboxPruneInterval = 6 * time.Hour
+	defaultOutboxRetention     = 7 * 24 * time.Hour
+	defaultPermissionSweepSec  = 5
+	defaultTokenSweepSec       = 300
 )
 
 // Options 控制节点模块行为；WS_V2_NODE=0（默认）时不注册 /ws/v2/node。
@@ -29,6 +36,14 @@ type Options struct {
 	HeartbeatTimeout   time.Duration
 	ServerCapabilities []string
 	RateLimitPerSec    int
+	// OutboxPruneInterval 是 node_outbox 清理间隔（WS_NODE_OUTBOX_PRUNE_INTERVAL，默认 6h）。
+	OutboxPruneInterval time.Duration
+	// OutboxRetention 是终态 outbox 行保留期（WS_NODE_OUTBOX_RETENTION_DAYS，默认 7 天）。
+	OutboxRetention time.Duration
+	// PermissionSweepSec 是权限请求过期扫描间隔秒（WS_NODE_PERMISSION_SWEEP_SEC，默认 5）。
+	PermissionSweepSec int
+	// TokenSweepSec 是过期 token 吊销扫描间隔秒（WS_NODE_TOKEN_SWEEP_SEC，默认 300）。
+	TokenSweepSec int
 	// LeaseSec 是 bot 分配租约时长（秒），默认 90（M3-D5）。
 	LeaseSec int
 }
@@ -45,6 +60,12 @@ type Module struct {
 	eventSink EventSink
 	// permissionSink 是 M4.4 权限请求推浏览器的出口（channel.Manager）；未注入视为无浏览器。
 	permissionSink PermissionSink
+	// rateAudit 是 node.rate_limited 审计的 30s 去重状态（每连接限流共用）。
+	rateAudit rateLimitAuditState
+	// 后台任务生命周期（M4.6）：Stop 关闭 ticker 并等待 goroutine 退出。
+	backgroundMu     sync.Mutex
+	backgroundCancel context.CancelFunc
+	backgroundWg     sync.WaitGroup
 }
 
 // NewModule 构造节点模块；零值选项使用默认值（心跳 20s、握手超时 10s、心跳超时 3×心跳间隔）。
@@ -67,6 +88,18 @@ func NewModule(opts Options) *Module {
 	if opts.RateLimitPerSec <= 0 {
 		opts.RateLimitPerSec = defaultRateLimitPerSec
 	}
+	if opts.OutboxPruneInterval <= 0 {
+		opts.OutboxPruneInterval = defaultOutboxPruneInterval
+	}
+	if opts.OutboxRetention <= 0 {
+		opts.OutboxRetention = defaultOutboxRetention
+	}
+	if opts.PermissionSweepSec <= 0 {
+		opts.PermissionSweepSec = defaultPermissionSweepSec
+	}
+	if opts.TokenSweepSec <= 0 {
+		opts.TokenSweepSec = defaultTokenSweepSec
+	}
 	return &Module{
 		BaseModule: app.BaseModule{ModuleName: "nodes"},
 		opts:       opts,
@@ -84,6 +117,143 @@ func (m *Module) SetPermissionSink(sink PermissionSink) {
 		return
 	}
 	m.permissionSink = sink
+}
+
+// Start 启动 M4.6 后台任务：outbox 保留期清理、权限请求过期扫描、过期 token 吊销。
+// 重复调用幂等；Stop 会取消 context 并等待 goroutine 退出。
+func (m *Module) Start(ctx context.Context) error {
+	if m == nil {
+		return nil
+	}
+	m.backgroundMu.Lock()
+	defer m.backgroundMu.Unlock()
+	if m.backgroundCancel != nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	m.backgroundCancel = cancel
+	m.backgroundWg.Add(3)
+	go m.runOutboxPrune(runCtx)
+	go m.runPermissionSweep(runCtx)
+	go m.runTokenSweep(runCtx)
+	return nil
+}
+
+// Stop 取消后台任务并等待 goroutine 退出（受 ctx deadline 约束）。
+func (m *Module) Stop(ctx context.Context) error {
+	if m == nil {
+		return nil
+	}
+	m.backgroundMu.Lock()
+	cancel := m.backgroundCancel
+	m.backgroundCancel = nil
+	m.backgroundMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	done := make(chan struct{})
+	go func() {
+		m.backgroundWg.Wait()
+		close(done)
+	}()
+	if ctx == nil {
+		<-done
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// runOutboxPrune 按保留期清理 node_outbox 终态行（日志只记数量）。
+func (m *Module) runOutboxPrune(ctx context.Context) {
+	defer m.backgroundWg.Done()
+	ticker := time.NewTicker(m.opts.OutboxPruneInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			runCtx, cancel := dbCtx()
+			rows, err := m.PruneNodeOutbox(runCtx, m.opts.OutboxRetention)
+			cancel()
+			if m.ctx == nil || m.ctx.Logger == nil {
+				continue
+			}
+			if err != nil {
+				m.ctx.Logger.Warn("prune node outbox failed", "error", err)
+			} else if rows > 0 {
+				m.ctx.Logger.Info("node outbox pruned", "rows", rows)
+			}
+		}
+	}
+}
+
+// runPermissionSweep 定期把过期权限请求置 deny 并回 permission.response（M4.4 逻辑复用）。
+func (m *Module) runPermissionSweep(ctx context.Context) {
+	defer m.backgroundWg.Done()
+	ticker := time.NewTicker(time.Duration(m.opts.PermissionSweepSec) * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			runCtx, cancel := dbCtx()
+			_, err := m.ExpireNodePermissions(runCtx, time.Now().UTC())
+			cancel()
+			if err != nil && m.ctx != nil && m.ctx.Logger != nil {
+				m.ctx.Logger.Warn("expire node permissions failed", "error", err)
+			}
+		}
+	}
+}
+
+// runTokenSweep 定期吊销过期 token 并踢掉使用该 token 的连接。
+func (m *Module) runTokenSweep(ctx context.Context) {
+	defer m.backgroundWg.Done()
+	ticker := time.NewTicker(time.Duration(m.opts.TokenSweepSec) * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			runCtx, cancel := dbCtx()
+			m.sweepExpiredTokens(runCtx)
+			cancel()
+		}
+	}
+}
+
+// sweepExpiredTokens 吊销过期 token 并对每个被吊销 token 踢掉当前连接（4002 auth_revoked）。
+func (m *Module) sweepExpiredTokens(ctx context.Context) int {
+	if m == nil || m.store == nil {
+		return 0
+	}
+	tokens, err := m.store.RevokeExpiredTokens(ctx)
+	if err != nil {
+		if m.ctx != nil && m.ctx.Logger != nil {
+			m.ctx.Logger.Warn("revoke expired node tokens failed", "error", err)
+		}
+		return 0
+	}
+	for _, tok := range tokens {
+		if m.hub != nil {
+			m.hub.KickToken(tok.NodeID, tok.TokenID, closeAuthRevoked, closeReasonAuthRevoked)
+		}
+	}
+	if len(tokens) > 0 && m.ctx != nil && m.ctx.Logger != nil {
+		m.ctx.Logger.Info("expired node tokens revoked", "count", len(tokens))
+	}
+	return len(tokens)
 }
 
 // Store 暴露节点存储（供 M3.3+ 模块与测试使用）。

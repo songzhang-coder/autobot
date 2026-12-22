@@ -100,6 +100,7 @@
 | Rust permission/ask | P1 ask 判定矩阵/非 ask 透传；P2 authorize 发 `permission.request`（argv 只含路径、不含内容与 token、deny/stats）；P3 浏览器 allow/deny 结论；P4 超时/取消一律 deny；P5 未知 response 忽略；P6 会话内 ask allow 执行工具 / ask deny 拦截（`ERROR: permission denied`） | `tests/v2bot_node_permission.rs` |
 | Go permission | 待决落库/查询/owner 隔离/allow/deny/重复答复/超时 deny(`by=timeout`)/无浏览器立即 deny(`by=no_browser`)/入站 response 误发只审计/审计不含 argv | `internal/nodes/permission_test.go` |
 | Go channel 权限转发 | 控制消息 `permission.response` 命中 v2 待决转交 nodes 并回节点；未命中走本地路径；浏览器推送信封字段（不含凭据）；无连接返回 delivered=false | `internal/channel/v2_permission_test.go` |
+| Go 运维补强（M4.6） | 令牌桶（注入时钟第 51 帧拒/1s 恢复/连接隔离）、ws 集成超限 `node.reject rate_limited`+`1008`+审计一条、outbox 清理（旧 acked 删/新鲜 acked 与 pending 留/provider delivered 超期删）、审计脱敏截断、过期 token 扫描 `4002` 踢 + 重连 401 + `revoked_at` 非空 | `internal/nodes/ratelimit_test.go`、`outbox_test.go`、`audit_test.go`、`store_test.go` |
 | 隔离端到端 | 真实 PG/网关/runtime/mock：注册→分配→provider 解密调 LLM→turn→断线 30s 重连续传→旧 `/ws/device`→反向开关；证据目录扫描 0 命中 token/key 明文与厂商密钥前缀 | `scripts/v2-node-e2e.sh`（M3.6，证据 `/home/autoai/v2-m3-evidence/`） |
 
 以上测试全部使用假密钥/loopback mock，不访问外网、不读真实凭据。
@@ -109,8 +110,8 @@
 | 项 | 状态 | 说明 / 后续 |
 |---|---|---|
 | mTLS（双向 TLS） | **未做** | 当前节点身份仅凭 Bearer token；生产必须 `wss://`（反代/网关 TLS），并定期轮换/吊销 token。可选后续：节点客户端证书或 token + mTLS 双因子 |
-| 服务端逐帧限流 | **未实现（仅协商字段）** | `node.welcome.rateLimitPerSec=50` 为协议展示值，M3 服务端未做令牌桶/背压；单连接大帧受 `MaxFrameBytes=1 MiB` 与 DB/审计写入限制，后续按需补限流与每节点连接数限制 |
-| token 轮换自动化 | 手工 | 提供 API（轮换/吊销/过期），未做自动过期调度或提前提醒；建议运维周期轮换 |
+| 服务端逐帧限流 | **已实现（M4.6）** | 每连接令牌桶（`apps/server/internal/nodes/ratelimit.go`）：速率 `WS_NODE_RATE_LIMIT_PER_SEC`（默认 50 帧/秒）、容量 `max(rate,10)`、可注入时钟；超限回 `node.reject{code:"rate_limited",reason:"rate_limited"}` 并以 `1008` 关闭，`node.rate_limited` 审计每节点 30s 一条（只含 `nodeId`/`count`）。未做：每节点连接数上限（当前仍为单节点单连接 `4001 replaced`） |
+| token 轮换自动化 | 手工 | 提供 API（轮换/吊销/过期），未做自动轮换或提前提醒；**M4.6 已补过期 token 后台吊销**（`WS_NODE_TOKEN_SWEEP_SEC`，默认 300s 置 `revoked_at` 并 `4002` 踢连接），建议运维仍周期轮换 |
 | Windows 文件权限/锁差异 | 已知差异 | `tokenFile` 的 0600 权限校验仅 `#[cfg(unix)]`；Windows 依赖用户目录 ACL，未做等价的权限拒绝，也未在 Windows 实机跑 `--v2-node` 端到端；本地 SQLite 锁/单实例语义与 Unix 一致但未做跨平台验收 |
 | 本地 DB 静止保护范围 | 部分 | SQLite 仅对 `providers.sealed_*` 列做应用层加密；token 文件与 DB 同机可读即可解锁（防的是 DB 备份/拷贝泄漏，不防主机被攻陷）。建议 token 放独立权限目录、磁盘加密 |
 | 本地兜底 `llm.apiKey` | 明文配置 | D2 兜底路径的本地 key 仍在 runtime JSON 配置中（设计如此）；建议用 `apiKeyEnv` 或 0600 配置文件，生产优先走 gateway provider |
@@ -121,14 +122,14 @@
 | `turn.event` 持久化/回放 | 未做（M4） | 网关只在内存去重 + `node_audit` 元信息，不写 PG `session_events` 副本；重启后去重表清空（eventId 仍由 runtime outbox 唯一保证） |
 | `permissionPolicy=allow` | 受控调试 | 全部放行仅用于受控调试；`exec` 工具本身也不是安全沙箱（M2 已注明），生产默认 `deny`/`readonly` |
 | `permissionPolicy=ask` 的确认面 | 已实现（M4.4） | 只读工具直放，`write_file`/`exec` 需会话 owner 浏览器确认；`argv` 不含写入内容/token/凭据，审计不落 `argv`；超时（默认 60s，clamp 5–600）、无浏览器、断线、取消一律 deny；待决行落 PG `v2_node_permission_requests`（迁移 071，重启不丢，超时扫描置 `expired`）。残余：确认只保证「有人点允许」，不提供命令逐字展示之外的沙箱隔离，`exec` 仍非安全沙箱；未新增独立权限管理前端页 |
-| 审计 detail 容量 | 低 | `detail` 文本无长度截断（当前仅元信息，体积小）；后续若扩展需限制大小并做字段白名单 |
+| 审计 detail 容量 | **已缓解（M4.6）** | 写侧统一脱敏 + 截断（敏感键值→`***`、`nv1:` 字符串→`***`、单值 >512 字符截断、整条 >4096 字节存 `{"truncated":true,"preview":…}`），读侧保留同样脱敏兜底 |
 | 调试端点 CSRF/同源 | 继承现有 | `/api/runtime/nodes/*` 与既有 Web API 同一 Cookie 鉴权；`/ws/v2/node` 为机器对机器无 Cookie，仍受 `SameOrigin` Upgrade 校验（非浏览器客户端无 Origin） |
 
 ## 7. 评审发现与处置
 
 | # | 级别 | 发现 | 处置 |
 |---|---|---|---|
-| 1 | 低 | `node.welcome.rateLimitPerSec` 仅声明、未在服务端强制执行 | 记录为未做项；协议保留字段，后续服务端补限流 |
+| 1 | 低 | `node.welcome.rateLimitPerSec` 仅声明、未在服务端强制执行 | **已修复（M4.6）**：服务端逐帧令牌桶 + `rate_limited` 拒绝 + `1008` 关闭 + 30s 去重审计；`rateLimitPerSec` 与 `WS_NODE_RATE_LIMIT_PER_SEC` 同源 |
 | 2 | 低 | Windows 下 `tokenFile` 0600 校验不生效 | 文档注明；继续用用户目录 + 文件 ACL；跨平台验收待补 |
 | 3 | 低 | 未配置 `AUTOBOT_SECRET_KEY` 时 PG provider 凭据退化为明文兼容模式 | 启动日志有告警；生产部署文档（`v2-node.md` §3）与本节明确要求配置主密钥 |
 | 4 | 信息 | 网关日志包含 token 前 8 字符前缀 | 设计如此（便于排障、无法据此还原 token）；证据扫描仅按完整 token 匹配，前缀可见 |

@@ -388,6 +388,38 @@ func (s *Store) VerifyToken(ctx context.Context, raw string) (TokenAuth, error) 
 	return auth, nil
 }
 
+// ExpiredToken 是一个到期待吊销的节点令牌（只含 id 与 nodeId，不含明文）。
+type ExpiredToken struct {
+	TokenID string
+	NodeID  string
+}
+
+// RevokeExpiredTokens 把已过期且未吊销的令牌置 revoked_at 并返回受影响令牌，
+// 供后台 sweep 踢掉使用该令牌的连接（4002 auth_revoked）。
+func (s *Store) RevokeExpiredTokens(ctx context.Context) ([]ExpiredToken, error) {
+	if s == nil || s.db == nil {
+		return nil, errors.New("nodes store is not initialized")
+	}
+	rows, err := s.db.QueryContext(ctx, `
+		UPDATE runtime_node_tokens
+		SET revoked_at = NOW()
+		WHERE expires_at IS NOT NULL AND expires_at < NOW() AND revoked_at IS NULL
+		RETURNING id, node_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]ExpiredToken, 0)
+	for rows.Next() {
+		var tok ExpiredToken
+		if err := rows.Scan(&tok.TokenID, &tok.NodeID); err != nil {
+			return nil, err
+		}
+		out = append(out, tok)
+	}
+	return out, rows.Err()
+}
+
 // RevokeToken 吊销指定令牌（幂等：已吊销返回原记录）；其他用户/不存在返回 ErrNotFound。
 func (s *Store) RevokeToken(ctx context.Context, ownerUserID, ref, tokenID string) (Token, error) {
 	node, err := s.GetNode(ctx, ownerUserID, ref)
