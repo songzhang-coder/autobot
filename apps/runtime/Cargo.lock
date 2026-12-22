@@ -207,6 +207,7 @@ dependencies = [
  "webrtc",
  "windows 0.61.3",
  "x11rb",
+ "x509-parser",
 ]
 
 [[package]]

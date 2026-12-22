@@ -187,6 +187,7 @@ fn node_cfg(enabled: bool, url: &str) -> NodeConfig {
         permission_policy: autoai_runtime::v2bot::config::PermissionPolicy::Deny,
         permission_timeout_sec: 60,
         sync_pull_max_pages: 20,
+        tls: Default::default(),
     }
 }
 

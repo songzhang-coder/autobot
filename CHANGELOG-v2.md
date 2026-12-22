@@ -3,6 +3,29 @@
 > 本文件只记录 **v2 预发布线**（`2.0.0-alpha.N`）。稳定线 `v0.2.x` 的变更见 main 分支的 [`CHANGELOG.md`](CHANGELOG.md)。
 > 两个文件互相独立，避免 v2 与 v0.2.x 并行维护时的合并冲突。
 
+## 未发布（v2 分支累积，下次 alpha 发布时归并）
+
+### M5.3 / S1 节点 mTLS 与客户端证书
+
+- **网关**（`apps/server/internal/nodes`）：新增 `mtls.go` 与独立 TLS 监听（只挂 `/ws/v2/node`，默认
+  `127.0.0.1:18443`）；`WS_V2_NODE_TLS_MODE=off|optional|required`（默认 `off`，无 TLS 路径保持兼容）。
+  `required` 下无客户端证书返回 `403 client_certificate_required`，证书 nodeId 与 `hello.nodeId` 不一致返回
+  `node_mismatch`；两者都写 `node_audit`（`node.tls_rejected`），通过后写含 `sha256:` 指纹的 `node.tls_identity`。
+- **自签 CA 工具**：新增 `ca.go` + `agent-go ca init|show|issue`（ECDSA P-256，CA 10 年、叶子默认 90 天
+  `--days` 可改、产物 0600、`show` 输出 `nodeId/notAfter/daysLeft/status=OK|WARN|EXPIRED`，14 天告警）。
+  同时支持运维自备 CA（网关 `WS_V2_NODE_TLS_CLIENT_CA_FILE`，runtime `node.tls.caFile`）。
+- **runtime**：`v2bot.node.tls`（`mode/caFile/certFile/keyFile/serverName`，env 前缀 `AUTOBOT_V2_NODE_TLS_*`），
+  新增 `src/v2bot/node/tls.rs` 用 rustls 校验 CA 并支持客户端证书；`required` 下非回环 `ws://` 报
+  `insecure_transport`；`--v2-doctor` 的 `credentialExpiry` 从「不可测」改为实测证书到期
+  （`certNodeId`/`daysLeft`/`status`，剩余 <14 天或已过期判 FAIL）。
+- **测试**：Go `internal/nodes/mtls_test.go`（M1–M7，自签夹具全离线）；Rust `tests/v2bot_node_tls.rs`（T1–T6）；
+  `scripts/v2-node-e2e.sh` 新增 §11.3 mTLS 小节（required 上线 / node_mismatch / 指纹审计 / insecure_transport /
+  缺证书护栏 / optional 仅 CA 灰度），全脚本 **334 PASS / 0 FAIL**（M5.3 断言 30 条）。
+- **文档**：`docs/v2.md` §21（协议与两条 CA 路径）、`docs/v2-ops.md` §7（运维/轮换/错误码）与
+  `--v2-doctor credentialExpiry` 口径、`docs/security-v2-node-review.md` §9、`docs/v2-node.md` §10/§11 同步更新。
+- **未做**：证书自动轮换、CRL/OCSP 吊销、热加载、Windows 证书存储导入；`required` 作为默认强制计划在
+  `v2.0.0` 前完成。
+
 ## [2.0.0-alpha.2] - 2026-12-22
 
 M5 首批：把 v2 分支的版本号与发布流水线切到 `2.0.0-alpha.N` 口径，并补上 v2 专用发布工作流。

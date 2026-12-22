@@ -2,7 +2,10 @@ package nodes
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -47,6 +50,15 @@ type Options struct {
 	TokenSweepSec int
 	// LeaseSec 是 bot 分配租约时长（秒），默认 90（M3-D5）。
 	LeaseSec int
+	// M5.3 / S1：节点 mTLS（客户端证书）。TLSMode 取 off|optional|required，默认 off（零影响）。
+	TLSMode string
+	// TLSCertFile / TLSKeyFile 是网关 TLS 服务端证书与私钥（required/optional 时必填）。
+	TLSCertFile string
+	TLSKeyFile  string
+	// TLSClientCAFile 是校验客户端证书的 CA（required/optional 时必填；可为运维自备 CA）。
+	TLSClientCAFile string
+	// TLSListen 是节点 mTLS 监听地址（默认 127.0.0.1:18443，仅回环）。
+	TLSListen string
 }
 
 // Module 提供 node 身份 API（Web 鉴权）与 /ws/v2/node 握手端点。
@@ -69,6 +81,11 @@ type Module struct {
 	backgroundMu     sync.Mutex
 	backgroundCancel context.CancelFunc
 	backgroundWg     sync.WaitGroup
+	// M5.3：节点 mTLS 独立监听器（与主 HTTP 端口分离，不改动既有 18080）。
+	tlsMu       sync.Mutex
+	tlsServer   *http.Server
+	tlsListener net.Listener
+	tlsAddr     string
 }
 
 // NewModule 构造节点模块；零值选项使用默认值（心跳 20s、握手超时 10s、心跳超时 3×心跳间隔）。
@@ -102,6 +119,11 @@ func NewModule(opts Options) *Module {
 	}
 	if opts.TokenSweepSec <= 0 {
 		opts.TokenSweepSec = defaultTokenSweepSec
+	}
+	// M5.3：mTLS 模式归一化（非法值回退 off，避免误开强制把老客户端挡在门外）。
+	opts.TLSMode = NormalizeTLSMode(opts.TLSMode)
+	if opts.TLSMode != TLSModeOff && strings.TrimSpace(opts.TLSListen) == "" {
+		opts.TLSListen = DefaultNodeTLSListen
 	}
 	return &Module{
 		BaseModule: app.BaseModule{ModuleName: "nodes"},
@@ -142,7 +164,81 @@ func (m *Module) Start(ctx context.Context) error {
 	go m.runOutboxPrune(runCtx)
 	go m.runPermissionSweep(runCtx)
 	go m.runTokenSweep(runCtx)
+	// M5.3：模式非 off 时另起节点 mTLS listener；证书/CA 配错直接返回错误（fail fast）。
+	if err := m.startTLSListener(); err != nil {
+		return err
+	}
 	return nil
+}
+
+// startTLSListener 在节点 mTLS 端口上只暴露 /ws/v2/node（与主 HTTP 端口解耦）。
+// mode=off 或模块未启用时不监听，保持既有部署完全一致。
+func (m *Module) startTLSListener() error {
+	if m == nil || !m.opts.Enabled {
+		return nil
+	}
+	mode := NormalizeTLSMode(m.opts.TLSMode)
+	if mode == TLSModeOff {
+		return nil
+	}
+	tlsCfg, err := LoadNodeTLS(NodeTLSConfigOf(m.opts))
+	if err != nil {
+		return err
+	}
+	addr := strings.TrimSpace(m.opts.TLSListen)
+	if addr == "" {
+		addr = DefaultNodeTLSListen
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("nodes: 监听节点 mTLS 地址失败: %w", err)
+	}
+	srv := &http.Server{
+		Handler:           m.tlsMux(),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	m.tlsMu.Lock()
+	m.tlsServer = srv
+	m.tlsListener = ln
+	m.tlsAddr = ln.Addr().String()
+	m.tlsMu.Unlock()
+	modeName := mode
+	go func() {
+		if m.ctx != nil && m.ctx.Logger != nil {
+			m.ctx.Logger.Info("v2 node mtls listener started", "addr", ln.Addr().String(), "mode", modeName)
+		}
+		if serveErr := srv.Serve(tls.NewListener(ln, tlsCfg)); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			if m.ctx != nil && m.ctx.Logger != nil {
+				m.ctx.Logger.Error("v2 node mtls listener failed", "addr", ln.Addr().String(), "err", serveErr)
+			}
+		}
+	}()
+	return nil
+}
+
+// tlsMux 是 mTLS listener 的路由：只挂 /ws/v2/node（不暴露 Web API，避免多一个免 TLS 的入口面）。
+func (m *Module) tlsMux() *http.ServeMux {
+	mux := http.NewServeMux()
+	access.HandlePublic(mux, "/ws/v2/node", m.handleNodeWS)
+	return mux
+}
+
+// TLSAddr 返回实际监听地址（测试与运维诊断用）；mode=off 返回空串。
+func (m *Module) TLSAddr() string {
+	if m == nil {
+		return ""
+	}
+	m.tlsMu.Lock()
+	defer m.tlsMu.Unlock()
+	return m.tlsAddr
+}
+
+// TLSMode 返回归一化后的当前 mTLS 模式。
+func (m *Module) TLSMode() string {
+	if m == nil {
+		return TLSModeOff
+	}
+	return NormalizeTLSMode(m.opts.TLSMode)
 }
 
 // Stop 取消后台任务并等待 goroutine 退出（受 ctx deadline 约束）。
@@ -156,6 +252,17 @@ func (m *Module) Stop(ctx context.Context) error {
 	m.backgroundMu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	// M5.3：先停 mTLS listener，避免 Stop 后仍有新握手。
+	m.tlsMu.Lock()
+	tlsSrv := m.tlsServer
+	m.tlsServer = nil
+	m.tlsAddr = ""
+	m.tlsMu.Unlock()
+	if tlsSrv != nil {
+		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = tlsSrv.Shutdown(shutdownCtx)
+		shutdownCancel()
 	}
 	done := make(chan struct{})
 	go func() {

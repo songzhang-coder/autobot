@@ -421,8 +421,10 @@ curl -sS -b /tmp/autobot.cookie -H 'Content-Type: application/json' \
   不得出现密文或明文。
 - 仅本机调试时才使用 `WS_LOCAL_LOGIN=1` 且 `WS_LISTEN=127.0.0.1`；对外部署必须关闭本地免登、启用正式登录与
   HTTPS（`AUTH_PUBLIC_URL=https://...`），并在前面加反向代理/防火墙。
-- 需要隔离暴露时优先使用 wss + 反代；当前版本未实现 mTLS（见安全评审「未做项」），token 泄露即可冒用节点，
-  因此令牌需定期轮换、按节点单独吊销。
+- 需要隔离暴露时优先使用 wss + 反代；M5.3 / S1 起支持**节点 mTLS 与客户端证书**
+  （网关 `WS_V2_NODE_TLS_MODE=off|optional|required`，默认 `off`；运行时 `v2bot.node.tls`），
+  但 `required` 作为默认强制计划在 `v2.0.0` 前完成——在此之前 token 泄露仍可冒用节点，
+  因此令牌需定期轮换、按节点单独吊销。配置/轮换见 [`v2.md`](v2.md) §21 与 [`v2-ops.md`](v2-ops.md) §7。
 - 权限请求（M4.4）：`permission.request.argv` 只含动作摘要（`write_file` 不含内容、`exec` 截断 256 字符），
   审计/日志/证据不得写 `argv` 与 `permission.response` 的真实用户标识细节之外的凭据；浏览器确认框只对会话
 owner 可见；超时/无浏览器/离线一律 deny。
@@ -450,6 +452,11 @@ owner 可见；超时/无浏览器/离线一律 deny。
    `channel.reply{kind:"error",text:"执行失败"}`；`v2_channel_messages` in/out 行状态正确；
    `WS_NODE_RATE_LIMIT_PER_SEC=5` 下突发 >5 帧/秒收到 `1008 rate_limited`（且 `node.rate_limited` 审计一条）；
       签发 `expiresAt=now+4s` 的 token（`WS_NODE_TOKEN_SWEEP_SEC=2`）连上后等扫描 → 被 `4002 auth_revoked` 踢、DB `revoked_at` 非空、重连 401；
+9.6. M5.3 / S1 节点 mTLS：`agent-go ca init/issue/show`（自签 CA、6 个 PEM、0600 权限、`status=OK`）→
+   `WS_V2_NODE_TLS_MODE=required` 网关起独立 TLS 监听（默认 `127.0.0.1:18443`）→ 证书 nodeId 与 hello 不一致被拒
+   （`node_mismatch` + 中文下一步 + `node_audit` 一条）→ 正确证书 `wss://` 上线且审计有 `sha256:` 指纹 →
+   `--v2-doctor` 的 `credentialExpiry` 实测 `certNodeId`/`daysLeft`（`status=OK`）→ `required` 下非回环 `ws://`
+   报 `insecure_transport`、缺 `certFile` 在配置护栏处被拒 → 切 `optional` 后仅配 CA（无客户端证书）仍可上线；
 10. 证据目录扫描：0 命中 token/key 明文与厂商密钥前缀字面量。
 
 ```bash
@@ -466,3 +473,6 @@ bash scripts/v2-node-e2e.sh
 实测（2026-12-22 CST）：隔离执行首轮与复跑（证据 `/home/autoai/v2-m3-evidence/run1`、`run2`）均 **74 项 PASS / 0 FAIL**；
 第二轮用于确认可重复执行（上一轮 `trap` 已清进程、临时 PG data dir 与临时库，端口 15439/18082/18083/18084
 全部释放后再次启动成功）。实测冻结的协议字段/错误码/游标口径见 `docs/ws-v2-node-protocol.md` §12。
+
+M5.3 增量实测（2026-12-22）：同一脚本累计 **334 项 PASS / 0 FAIL**（其中 M5.3 / S1 断言 30 条，
+见 `docs/v2.md` §21.4）；脚本新增端口 `E2E_TLS_GATEWAY_PORT`（默认 18085）与 `E2E_TLS_PORT`（默认 18087）。

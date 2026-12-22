@@ -7,19 +7,25 @@
 //! token 只放在 `Authorization: Bearer` 请求头里，不写入日志/错误文本。
 
 use std::sync::mpsc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use rustls::ClientConfig;
 use tokio::sync::mpsc as tokio_mpsc;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
 use tokio_tungstenite::tungstenite::http::Request;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::Connector;
 
 use crate::v2bot::config::NodeConfig;
 
 use super::client::{resolve_token, NodeConnector, NodeError};
+use super::tls::{
+    build_client_config, guard_transport, normalize_mode, tls_connect_error, TLS_MODE_OFF,
+};
 
 /// 帧传输抽象：同步接口，便于用内存双工注入测试。
 pub trait Transport: Send {
@@ -61,8 +67,22 @@ fn build_request(url: &str, token: &str) -> Result<Request<()>, NodeError> {
 }
 
 impl WsTransport {
-    /// 连接 `url`，带 `Authorization: Bearer <token>`；连接超时由 `connect_timeout` 控制。
+    /// 连接 `url`（无 TLS，兼容旧调用），带 `Authorization: Bearer <token>`。
     pub fn connect(url: &str, token: &str, connect_timeout: Duration) -> Result<Self, NodeError> {
+        Self::connect_with_tls(url, token, connect_timeout, None, TLS_MODE_OFF)
+    }
+
+    /// M5.3 / S1：连接 `url`；`tls` 为 `Some` 时用 rustls 建立 `wss://`（校验 CA + 出示客户端证书）。
+    ///
+    /// `mode=required` 时非回环明文 `ws://` 在发起连接前即返回 `insecure_transport`。
+    pub fn connect_with_tls(
+        url: &str,
+        token: &str,
+        connect_timeout: Duration,
+        tls: Option<Arc<ClientConfig>>,
+        mode: &str,
+    ) -> Result<Self, NodeError> {
+        guard_transport(url, normalize_mode(mode))?;
         let request = build_request(url, token)?;
         let (cmd_tx, mut cmd_rx) = tokio_mpsc::unbounded_channel::<Cmd>();
         let (in_tx, in_rx) = mpsc::channel::<InFrame>();
@@ -83,9 +103,14 @@ impl WsTransport {
                     }
                 };
                 rt.block_on(async move {
-                    let connected =
-                        tokio::time::timeout(connect_timeout, tokio_tungstenite::connect_async(request))
-                            .await;
+                    let connector = tls.map(Connector::Rustls);
+                    let connected = tokio::time::timeout(
+                        connect_timeout,
+                        tokio_tungstenite::connect_async_tls_with_config(
+                            request, None, false, connector,
+                        ),
+                    )
+                    .await;
                     let ws = match connected {
                         Err(_) => {
                             let _ = ready_tx.send(Err(NodeError::Transport(
@@ -94,7 +119,7 @@ impl WsTransport {
                             return;
                         }
                         Ok(Err(err)) => {
-                            let _ = ready_tx.send(Err(NodeError::Transport(format!(
+                            let _ = ready_tx.send(Err(tls_connect_error(&format!(
                                 "connect failed: {err}"
                             ))));
                             return;
@@ -221,13 +246,22 @@ pub struct WsConnector;
 
 impl NodeConnector for WsConnector {
     fn connect(&mut self, cfg: &NodeConfig) -> Result<Box<dyn Transport>, NodeError> {
+        let mode = normalize_mode(&cfg.tls.mode);
+        guard_transport(&cfg.url, mode)?;
         let token = resolve_token(cfg)?.ok_or_else(|| {
             NodeError::Token(format!(
                 "node token is not configured (set {} or node.tokenFile)",
                 cfg.token_env
             ))
         })?;
-        let transport = WsTransport::connect(&cfg.url, &token, Duration::from_secs(10))?;
+        // M5.3 / S1：wss:// 强制校验服务端证书（caFile）+ 客户端证书，不提供跳过校验开关。
+        let tls = if cfg.url.trim().to_ascii_lowercase().starts_with("wss://") {
+            Some(Arc::new(build_client_config(&cfg.tls)?))
+        } else {
+            None
+        };
+        let transport =
+            WsTransport::connect_with_tls(&cfg.url, &token, Duration::from_secs(10), tls, mode)?;
         Ok(Box::new(transport))
     }
 }

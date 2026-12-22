@@ -90,6 +90,31 @@ impl PermissionPolicy {
     }
 }
 
+/// M5.3 / S1：v2-node mTLS 配置（`v2bot.node.tls`）。
+///
+/// `mode`：`off`（默认，纯 token）| `optional` | `required`；
+/// `caFile`/`certFile`/`keyFile` 均为 PEM 路径，`serverName` 为网关证书期望 SAN（诊断提示）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeTlsConfig {
+    pub mode: String,
+    pub ca_file: String,
+    pub cert_file: String,
+    pub key_file: String,
+    pub server_name: String,
+}
+
+impl Default for NodeTlsConfig {
+    fn default() -> Self {
+        Self {
+            mode: "off".to_string(),
+            ca_file: String::new(),
+            cert_file: String::new(),
+            key_file: String::new(),
+            server_name: String::new(),
+        }
+    }
+}
+
 /// v2-node 配置块（M3.2）：缺省时 `enabled=false`（M2 离线行为不变）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeConfig {
@@ -112,6 +137,8 @@ pub struct NodeConfig {
     pub permission_timeout_sec: u64,
     /// M4.5：单轮 `sync.pull` 分页最多请求页数（默认 20，clamp 1–100）。
     pub sync_pull_max_pages: u64,
+    /// M5.3 / S1：节点 mTLS 配置（默认 off，保持旧行为）。
+    pub tls: NodeTlsConfig,
 }
 
 impl Default for NodeConfig {
@@ -135,6 +162,7 @@ impl Default for NodeConfig {
             permission_policy: PermissionPolicy::Deny,
             permission_timeout_sec: DEFAULT_PERMISSION_TIMEOUT_SEC,
             sync_pull_max_pages: DEFAULT_SYNC_PULL_MAX_PAGES,
+            tls: NodeTlsConfig::default(),
         }
     }
 }
@@ -363,7 +391,7 @@ impl V2BotConfig {
             .get("logJson")
             .and_then(Value::as_bool)
             .unwrap_or(false);
-        let node = parse_node(section.get("node"))?;
+        let node = parse_node(section.get("node"), allow_env)?;
         let bots = parse_bots(section.get("bots"))?;
 
         let llm_section = section.get("llm").cloned().unwrap_or(Value::Null);
@@ -411,7 +439,7 @@ impl V2BotConfig {
 
 /// `v2bot.node`（M3.2）：缺省/ null 时返回默认值（不回连网关）；
 /// 启用时要求 `ws://` 或 `wss://` 的 url 且能力位包含 `bot.host`。
-fn parse_node(section: Option<&Value>) -> V2Result<NodeConfig> {
+fn parse_node(section: Option<&Value>, allow_env: bool) -> V2Result<NodeConfig> {
     let mut node = NodeConfig::default();
     let Some(value) = section else {
         return Ok(node);
@@ -510,6 +538,68 @@ fn parse_node(section: Option<&Value>) -> V2Result<NodeConfig> {
         })?;
         node.sync_pull_max_pages = pages.clamp(1, MAX_SYNC_PULL_MAX_PAGES);
     }
+    // M5.3 / S1：`node.tls`（mode 缺省 off；非法 mode 归一化为 off，与网关口径一致）。
+    if let Some(v) = obj.get("tls") {
+        if !v.is_null() {
+            let Some(tls) = v.as_object() else {
+                return Err(V2Error::Config("v2bot.node.tls must be an object".into()));
+            };
+            if let Some(mode) = tls.get("mode").and_then(Value::as_str) {
+                node.tls.mode = normalize_node_tls_mode(mode).to_string();
+            }
+            if let Some(path) = tls.get("caFile").and_then(Value::as_str) {
+                node.tls.ca_file = expand_home(path.trim());
+            }
+            if let Some(path) = tls.get("certFile").and_then(Value::as_str) {
+                node.tls.cert_file = expand_home(path.trim());
+            }
+            if let Some(path) = tls.get("keyFile").and_then(Value::as_str) {
+                node.tls.key_file = expand_home(path.trim());
+            }
+            if let Some(name) = tls.get("serverName").and_then(Value::as_str) {
+                node.tls.server_name = name.trim().to_string();
+            }
+        }
+    }
+    if let Some(mode) = obj.get("tlsMode").and_then(Value::as_str) {
+        node.tls.mode = normalize_node_tls_mode(mode).to_string();
+    }
+    // M5.3：环境变量覆盖（`AUTOBOT_V2_NODE_TLS_*`；仅 allow_env 时读取）。
+    if allow_env {
+        let env_override = |key: &str, target: &mut String| {
+            if let Ok(raw) = std::env::var(key) {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    *target = trimmed.to_string();
+                }
+            }
+        };
+        let mut env_mode = String::new();
+        env_override("AUTOBOT_V2_NODE_TLS_MODE", &mut env_mode);
+        if !env_mode.is_empty() {
+            node.tls.mode = normalize_node_tls_mode(&env_mode).to_string();
+        }
+        let mut env_path = String::new();
+        env_override("AUTOBOT_V2_NODE_TLS_CA_FILE", &mut env_path);
+        if !env_path.is_empty() {
+            node.tls.ca_file = expand_home(&env_path);
+        }
+        env_path.clear();
+        env_override("AUTOBOT_V2_NODE_TLS_CERT_FILE", &mut env_path);
+        if !env_path.is_empty() {
+            node.tls.cert_file = expand_home(&env_path);
+        }
+        env_path.clear();
+        env_override("AUTOBOT_V2_NODE_TLS_KEY_FILE", &mut env_path);
+        if !env_path.is_empty() {
+            node.tls.key_file = expand_home(&env_path);
+        }
+        let mut env_name = String::new();
+        env_override("AUTOBOT_V2_NODE_TLS_SERVER_NAME", &mut env_name);
+        if !env_name.is_empty() {
+            node.tls.server_name = env_name;
+        }
+    }
     if node.enabled {
         if node.url.is_empty() {
             return Err(V2Error::Config(
@@ -528,6 +618,15 @@ fn parse_node(section: Option<&Value>) -> V2Result<NodeConfig> {
         }
     }
     Ok(node)
+}
+
+/// M5.3：node TLS mode 归一化（大小写/空白不敏感；非法值回退 `off`）。
+pub fn normalize_node_tls_mode(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "optional" => "optional",
+        "required" => "required",
+        _ => "off",
+    }
 }
 
 fn parse_daemon(section: Option<&Value>) -> V2Result<DaemonConfig> {

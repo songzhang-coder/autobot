@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 
 use super::config::V2BotConfig;
 use super::db::{self, BotRow, Db, OutboxCounts, WakeRunRow};
+use super::node::tls::{cert_expiry, normalize_mode, TLS_MODE_OFF, TLS_MODE_REQUIRED};
 use super::{format_ts, V2Error, V2Result};
 
 /// `recentWakeRuns` 最多返回条数。
@@ -663,13 +664,57 @@ fn check_credential_expiry(cfg: &V2BotConfig, db_path: &str) -> DoctorCheck {
             }
         }
     }
-    // 当前凭据格式都没有到期元数据：节点 token 是不透明随机串、provider key 只存密文、
-    // mTLS 客户端证书属 S1 尚未引入。如实输出「不可测」，不伪造剩余天数。
+    // M5.3 / S1：节点 token 是不透明随机串、provider key 只存密文（无到期元数据）；
+    // mTLS 客户端证书有明确到期时间：到期前 14 天（TLS_WARN_DAYS）告警并让 doctor 判 FAIL。
+    let mode = normalize_mode(&cfg.node.tls.mode);
+    let mut ok = true;
+    let cert_file = cfg.node.tls.cert_file.trim();
+    let mtls_detail = if mode == TLS_MODE_OFF {
+        "mtls=off (no client certificate configured)".to_string()
+    } else if cert_file.is_empty() {
+        if mode == TLS_MODE_REQUIRED && !cfg.node.enabled {
+            "mtls=required (node disabled; certFile not configured)".to_string()
+        } else if mode == TLS_MODE_REQUIRED {
+            ok = false;
+            "mtls=required 但未配置 node.tls.certFile（certificate_required）".to_string()
+        } else {
+            "mtls=optional (certFile not configured; token-only)".to_string()
+        }
+    } else {
+        match cert_expiry(cert_file) {
+            Ok(expiry) => {
+                if expiry.expired || expiry.warning {
+                    ok = false;
+                }
+                let status = if expiry.expired {
+                    "EXPIRED"
+                } else if expiry.warning {
+                    "WARN"
+                } else {
+                    "OK"
+                };
+                format!(
+                    "mtls={} certNodeId={} daysLeft={} expired={} warnDays={} status={} subject=\"{}\"",
+                    mode,
+                    expiry.node_id,
+                    expiry.days_left,
+                    expiry.expired,
+                    super::node::tls::TLS_WARN_DAYS,
+                    status,
+                    expiry.subject
+                )
+            }
+            Err(err) => {
+                ok = false;
+                format!("mtls={mode} 客户端证书不可读：{err}")
+            }
+        }
+    };
     DoctorCheck {
         name: "credentialExpiry",
-        ok: true,
+        ok,
         detail: format!(
-            "not measurable yet (no expiry metadata): nodeToken={} providers={} mtls=not-implemented",
+            "nodeToken={} providers={} {mtls_detail}",
             if node_token { "configured" } else { "missing" },
             providers
         ),
@@ -719,7 +764,7 @@ fn check_outbox_backlog(db_path: &str) -> DoctorCheck {
 }
 
 /// 离线自检：配置解析、DB 只读打开+迁移版本、workspace 可写、`curl --version`、
-/// LLM URL/model 非空、锁文件状态、credentialExpiry（不可测时如实标注）、outbox 积压。
+/// LLM URL/model 非空、锁文件状态、credentialExpiry（含 mTLS 证书 14 天到期告警）、outbox 积压。
 /// 不取锁、不写 DB、不调用模型。
 pub fn doctor(config_path: &Path) -> DoctorReport {
     let mut checks = Vec::new();

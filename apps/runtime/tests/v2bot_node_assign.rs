@@ -105,6 +105,7 @@ fn node_cfg(report_schedule: bool, lease_grace_sec: u64) -> NodeConfig {
         permission_policy: autoai_runtime::v2bot::config::PermissionPolicy::Deny,
         permission_timeout_sec: 60,
         sync_pull_max_pages: 20,
+        tls: Default::default(),
     }
 }
 

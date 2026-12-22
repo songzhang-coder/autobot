@@ -147,6 +147,13 @@ func (m *Module) sendReject(wc *wsConn, nodeID, reason, message string, supporte
 
 // handleNodeWS 是 /ws/v2/node 的握手与读循环（仅 WS_V2_NODE=1 时注册）。
 func (m *Module) handleNodeWS(w http.ResponseWriter, r *http.Request) {
+	// M5.3 / S1：先取 mTLS 客户端证书身份。required 模式无证书（例如前置代理终止 TLS 后未转发证书）
+	// 在 Upgrade 前 403，避免把明文连接当成合法节点。
+	peer, peerErr := peerIdentity(r, m.opts.TLSMode)
+	if peerErr != nil {
+		httpx.Error(w, http.StatusForbidden, errors.New("client_certificate_required"))
+		return
+	}
 	headerToken := bearerToken(r.Header.Get("Authorization"))
 	rawNodeToken := headerToken
 	var headerAuth TokenAuth
@@ -228,6 +235,31 @@ func (m *Module) handleNodeWS(w http.ResponseWriter, r *http.Request) {
 		m.sendReject(wc, hello.NodeID, "node_id_mismatch", "hello.nodeId does not match token node", nil)
 		wc.Close(closePolicyViolation, "node_id_mismatch")
 		return
+	}
+
+	// 2b) mTLS 证书与节点绑定校验（S1）：证书 nodeId 必须与 hello/token 的 node 一致。
+	if peer != nil {
+		auditCtx, auditCancel := dbCtx()
+		switch {
+		case peer.NodeID == "":
+			m.recordAudit(auditCtx, hello.NodeID, "", "node.tls_rejected", map[string]any{
+				"reason": "certificate_invalid", "fingerprint": peer.Fingerprint, "subject": peer.Subject,
+			})
+			auditCancel()
+			m.sendReject(wc, hello.NodeID, "certificate_invalid", "client certificate has no node identity", nil)
+			wc.Close(closePolicyViolation, "certificate_invalid")
+			return
+		case peer.NodeID != hello.NodeID:
+			m.recordAudit(auditCtx, hello.NodeID, "", "node.tls_rejected", map[string]any{
+				"reason": "node_mismatch", "certNodeId": peer.NodeID,
+				"fingerprint": peer.Fingerprint, "subject": peer.Subject,
+			})
+			auditCancel()
+			m.sendReject(wc, hello.NodeID, "node_mismatch", "client certificate node id does not match hello.nodeId", nil)
+			wc.Close(closePolicyViolation, "node_mismatch")
+			return
+		}
+		auditCancel()
 	}
 
 	// 3) 协议版本与能力协商。
@@ -313,11 +345,20 @@ func (m *Module) handleNodeWS(w http.ResponseWriter, r *http.Request) {
 		}
 		fcancel()
 	}
+	if peer != nil {
+		// M6：证书指纹入审计（只记指纹/主体，不含私钥与令牌）。
+		auditCtx, auditCancel := dbCtx()
+		m.recordAudit(auditCtx, hello.NodeID, "", "node.tls_identity", map[string]any{
+			"certNodeId": peer.NodeID, "fingerprint": peer.Fingerprint,
+			"subject": peer.Subject, "mode": m.TLSMode(),
+		})
+		auditCancel()
+	}
 	if m.ctx != nil && m.ctx.Logger != nil {
 		m.ctx.Logger.Info("v2 node connected",
 			"nodeId", hello.NodeID, "tokenPrefix", nodeAuth.TokenPrefix,
 			"platform", truncateField(platform, 64), "version", truncateField(nodeVersion, 64),
-			"features", features)
+			"features", features, "tlsMode", m.TLSMode(), "tlsPeer", peer != nil)
 	}
 	m.readLoop(wc, hello.NodeID)
 }

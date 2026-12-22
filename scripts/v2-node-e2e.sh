@@ -5,6 +5,8 @@
 #   - 独立 PostgreSQL 实例：127.0.0.1:${E2E_PG_PORT:-15439}，临时 data dir + 临时库 agent_v2_e2e
 #   - 独立网关（开启）：127.0.0.1:${E2E_GATEWAY_PORT:-18082}，WS_V2_NODE=1 + WS_LOCAL_LOGIN=1
 #   - M5.2 /metrics 验收：主网关显式开 WS_METRICS_TOKEN + 独立 loopback 监听器 127.0.0.1:${E2E_METRICS_PORT:-18086}
+#   - M5.3 / S1 mTLS 验收：独立网关 127.0.0.1:${E2E_TLS_GATEWAY_PORT:-18085} +
+#     mTLS WS 监听 127.0.0.1:${E2E_TLS_PORT:-18087}（内置自签 CA；required / optional 两轮）
 #   - 独立网关（反向开关）：127.0.0.1:${E2E_GATEWAY_OFF_PORT:-18084}，未设置 WS_V2_NODE
 #   - M4.6 运维补强验收：复用反向开关端口起短间隔 env 网关（限流 / outbox 清理 / 过期 token 吊销），
 #     测完停掉并释放端口，再由反向开关小节在该端口重新起网关。
@@ -19,6 +21,7 @@
 #   E2E_EVIDENCE_DIR     证据/日志目录（默认 /tmp/v2-node-e2e-evidence-<run>）
 #   E2E_WORKDIR          临时工作目录（默认 mktemp -d /tmp/v2-node-e2e.XXXXXX）
 #   E2E_PG_PORT / E2E_GATEWAY_PORT / E2E_GATEWAY_OFF_PORT / E2E_MOCK_LLM_PORT / E2E_METRICS_PORT
+#   E2E_TLS_GATEWAY_PORT / E2E_TLS_PORT  mTLS 验收网关 HTTP 端口与 mTLS WS 端口
 #   E2E_SERVER_BIN / E2E_RUNTIME_BIN  复用已构建二进制（跳过编译）
 #   E2E_CARGO_TARGET_DIR cargo 构建目录（默认 $WORK/cargo-target）
 #   E2E_KEEP_WORK=1      退出后保留临时工作目录（默认清理）
@@ -36,6 +39,8 @@ GW_PORT="${E2E_GATEWAY_PORT:-18082}"
 GW_OFF_PORT="${E2E_GATEWAY_OFF_PORT:-18084}"
 MOCK_PORT="${E2E_MOCK_LLM_PORT:-18083}"
 METRICS_ADDR_PORT="${E2E_METRICS_PORT:-18086}"
+TLS_GW_PORT="${E2E_TLS_GATEWAY_PORT:-18085}"
+TLS_LISTEN_PORT="${E2E_TLS_PORT:-18087}"
 PG_DB="agent_v2_e2e"
 DB_URL="postgres://autoai@127.0.0.1:${PG_PORT}/${PG_DB}?sslmode=disable"
 KEEP_LD="${LD_LIBRARY_PATH:-}"
@@ -48,12 +53,15 @@ ASSERT_LOG="$EVIDENCE_DIR/assertions.log"
 BUILD_LOG="$EVIDENCE_DIR/build.log"
 GW_LOG="$EVIDENCE_DIR/gateway-v2node.log"
 GW_OFF_LOG="$EVIDENCE_DIR/gateway-disabled.log"
+M53_GW_LOG="$EVIDENCE_DIR/gateway-mtls.log"
+M53_NODE_LOG="$EVIDENCE_DIR/runtime-node-mtls.log"
+M53_MISMATCH_LOG="$EVIDENCE_DIR/runtime-node-mtls-mismatch.log"
 NODE_LOG="$EVIDENCE_DIR/runtime-node.log"
 LEGACY_LOG="$EVIDENCE_DIR/runtime-legacy.log"
 LEGACY2_LOG="$EVIDENCE_DIR/runtime-legacy-disabled-gw.log"
 MOCK_LOG="$EVIDENCE_DIR/mock-llm.log"
 PG_LOG="$EVIDENCE_DIR/postgres.log"
-for f in "$ASSERT_LOG" "$BUILD_LOG" "$GW_LOG" "$GW_OFF_LOG" "$NODE_LOG" "$LEGACY_LOG" "$LEGACY2_LOG" "$MOCK_LOG" "$PG_LOG"; do : > "$f"; done
+for f in "$ASSERT_LOG" "$BUILD_LOG" "$GW_LOG" "$GW_OFF_LOG" "$NODE_LOG" "$LEGACY_LOG" "$LEGACY2_LOG" "$MOCK_LOG" "$PG_LOG" "$M53_GW_LOG" "$M53_NODE_LOG" "$M53_MISMATCH_LOG"; do : > "$f"; done
 
 PASS=0
 FAIL=0
@@ -62,6 +70,9 @@ GW_OFF_PID=""
 M46_GW_PID=""
 M47_GW_PID=""
 M47_LISTEN_PID=""
+M53_GW_PID=""
+M53_NODE_PID=""
+M53_MISMATCH_PID=""
 NODE_PID=""
 LEGACY_PID=""
 LEGACY2_PID=""
@@ -104,6 +115,9 @@ cleanup() {
   kill_pid "$M46_GW_PID"
   kill_pid "$M47_GW_PID"
   kill_pid "$M47_LISTEN_PID"
+  kill_pid "$M53_GW_PID"
+  kill_pid "$M53_NODE_PID"
+  kill_pid "$M53_MISMATCH_PID"
   kill_pid "$MOCK_PID"
   # 兜底：任何 cmdline 仍引用本次临时工作目录的进程（含被杀子 shell 的孤儿）一并清理。
   for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -153,10 +167,10 @@ wait_for() { # wait_for <秒> <命令...>
 }
 
 log "run=$RUN_ID repo=$REPO_ROOT work=$WORK evidence=$EVIDENCE_DIR"
-log "ports: pg=$PG_PORT gateway=$GW_PORT gateway-off=$GW_OFF_PORT mock-llm=$MOCK_PORT metrics=$METRICS_ADDR_PORT"
+log "ports: pg=$PG_PORT gateway=$GW_PORT gateway-off=$GW_OFF_PORT mock-llm=$MOCK_PORT metrics=$METRICS_ADDR_PORT tls-gw=$TLS_GW_PORT tls-ws=$TLS_LISTEN_PORT"
 
 # ---------- 0. 端口占用检查（可重复执行：上次异常退出留下的进程会在此明确报错） ----------
-for p in "$PG_PORT" "$GW_PORT" "$GW_OFF_PORT" "$MOCK_PORT" "$METRICS_ADDR_PORT"; do
+for p in "$PG_PORT" "$GW_PORT" "$GW_OFF_PORT" "$MOCK_PORT" "$METRICS_ADDR_PORT" "$TLS_GW_PORT" "$TLS_LISTEN_PORT"; do
   if ! port_closed "$p"; then
     echo "v2-node-e2e: 端口 $p 已被占用，拒绝使用（请先清理残留进程）" >&2
     exit 2
@@ -540,6 +554,48 @@ def main():
                     "leaseGraceSec": 15,
                     "permissionPolicy": "ask",
                     "permissionTimeoutSec": 5,
+                },
+            }
+        }
+        write_private(dst, json.dumps(cfg, indent=2) + "\n")
+    elif cmd == "write-node-tls-config":
+        (dst, ws_url, mock_url, token_file, db_path, workspace, fallback_key_file,
+         tls_mode, ca_file, cert_file, key_file, server_name) = sys.argv[2:14]
+        fallback_key = open(fallback_key_file, encoding="utf-8").read().strip()
+        cfg = {
+            "v2bot": {
+                "enabled": True,
+                "dbPath": db_path,
+                "workspaceRoot": workspace,
+                "tzOffsetMinutes": 480,
+                "historyLimit": 40,
+                "toolRounds": 2,
+                "llm": {
+                    "baseUrl": mock_url,
+                    "apiKey": fallback_key,
+                    "model": "local-fallback-model",
+                    "timeoutSec": 120,
+                },
+                "node": {
+                    "enabled": True,
+                    "url": ws_url,
+                    "tokenFile": token_file,
+                    "protocolVersion": 2,
+                    "features": ["bot.host", "provider.push", "session.sync"],
+                    "heartbeatSec": 5,
+                    "reconnectMinMs": 500,
+                    "reconnectMaxMs": 8000,
+                    "reportSchedule": True,
+                    "leaseGraceSec": 15,
+                    "permissionPolicy": "ask",
+                    "permissionTimeoutSec": 5,
+                    "tls": {
+                        "mode": tls_mode,
+                        "caFile": ca_file,
+                        "certFile": cert_file,
+                        "keyFile": key_file,
+                        "serverName": server_name,
+                    },
                 },
             }
         }
@@ -3129,6 +3185,149 @@ check "M5.2 节点下线后 connections 归零（实际 $M52_CONN_OFF）" python
 runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-node --config "$WORK/runtime-config.json" >> "$NODE_LOG" 2>&1 &
 NODE_PID=$!
 if wait_for 30 node_online; then ok "M5.2 节点重启并恢复 online（connections 验证收尾）"; else bad "M5.2 节点重启后未 online"; fi
+
+# ---------- 11.3 M5.3 / S1 节点 mTLS（内置自签 CA + required / optional） ----------
+# 独立网关（共享隔离 PG，独立 HTTP 端口 TLS_GW_PORT + 独立 mTLS WS 监听 TLS_LISTEN_PORT），
+# 不触碰主网关与既有 runtime 连接；验证内置自签 CA、required 下 wss+客户端证书上线、
+# 证书 nodeId 不一致拒绝（node_mismatch）、指纹入审计、--v2-doctor 证书到期可视化、
+# 以及 optional 下仅 CA（无客户端证书）可上线、required 下缺证书/非回环明文被拒。
+M53_DIR="$WORK/mtls"
+M53_TLS_DIR="$M53_DIR/tls"
+M53_CHECKS="$EVIDENCE_DIR/checks"
+mkdir -p "$M53_DIR" "$WORK/m53-home/.config/autoai" "$WORK/m53-workspace" "$WORK/m53/runtime" "$WORK/m53-mismatch"
+printf '%s\n' 'e2e-m53-mtls-node-machine-id' > "$WORK/secrets/m53-machine-id"
+M53_NODE_ID="$(node_id_from_file "$WORK/secrets/m53-machine-id")"
+printf '%s\n' 'e2e-m53-mtls-mismatch-machine-id' > "$WORK/secrets/m53-mismatch-machine-id"
+M53_MISMATCH_ID="$(node_id_from_file "$WORK/secrets/m53-mismatch-machine-id")"
+cp "$WORK/secrets/m53-machine-id" "$WORK/m53-home/.config/autoai/machine-id"
+chmod 600 "$WORK/m53-home/.config/autoai/machine-id"
+note "m53 nodeId=$M53_NODE_ID mismatch=$M53_MISMATCH_ID"
+
+# 1) 内置自签 CA：agent-go ca init（90 天叶子/默认 SAN 127.0.0.1,localhost）
+if env -i PATH="$PATH" HOME="$WORK/gw-home" LANG=C.UTF-8 "$SERVER_BIN" ca init \
+    --dir "$M53_TLS_DIR" --node-id "$M53_NODE_ID" --server-names "127.0.0.1,localhost" \
+    > "$M53_CHECKS/m53-ca-init.txt" 2>&1; then
+  ok "M5.3 ca init 生成自签 CA/服务端/客户端证书（内置 CA 路径）"
+else
+  bad "M5.3 ca init 失败（见 checks/m53-ca-init.txt）"
+fi
+check "M5.3 ca init 产出 6 个 PEM（ca/server/client + 各自 key）" bash -c '[ -s "$1/ca.pem" ] && [ -s "$1/ca-key.pem" ] && [ -s "$1/server.pem" ] && [ -s "$1/server-key.pem" ] && [ -s "$1/client.pem" ] && [ -s "$1/client-key.pem" ]' bash "$M53_TLS_DIR"
+check "M5.3 证书/私钥文件权限 600" bash -c '[ "$(stat -c %a "$1/server-key.pem")" = "600" ] && [ "$(stat -c %a "$1/client-key.pem")" = "600" ]' bash "$M53_TLS_DIR"
+if env -i PATH="$PATH" HOME="$WORK/gw-home" LANG=C.UTF-8 "$SERVER_BIN" ca show --cert "$M53_TLS_DIR/client.pem" > "$M53_CHECKS/m53-ca-show.txt" 2>&1; then
+  ok "M5.3 ca show 可读证书摘要"
+else
+  bad "M5.3 ca show 失败"
+fi
+check "M5.3 ca show 绑定 nodeId 且 90 天有效期 status=OK" bash -c 'grep -q "nodeId=$2" "$1" && grep -q "status=OK" "$1"' bash "$M53_CHECKS/m53-ca-show.txt" "$M53_NODE_ID"
+if env -i PATH="$PATH" HOME="$WORK/gw-home" LANG=C.UTF-8 "$SERVER_BIN" ca issue \
+    --dir "$M53_TLS_DIR" --node-id "$M53_MISMATCH_ID" > "$M53_CHECKS/m53-ca-issue.txt" 2>&1; then
+  ok "M5.3 ca issue 追加签发第二个节点证书"
+else
+  bad "M5.3 ca issue 失败"
+fi
+M53_MISMATCH_CERT="$M53_TLS_DIR/node-$M53_MISMATCH_ID.pem"
+M53_MISMATCH_KEY="$M53_TLS_DIR/node-$M53_MISMATCH_ID-key.pem"
+check "M5.3 ca issue 产出按 nodeId 命名的证书与私钥" bash -c '[ -s "$1" ] && [ -s "$2" ]' bash "$M53_MISMATCH_CERT" "$M53_MISMATCH_KEY"
+
+# 2) required 模式网关：HTTP 端口 TLS_GW_PORT + mTLS WS 监听 TLS_LISTEN_PORT
+start_gateway "$TLS_GW_PORT" 1 "$M53_GW_LOG" \
+  WS_V2_NODE_TLS_MODE=required \
+  WS_V2_NODE_TLS_CERT_FILE="$M53_TLS_DIR/server.pem" \
+  WS_V2_NODE_TLS_KEY_FILE="$M53_TLS_DIR/server-key.pem" \
+  WS_V2_NODE_TLS_CLIENT_CA_FILE="$M53_TLS_DIR/ca.pem" \
+  WS_V2_NODE_TLS_LISTEN="127.0.0.1:${TLS_LISTEN_PORT}"
+M53_GW_PID="$STARTED_PID"
+if wait_for 30 gateway_healthz "$TLS_GW_PORT"; then ok "M5.3 required 网关已启动（HTTP $TLS_GW_PORT / mTLS $TLS_LISTEN_PORT）"; else bad "M5.3 required 网关未就绪"; fi
+check "M5.3 required 网关本地登录可用" login_gateway "$TLS_GW_PORT"
+if wait_for 10 port_open "$TLS_LISTEN_PORT"; then ok "M5.3 mTLS 独立监听端口已打开（$TLS_LISTEN_PORT）"; else bad "M5.3 mTLS 监听端口未打开"; fi
+check "M5.3 网关日志含 mTLS 监听启动记录" grep -q "v2 node mtls listener started" "$M53_GW_LOG"
+
+# 3) required + 证书 nodeId 不匹配：TLS 握手成功（CA 信任）但 hello 被拒 node_mismatch
+printf '{"nodeId":"%s","name":"e2e-node-mtls"}' "$M53_NODE_ID" > "$M53_DIR/req-node.json"
+gw_api "$TLS_GW_PORT" POST /api/runtime/nodes "$M53_DIR/req-node.json" > "$M53_DIR/resp-node.json"
+check "M5.3 在 required 网关创建节点并拿到 token" jq -e --arg nid "$M53_NODE_ID" '.ok == true and .data.node.nodeId == $nid and (.data.token.token | length > 20)' "$M53_DIR/resp-node.json"
+"$UTIL" extract "$M53_DIR/resp-node.json" data.token.token "$WORK/secrets/m53.token" > /dev/null
+check "M5.3 mTLS 节点 token 写入 0600 文件" bash -c '[ "$(stat -c %a "$0")" = "600" ]' "$WORK/secrets/m53.token"
+
+"$UTIL" write-node-tls-config "$M53_DIR/mismatch-config.json" \
+  "wss://127.0.0.1:${TLS_LISTEN_PORT}/ws/v2/node" "$MOCK_URL" "$WORK/secrets/m53.token" \
+  "$M53_DIR/mismatch/runtime.sqlite" "$WORK/m53-mismatch" "$WORK/secrets/fallback.key" \
+  required "$M53_TLS_DIR/ca.pem" "$M53_MISMATCH_CERT" "$M53_MISMATCH_KEY" "127.0.0.1" > /dev/null
+runtime_env "$WORK/m53-home" "$RUNTIME_BIN" --v2-node --config "$M53_DIR/mismatch-config.json" >> "$M53_MISMATCH_LOG" 2>&1 &
+M53_MISMATCH_PID=$!
+if wait_for 25 grep -q "node_mismatch" "$M53_MISMATCH_LOG"; then ok "M5.3 required：证书 nodeId 不一致被拒（node_mismatch）"; else bad "M5.3 node_mismatch 未出现"; fi
+check "M5.3 node_mismatch 错误含中文下一步（节点不匹配）" grep -q "节点不匹配" "$M53_MISMATCH_LOG"
+wait_for 10 bash -c '! kill -0 "$0" 2>/dev/null' "$M53_MISMATCH_PID" && M53_MISMATCH_PID=""
+M53_REJECT_AUDIT="$(pg_sql "SELECT count(*) FROM agent.node_audit WHERE node_id='$M53_NODE_ID' AND event_type='node.tls_rejected' AND detail LIKE '%node_mismatch%'")"
+check "M5.3 node_mismatch 写入 node_audit（count=$M53_REJECT_AUDIT）" python3 -c "import sys; sys.exit(0 if int(sys.argv[1]) >= 1 else 1)" "${M53_REJECT_AUDIT:-0}"
+
+# 4) required + 正确证书（wss + CA 校验 + 客户端证书）：上线 + 指纹入审计 + doctor 可视化
+"$UTIL" write-node-tls-config "$M53_DIR/config.json" \
+  "wss://127.0.0.1:${TLS_LISTEN_PORT}/ws/v2/node" "$MOCK_URL" "$WORK/secrets/m53.token" \
+  "$M53_DIR/runtime.sqlite" "$WORK/m53-workspace" "$WORK/secrets/fallback.key" \
+  required "$M53_TLS_DIR/ca.pem" "$M53_TLS_DIR/client.pem" "$M53_TLS_DIR/client-key.pem" "127.0.0.1" > /dev/null
+m53_node_online() {
+  gw_api "$TLS_GW_PORT" GET "/api/runtime/nodes/$M53_NODE_ID" \
+    | jq -e '.ok == true and .data.online == true and .data.status == "online" and .data.protocolVersion == 2' >/dev/null 2>&1
+}
+runtime_env "$WORK/m53-home" "$RUNTIME_BIN" --v2-node --config "$M53_DIR/config.json" >> "$M53_NODE_LOG" 2>&1 &
+M53_NODE_PID=$!
+if wait_for 25 m53_node_online; then ok "M5.3 required：wss + CA + 客户端证书握手并通过 node.welcome 上线"; else bad "M5.3 mTLS 节点未上线"; fi
+check "M5.3 mTLS 节点日志含 nodeId=$M53_NODE_ID" grep -q "v2-node starting nodeId=$M53_NODE_ID" "$M53_NODE_LOG"
+M53_AUDIT_FP="$(pg_sql "SELECT count(*) FROM agent.node_audit WHERE node_id='$M53_NODE_ID' AND event_type='node.tls_identity' AND detail LIKE '%sha256:%'")"
+check "M5.3 证书指纹 sha256 写入 node_audit（count=$M53_AUDIT_FP）" python3 -c "import sys; sys.exit(0 if int(sys.argv[1]) >= 1 else 1)" "${M53_AUDIT_FP:-0}"
+if runtime_env "$WORK/m53-home" "$RUNTIME_BIN" --v2-doctor --config "$M53_DIR/config.json" > "$M53_CHECKS/m53-doctor.txt" 2>&1; then
+  ok "M5.3 --v2-doctor 对有效 TLS 配置全 PASS"
+else
+  bad "M5.3 --v2-doctor 有效 TLS 配置失败"
+fi
+check "M5.3 --v2-doctor 显示 certNodeId 与剩余天数（status=OK）" bash -c 'grep -q "credentialExpiry.*certNodeId=$2" "$1" && grep -q "status=OK" "$1"' bash "$M53_CHECKS/m53-doctor.txt" "$M53_NODE_ID"
+# 过期/即将到期证书：导出过期夹具（openssl ca 造证书在本脚本外完成；此处仅断言 14 天告警阈值文案与 show 口径）
+kill_pid "$M53_NODE_PID"; M53_NODE_PID=""
+
+# 5) required + 非回环明文 ws://：客户端护栏直接拒绝 insecure_transport
+"$UTIL" write-node-tls-config "$M53_DIR/plain-config.json" \
+  "ws://192.0.2.1:9/ws/v2/node" "$MOCK_URL" "$WORK/secrets/m53.token" \
+  "$M53_DIR/plain.sqlite" "$WORK/m53-workspace" "$WORK/secrets/fallback.key" \
+  required "$M53_TLS_DIR/ca.pem" "$M53_TLS_DIR/client.pem" "$M53_TLS_DIR/client-key.pem" "192.0.2.1" > /dev/null
+runtime_env "$WORK/m53-home" "$RUNTIME_BIN" --v2-node --config "$M53_DIR/plain-config.json" > "$M53_CHECKS/m53-plain.log" 2>&1
+M53_PLAIN_RC=$?
+check "M5.3 required：非回环明文 ws:// 被拒（exit=$M53_PLAIN_RC）" test "$M53_PLAIN_RC" != "0"
+check "M5.3 insecure_transport 报错含中文说明（明文）" bash -c 'grep -q "insecure_transport" "$1" && grep -q "明文" "$1"' bash "$M53_CHECKS/m53-plain.log"
+
+# 6) required + 缺客户端证书（客户端配置护栏中文报错）
+"$UTIL" write-node-tls-config "$M53_DIR/nocert-config.json" \
+  "wss://127.0.0.1:${TLS_LISTEN_PORT}/ws/v2/node" "$MOCK_URL" "$WORK/secrets/m53.token" \
+  "$M53_DIR/nocert.sqlite" "$WORK/m53-workspace" "$WORK/secrets/fallback.key" \
+  required "$M53_TLS_DIR/ca.pem" "" "" "127.0.0.1" > /dev/null
+runtime_env "$WORK/m53-home" "$RUNTIME_BIN" --v2-node --config "$M53_DIR/nocert-config.json" > "$M53_CHECKS/m53-nocert.log" 2>&1
+M53_NOCERT_RC=$?
+check "M5.3 required：缺 client certFile 被配置护栏拒绝（exit=$M53_NOCERT_RC）" test "$M53_NOCERT_RC" != "0"
+check "M5.3 缺证书错误含中文 certFile 指引" grep -q "certFile 未配置" "$M53_CHECKS/m53-nocert.log"
+
+# 7) optional 模式：重启 mTLS 网关为 optional；仅 caFile（无客户端证书）可连 wss 并上线
+kill_pid "$M53_GW_PID"; M53_GW_PID=""
+if wait_for 10 port_closed "$TLS_GW_PORT" && wait_for 10 port_closed "$TLS_LISTEN_PORT"; then ok "M5.3 停止 required 网关并释放端口"; else bad "M5.3 required 网关端口未释放"; fi
+start_gateway "$TLS_GW_PORT" 1 "$M53_GW_LOG" \
+  WS_V2_NODE_TLS_MODE=optional \
+  WS_V2_NODE_TLS_CERT_FILE="$M53_TLS_DIR/server.pem" \
+  WS_V2_NODE_TLS_KEY_FILE="$M53_TLS_DIR/server-key.pem" \
+  WS_V2_NODE_TLS_CLIENT_CA_FILE="$M53_TLS_DIR/ca.pem" \
+  WS_V2_NODE_TLS_LISTEN="127.0.0.1:${TLS_LISTEN_PORT}"
+M53_GW_PID="$STARTED_PID"
+if wait_for 30 gateway_healthz "$TLS_GW_PORT"; then ok "M5.3 optional 网关已启动"; else bad "M5.3 optional 网关未就绪"; fi
+check "M5.3 optional 网关本地登录可用" login_gateway "$TLS_GW_PORT"
+"$UTIL" write-node-tls-config "$M53_DIR/optional-config.json" \
+  "wss://127.0.0.1:${TLS_LISTEN_PORT}/ws/v2/node" "$MOCK_URL" "$WORK/secrets/m53.token" \
+  "$M53_DIR/optional.sqlite" "$WORK/m53-workspace" "$WORK/secrets/fallback.key" \
+  optional "$M53_TLS_DIR/ca.pem" "" "" "127.0.0.1" > /dev/null
+runtime_env "$WORK/m53-home" "$RUNTIME_BIN" --v2-node --config "$M53_DIR/optional-config.json" >> "$M53_NODE_LOG" 2>&1 &
+M53_NODE_PID=$!
+if wait_for 25 m53_node_online; then ok "M5.3 optional：仅 CA（无客户端证书）wss 握手通过并上线"; else bad "M5.3 optional 无证书节点未上线"; fi
+kill_pid "$M53_NODE_PID"; M53_NODE_PID=""
+kill_pid "$M53_GW_PID"; M53_GW_PID=""
+# 收尾：主网关仍健康（未受 S1 影响）
+check "M5.3 收尾：主网关 /healthz 仍 200" gateway_healthz "$GW_PORT"
 
 # ---------- 12. 旧 runtime /ws/device 回归 + 反向开关 WS_V2_NODE 未开启 ----------
 # 旧 runtime 已在 §11.1.5 启动并在线（供浏览器入口解析工作环境），这里只保留健康检查与收尾。

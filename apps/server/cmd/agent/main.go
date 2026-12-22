@@ -99,6 +99,12 @@ func main() {
 		OutboxRetention:     time.Duration(cfg.V2NodeOutboxRetentionDays) * 24 * time.Hour,
 		PermissionSweepSec:  cfg.V2NodePermissionSweepSec,
 		TokenSweepSec:       cfg.V2NodeTokenSweepSec,
+		// M5.3 / S1：节点 mTLS（默认 off，不改变既有部署）。
+		TLSMode:         cfg.V2NodeTLSMode,
+		TLSCertFile:     cfg.V2NodeTLSCertFile,
+		TLSKeyFile:      cfg.V2NodeTLSKeyFile,
+		TLSClientCAFile: cfg.V2NodeTLSClientCAFile,
+		TLSListen:       cfg.V2NodeTLSListen,
 	}
 	nodesMod = nodes.NewModule(nodeOpts)
 	llmConfigMod.SetChangeHook(nodesMod.OnProviderChange)
@@ -208,6 +214,17 @@ func runSubcommand() bool {
 		}
 		if err := install.Uninstall(opts, os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "uninstall:", err)
+			os.Exit(1)
+		}
+		return true
+	case "ca":
+		// M5.3 / S1-D2：节点 mTLS 自签 CA（init/show/issue），绝不打印私钥内容。
+		if err := nodes.RunCACommand(os.Args[2:], os.Stdout); err != nil {
+			if errors.Is(err, nodes.ErrCAUsage) {
+				fmt.Fprintln(os.Stderr, "ca: 用法：agent-go ca init|show|issue [--dir DIR] [--node-id rt-…] [--cert PATH]")
+				os.Exit(2)
+			}
+			fmt.Fprintln(os.Stderr, "ca:", err)
 			os.Exit(1)
 		}
 		return true
