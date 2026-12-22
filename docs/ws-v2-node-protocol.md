@@ -70,7 +70,7 @@
 - `CAPABILITIES`（规范顺序）：`bot.host`、`bot.offline`、`provider.push`、`channel.relay`、`session.sync`。
 - `bot.host` 为必须能力；协商结果 = 双方都支持且在能力表内的项，按规范顺序输出；缺少 `bot.host` 返回 `missing_capability`（握手阶段回 `node.reject`）。
 - 未知能力位被忽略（便于前向兼容）。
-- **M4.7 决策（`channel.relay`）**：能力位保留在 `CAPABILITIES` 白名单中，但双端默认都不启用——网关 `ServerCapabilities` 默认仍是 `bot.host`/`provider.push`/`session.sync`，runtime `v2bot.node.features` 默认同（`docs/v2-node-fixtures/hello_ok.json` 不变）。渠道 ingress relay（§8 M4.7）完全由网关侧实现，不依赖 runtime 新增能力，`v=2` 与消息类型 22 种均不变；需要协商该位可在后续版本把 `channel.relay` 加进两侧默认 features，协议无需改动。
+- **M4.7 决策（`channel.relay`）**：能力位保留在 `CAPABILITIES` 白名单中，但双端默认都不启用——网关 `ServerCapabilities` 默认仍是 `bot.host`/`provider.push`/`session.sync`，runtime `v2bot.node.features` 默认同（`docs/v2-node-fixtures/hello_ok.json` 不变）。渠道 ingress relay（M4.7，见 `docs/v2.md` §18 与 `docs/v2-node.md` §8.6）完全由网关侧实现，不依赖 runtime 新增能力，`v=2` 与消息类型 22 种均不变；需要协商该位可在后续版本把 `channel.relay` 加进两侧默认 features，协议无需改动。
 
 ## 4. 校验规则与错误码
 
@@ -126,7 +126,7 @@
 - M4.7 渠道 ingress relay：`bot.owner_node_id != ''` 的助手收到 `POST /api/channel/ingress` 时，网关写 PG `v2_channel_messages`（迁移 `073_v2_channel_relay.sql`，`channel_message_id="<channel>:<attrs.messageId 或 uuid>"`、`idempotency_key="im:<channel>:<botId>:<messageId>"`，重复入站同键直接返回既有 runId、不重复触发），以 `trigger:"channel"` 下发 `turn.prompt`（节点离线则留在 `node_outbox` 等重连补发）；`turn.terminal{status:"ok"}` 时网关取最后一个 `item.completed`（`data.message.role=="assistant"` 的非空文本）构造既有 v4 `channel.reply{kind:"text",text,sessionId,botId,runId,channelType?}` 推浏览器/IM 并写 out 行 `replied`；`terminal.status != ok` 推 `channel.reply{kind:"error",text:"执行失败",code:<白名单化 reason>}`（不含内部栈/密钥）并写 `failed`；入站超 `WS_V2_CHANNEL_TIMEOUT_SEC`（默认 600）由 sweeper 置 `expired` 并推 `channel.reply{kind:"error",text:"执行超时",code:"timeout"}`。回复去重由 out 行唯一约束与入站状态机保证。
 - `turn.event.data`：`{eventId, runId, seq, kind, type, data}`，`kind ∈ snapshot|delta|terminal`，`type` 取 v4 事件名（`item.started`/`item.delta`/`item.completed`/`turn.terminal`/`permission.request` 等），`eventId`/`runId`/`seq` 与 v4 同语义（M4 翻译层可直接映射）；信封 `seq` 镜像同一 run 的序号。
 - 断线期间 `turn.event` 写入 runtime 本地 `outbox`（`eventId` 为业务键），重连后 `sync.push` 批量上送，网关按 `eventId` 去重并回 `sync.ack{cursor}`，runtime `mark_sent`。
-- 丢失语义：超限时只保 terminal 事件，中间 delta 允许丢弃（规划 §3.4）。
+- 丢失语义：超限时只保 terminal 事件，中间 delta 允许丢弃（delta 投影与回放口径见 `docs/v2.md` §12）。
 - M3 本地权限策略（M3-D6）：runtime 按 `v2bot.node.permissionPolicy` 本地决策并立即回 `permission.response` 占位帧（`{requestId, tool, decision, policy, placeholder:true}`，不执行工具、不等待浏览器）；取值 `deny`（默认，全部拒绝）/ `readonly`（仅 `read_file`/`list_dir`/`stat` 放行）/ `allow`（全部放行）。
 - M4.4 `ask` 策略（方向修正）：`permission.request` 统一 **runtime→gw**、`permission.response` 统一 **gw→runtime**；`ask` 下只读工具（`read_file`/`list_dir`/`stat`）直接放行，`write_file`/`exec` 在工具执行前发 `permission.request{requestId, tool, argv?, reason, expiresAt?, runId?}`（`argv` 对 `write_file` 只含路径、不含 content；`expiresAt` 为 RFC3339，默认 `permissionTimeoutSec=60`，clamp 5–600）并由工具执行门阻塞等待。网关把该请求落 PG `v2_node_permission_requests`（迁移 `071_node_permission_requests.sql`）并推送浏览器 v4 信封 `permission.request`（`requestId/toolName/title/description/input{argv}/expiresAt/runId`，live-only 不落 `session_events`）；浏览器回 `permission.response{requestId,behavior}`（经既有控制消息入口）命中待决时网关回节点 `permission.response{requestId,decision,by}`，未命中则走原会话 backend。超时（网关心跳扫描或答复时发现已过期）一律 `deny`（`by="timeout"`）、浏览器未连接立即 `deny`（`by="no_browser"`）、取消/断线释放等待；拒绝/超时/取消只产生工具错误文本（`ERROR: permission denied|permission timeout|permission cancelled`），**不执行工具**。非 `ask` 策略保持 M3 行为（本地即时决策、不拦截工具执行）。
 - M3 runtime 上送路径：`turn.event` 一律先写入本地 `outbox`（`type='turn.event'`，`eventId` 为唯一业务键），由 `sync.push` 批量上送；`:memory:` 测试库同步执行，文件库在独立线程用第二个 SQLite 连接执行，`turn.cancel` 可置位取消令牌（terminal `status:"cancelled"`）。
@@ -214,7 +214,7 @@ Go 测试：`cd apps/server && go test ./internal/common/v2proto -count=1`；Rus
 |---|---|
 | 节点身份 | `nodeId=rt-3c93de16ecfa4abb`（`rt-`+sha256(machine-id)[:16]）；`runtime_nodes` 行 `status=online`、`protocol_version=2`、`platform=linux-x64` |
 | token 存储 | PG `runtime_node_tokens.token_hash` == SHA-256(token)、`token_prefix` == 前 8 字符、`last_used_at` 更新；网关日志只出现 `tokenPrefix`（前 8 字符，每次签发不同：run1 `nt_KFe_n`、run2 `nt_Z8n3q`），不出现明文 token |
-| `node.hello`→`node.welcome` | 能力交集 `[bot.host provider.push session.sync]`；`heartbeatSec=20`、`maxFrameBytes=1048576`、`rateLimitPerSec=50`（M3.6 时仅声明；**M4.6 已实现**服务端逐帧令牌桶，值同源 `WS_NODE_RATE_LIMIT_PER_SEC`，见 §17 与 `docs/security-v2-node-review.md`） |
+| `node.hello`→`node.welcome` | 能力交集 `[bot.host provider.push session.sync]`；`heartbeatSec=20`、`maxFrameBytes=1048576`、`rateLimitPerSec=50`（M3.6 时仅声明；**M4.6 已实现**服务端逐帧令牌桶，值同源 `WS_NODE_RATE_LIMIT_PER_SEC`，见 `docs/v2.md` §17 与 `docs/security-v2-node-review.md`） |
 | `bot.assign`/`bot.config` | 本地 `bots` 行 `source='gateway'`、`name` 一致、`owner_node_id` 命中、`lease_expires_at` 非空；`config_version` 以网关响应为准（网关插入 1 → 分配自增后实测 **2**） |
 | `provider.config` | 本地 `providers` 行 `protocol='openai-chat'`、`base_url` 指向 mock、`model` 保留下发值、`sealed_api_key` 为 `nv1:`（实测 85 字符）、`sealed_auth_token` 可空、`enabled=1`、`key_version=1`；网关 `node_audit` 记 `provider.push`（`detail->>providerId`、`mode=online`） |
 | 模型调用 | `turn.prompt` 触发 runtime 调 mock LLM（`POST /v1/chat/completions`）时 **Authorization 为 provider 解密后的 key**（非本地兜底 key）；请求体 `model` 字段为 gateway 下发的 `LLM_PROVIDER_ID`（即 provider id），非 provider 行的 `model` 名（按 `resolve_llm_config_by_model` 的匹配口径） |
