@@ -29,7 +29,20 @@ cargo test --features headless,v2-bot,v2-node --test v2bot_redteam -- --ignored 
 ```
 
 测试二进制自身耗时约 **3–5 秒**（全量 17 条 + 2 条入口自检；不含 cargo 编译）。首次编译耗时取决于 cargo 缓存。
-R5 会把该用例集接进 `v2-ci` 的新 job（≤3 分钟），脚本非交互、失败即非 0 退出。
+R5 已把该用例集接进 `v2-ci` 的新 job（见 §1.1），脚本非交互、失败即非 0 退出。
+
+### 1.1 CI 接入（O5c / R5）
+
+`.github/workflows/v2-ci.yml` 新增 **`redteam`** job，在 `push`（`v2` / `v2-*`）与 PR→`v2` 上必跑（阻断，`timeout-minutes: 15`）：
+
+| 项 | 口径 |
+|---|---|
+| 运行命令 | `bash scripts/v2-redteam.sh`（等价 `cargo test --features headless,v2-bot,v2-node --test v2bot_redteam -- --nocapture`）；**features 必须带 `v2-node`**，否则 4 条审批门用例只会打印 NOTE 被跳过 |
+| 断言 | 输出必须含 `SUMMARY wake-path cases: 13/13 PASS`、`SUMMARY approval-gate cases: 4/4 PASS`、`ALL REDTEAM CASES PASS`（缺一即 step 失败） |
+| 负对照 | CI 也跑：`cargo test ... -- --ignored --nocapture` 断言**退出码 101** + `test result: FAILED` ×1；若 3 条放宽策略用例反而通过（rc=0）说明检测器失效，step 直接失败 |
+| 用时口径 | 测试二进制约 3–9s（本机实测 8.9s），**纯用例满足 ≤3 分钟预算**；job 总耗时还含 cargo 编译，复用 `Swatinem/rust-cache`（`workspaces: apps/runtime`），缓存命中后 job 通常 <3 分钟 |
+| 工具链 | 与 runtime job 一致：`dtolnay/rust-toolchain@stable` + `Swatinem/rust-cache@v2` |
+| 未覆盖项 | 与 §5 完全相同（离线 mock 模型、真实网络外发、容器隔离、TOCTOU 等仍不在范围内）；CI 不增加额外覆盖面 |
 
 ## 2. 用例表（17 条）
 

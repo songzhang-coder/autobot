@@ -26,6 +26,7 @@
 - [ ] annotated tag：`git tag -a vX.Y.Z -m 'vX.Y.Z'` → `git push origin refs/tags/vX.Y.Z`；核对 `git ls-remote origin main refs/tags/vX.Y.Z` 与 `vX.Y.Z^{}` 指向同一 commit
 - [ ] GitHub Release（latest，非 draft/prerelease）：标题 `vX.Y.Z`，正文包含「新增 / 重构 / 验证 / 升级提示」，长度适中；发布说明草稿可先落盘 `autoai-release-notes-vX.Y.Z.md`
 - [ ] 等待 CI 三个 workflow 全绿：`ci`、`flutter`、`cargo`（记录 run id；若失败先修复再重跑；外部限流可用 GitHub UI 重跑失败 jobs）
+- [ ] v2 分支相关改动：`v2-ci` 新增的 `redteam` job 必须绿（17 条 prompt-injection 用例 + 负对照 rc=101 断言；详见 [v2-redteam.md](v2-redteam.md) §1.1）
 - [ ] 预编译产物：tag push 会自动触发 `release-assets` 工作流（`workflow_dispatch` 可指定 tag，内置 `GITHUB_TOKEN`），两个 job 依次运行：
   - `assets`：构建并幂等上传 `autobot-server-linux-x64`、`autobot-web-X.Y.Z.tar.gz`、`SHA256SUMS.txt`
   - `runtime`：在 **ubuntu-22.04** 上安装 Rust 1.96.0 + `pkg-config`/`libasound2-dev`，构建 Linux x64 runtime（glibc 2.35 兼容，避免 24.04 产物的 GLIBC_2.38/2.39 依赖）并上传 `autoai-runtime-linux-x64`(+`.json`)，将其合并进 `SHA256SUMS.txt`
