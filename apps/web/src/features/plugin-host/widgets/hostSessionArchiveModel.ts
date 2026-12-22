@@ -1,4 +1,5 @@
 import type { ArchivedSessionEntry } from '@/features/chat/sessionArchiveStore'
+import { sessionArchiveFailureText } from './sessionArchiveFailureText'
 
 export type SessionArchiveNotice = 'success' | 'error'
 
@@ -11,11 +12,6 @@ export type SessionArchiveDeps = {
   onArchived?: (sessionId: string) => void
   onRestored?: (sessionId: string) => void
   now?: () => number
-}
-
-function errorMessage(error: unknown, fallback: string): string {
-  if (error instanceof Error && error.message.trim()) return error.message.trim()
-  return fallback
 }
 
 /** 归档当前会话：成功后记住归档项并提示可从左栏恢复；失败展示 sessionArchiveError 文案。 */
@@ -32,7 +28,7 @@ export async function runArchiveSession(
   try {
     await deps.archive(sid)
   } catch (error) {
-    deps.notify('error', errorMessage(error, '归档会话失败：请稍后重试'))
+    deps.notify('error', sessionArchiveFailureText('archive', error))
     return false
   }
   deps.remember({
@@ -58,7 +54,7 @@ export async function runRestoreSession(
   try {
     await deps.restore(sid)
   } catch (error) {
-    deps.notify('error', errorMessage(error, '恢复会话失败：请稍后重试'))
+    deps.notify('error', sessionArchiveFailureText('restore', error))
     return false
   }
   deps.forget(sid)

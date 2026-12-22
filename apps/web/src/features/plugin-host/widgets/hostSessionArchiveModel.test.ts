@@ -85,4 +85,31 @@ describe('hostSessionArchiveModel', () => {
     expect(archivedRestoreFailureText('')).toContain('恢复会话失败')
     expect(archivedRestoreFailureText('')).toContain('重试')
   })
+
+  it('turns a raw network failure while archiving into Chinese cause and next step', async () => {
+    const { base, events } = deps({
+      archive: async () => {
+        throw new TypeError('Failed to fetch')
+      },
+    })
+    const ok = await runArchiveSession('s1', '标题', base)
+    expect(ok).toBe(false)
+    expect(events).toHaveLength(1)
+    expect(events[0]).toContain('归档会话失败')
+    expect(events[0]).toContain('无法连接网关')
+    expect(events[0]).toContain('重试')
+  })
+
+  it('turns a raw network failure while restoring into Chinese cause and next step', async () => {
+    const { base, events } = deps({
+      restore: async () => {
+        throw new TypeError('Failed to fetch')
+      },
+    })
+    const ok = await runRestoreSession('s2', base)
+    expect(ok).toBe(false)
+    expect(events).toHaveLength(1)
+    expect(events[0]).toContain('恢复会话失败')
+    expect(events[0]).toContain('无法连接网关')
+  })
 })

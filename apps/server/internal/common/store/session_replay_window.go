@@ -214,80 +214,6 @@ func (s *Store) CountMainSessionDeltaSlots(ctx context.Context, sessionID string
 	return n, err
 }
 
-// 列表摘要只拼最小 item.completed：工具名 + 标题短入参 + 短正文，不回传结果/截图等大字段。
-const replaySummaryToolInputExpr = `(
-	SELECT COALESCE(jsonb_object_agg(si.key, si.val), '{}'::jsonb)
-	FROM (
-		SELECT key,
-			CASE
-				WHEN jsonb_typeof(value) = 'string' THEN to_jsonb(left(value#>>'{}', 160))
-				WHEN key = ANY (ARRAY['args','files']) AND jsonb_typeof(value) = 'array' THEN (
-					SELECT COALESCE(jsonb_agg(to_jsonb(left(elem#>>'{}', 80))), '[]'::jsonb)
-					FROM (
-						SELECT elem FROM jsonb_array_elements(value) elem
-						WHERE jsonb_typeof(elem) = 'string'
-						LIMIT 8
-					) xs
-				)
-				ELSE NULL
-			END AS val
-		FROM jsonb_each(CASE WHEN jsonb_typeof(c->'input') = 'object' THEN c->'input' ELSE '{}'::jsonb END)
-		WHERE key = ANY (ARRAY[
-			'reason','action','title','nodeId','command','pattern','file_path','path',
-			'prompt','description','query','url','skill','args','files'
-		])
-	) si
-	WHERE si.val IS NOT NULL
-)`
-
-const replaySummaryPayloadExpr = `jsonb_build_object(
-		'type', 'item.completed',
-		'kind', 'delta',
-		'runId', COALESCE(NULLIF(e.payload_json #>> '{runId}', ''), 'main'),
-		'turnId', COALESCE(e.payload_json #>> '{turnId}', ''),
-		'agent_name', COALESCE(e.payload_json #>> '{agent_name}', ''),
-		'data', jsonb_build_object(
-			'index', (CASE WHEN (e.payload_json #>> '{data,index}') ~ '^[0-9]+$'
-				THEN (e.payload_json #>> '{data,index}')::int END),
-			'itemKind', e.payload_json #>> '{data,itemKind}',
-			'scheduledTrigger', e.payload_json #> '{data,scheduledTrigger}',
-			'beat', e.payload_json #>> '{data,beat}',
-			'message', jsonb_build_object(
-				'type', COALESCE(e.payload_json #>> '{data,message,type}', e.payload_json #>> '{data,itemKind}'),
-				'message', jsonb_build_object(
-					'role', COALESCE(e.payload_json #>> '{data,message,message,role}', e.payload_json #>> '{data,itemKind}'),
-					'content', COALESCE((
-						SELECT jsonb_agg(
-							CASE c->>'type'
-								WHEN 'tool_use' THEN jsonb_build_object(
-									'type','tool_use',
-									'id',c->'id',
-									'name',c->'name',
-									'title',c->'title',
-									'startedAt',c->'startedAt',
-									'input', ` + replaySummaryToolInputExpr + `
-								)
-								WHEN 'tool_result' THEN jsonb_build_object(
-									'type','tool_result',
-									'tool_use_id',c->'tool_use_id',
-									'is_error',c->'is_error',
-									'durationMs',c->'durationMs'
-								)
-								WHEN 'text' THEN jsonb_build_object('type','text','text', left(COALESCE(c->>'text',''), 800))
-								WHEN 'thinking' THEN jsonb_build_object('type','thinking','thinking','')
-								ELSE jsonb_build_object('type', COALESCE(c->>'type',''))
-							END
-							ORDER BY ord
-						)
-						FROM jsonb_array_elements(
-							COALESCE(e.payload_json #> '{data,message,message,content}', '[]'::jsonb)
-						) WITH ORDINALITY AS t(c, ord)
-					), '[]'::jsonb)
-				)
-			)
-		)
-	)`
-
 // ListMainSessionDeltaPageByTime 按 item.completed 墙钟取一页；走 session+created_at 偏索引，LIMIT 直取。
 // summary 为真时在 SQL 投影轻量 payload（仍带 beat / scheduledTrigger，供岗位轨识别醒来），展开详情走 full 原文。
 func (s *Store) ListMainSessionDeltaPageByTime(
@@ -416,31 +342,6 @@ func (s *Store) ListMainSessionDeltaPageByTime(
 	nextBefore = encodeReplayTimeCursor(out[0].CreatedAt, out[0].ID)
 	nextAfter = encodeReplayTimeCursor(out[len(out)-1].CreatedAt, out[len(out)-1].ID)
 	return out, hasMore, nextBefore, nextAfter, nil
-}
-
-// LatestReplayRows 每个下标只留最后写入的一行，保持下标升序。
-func LatestReplayRows(rows []replayDeltaRow) []replayDeltaRow {
-	out := make([]replayDeltaRow, 0, len(rows))
-	byIndex := make(map[int]int, len(rows))
-	for _, row := range rows {
-		at, seen := byIndex[row.Index]
-		if !seen {
-			byIndex[row.Index] = len(out)
-			out = append(out, row)
-			continue
-		}
-		if laterReplayRow(row, out[at]) {
-			out[at] = row
-		}
-	}
-	return out
-}
-
-func laterReplayRow(a, b replayDeltaRow) bool {
-	if a.CreatedAt != b.CreatedAt {
-		return a.CreatedAt > b.CreatedAt
-	}
-	return a.ID > b.ID
 }
 
 // ListRecentTurnBoundaryPayloads 该会话最近的回合边界事件（turn.terminal / session.meta）payload。

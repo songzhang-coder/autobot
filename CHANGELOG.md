@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.90] - 2026-12-22
+
+Usability and structure batch: archive / restore session failures caused by a dropped connection or timeout now explain the cause and next step in Chinese instead of surfacing raw English, and `internal/common/store/session_replay_window.go` was split with summary-SQL and row-dedupe siblings while its function and exported sets stayed unchanged.
+
+### Usability
+
+- `sessionArchiveFailureText()` (`apps/web/src/features/plugin-host/widgets/sessionArchiveFailureText.ts`, new 48 lines) turns archive / restore failures into a Chinese cause plus next step: `Failed to fetch` / `NetworkError` → 无法连接网关（保留原文）；请确认网关进程在运行、网络可达，然后重试; timeout / aborted → 请求超时或已取消；请稍后重试，若多次超时请检查网络与网关负载; 401/unauthorized → 登录状态已失效；请刷新页面重新登录后再试; 403/forbidden → 当前账号没有该会话的归档权限；请确认会话归属或重新登录后再试; 404/not found → 会话不存在或已被删除；请刷新会话列表后重新选择; 429 → 请求过于频繁；请稍等片刻后重试; 5xx → 网关暂时不可用；请稍后重试，若持续失败请查看网关日志; already-Chinese `归档会话失败：` / `恢复会话失败：` messages (from `sessionArchiveError`) pass through unchanged, other English keeps the raw text with a Chinese next-step suffix, and blank errors never render `undefined`.
+- `hostSessionArchiveModel.ts` (84 → 80 lines) — `runArchiveSession()` / `runRestoreSession()` now call `sessionArchiveFailureText('archive' | 'restore', error)` instead of passing `error.message` straight to the toast / inline hint. Real call path: `HostSessionArchiveButton` / `HostArchivedSessionsButton` (`HostSessionArchiveControls.tsx`) → `runArchiveSession()` / `runRestoreSession()` → toast + `archivedRestoreFailureText()` inline.
+- Tests: `sessionArchiveFailureText.test.ts` (new 57 lines / 5 tests / 24 assertions) went red first (module missing: 0 pass / 1 fail / 1 error) then green; two new wiring tests in `hostSessionArchiveModel.test.ts` (88 → 115 lines / 8 tests) went red first (6 pass / 2 fail / 22 expect, raw `Failed to fetch` reaching notify) then green (8 pass / 0 fail / 25 expect); combined run of the helper, model and controls tests is 15 pass / 0 fail / 55 expect across 3 files.
+
+### Changed
+
+- Structure: `apps/server/internal/common/store/session_replay_window.go` **482 → 383 lines**; the replay summary SQL projection moved to `session_replay_window_summary_sql.go` (77 lines) and the replay-row dedupe helpers (`LatestReplayRows` / `laterReplayRow`) moved to `session_replay_window_rows.go` (27 lines). Behavior unchanged: symbol set diff 0 (23 = 23), exported identifiers unchanged (9 = 9), `gofmt -l` empty, `go build ./internal/common/store/` ok, and `go test -count=1 ./internal/common/store/...` ok; the full `go test -count=1 ./...` in `apps/server` is 36 ok packages (47 packages total, 11 with no test files, 0 failed).
+- Dependencies: no upgrades this batch. `bun audit` reports no vulnerabilities (180 packages checked); `bun outdated` lists no outdated packages. Open issues 4 (#14–#17) / PR 0 untouched; Dependabot alerts and traffic APIs returned 403 and are reported as-is.
+- Docs: version pins, quickstart / self-hosting / demo / roadmap examples and README (zh/en) updated to v0.2.90 (`pubspec.yaml` is `0.2.90+84`); bug report template placeholder bumped to `v0.2.90`.
+
 ## [0.2.89] - 2026-12-22
 
 Usability and structure batch: unrecognised English runner errors in chat now explain the cause and next step in Chinese instead of surfacing raw text, and `internal/agentloop/session.go` was split with a turn-control sibling while its function and exported sets stayed unchanged.
