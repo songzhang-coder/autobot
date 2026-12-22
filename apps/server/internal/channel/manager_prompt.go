@@ -92,6 +92,18 @@ func (m *Manager) HandleSessionMessage(ctx context.Context, sessionID, channel s
 	if channel == "" {
 		channel = app.ChannelWeb
 	}
+	// v2 节点路由（M4.2）：会话归属 owner_node_id 非空的 bot 时，prompt 直接发到节点；
+	// 其余会话（含本地 bot）完全保持既有 backend 路径。
+	if isPrompt && m.nodeBridge != nil {
+		route, routeErr := m.nodeBridge.RouteNodeSession(ctx, session.UserID, sessionID)
+		if routeErr != nil {
+			_ = m.pushNodeSessionError(sessionID, session.UserID, "v2_route_failed", "读取节点路由失败，请稍后重试")
+			return routeErr
+		}
+		if route.Managed {
+			return m.handleV2Prompt(ctx, session.UserID, sessionID, channel, payload, route)
+		}
+	}
 	text := promptTextFromPayload(payload)
 	target, err := m.pluginTurnTarget(ctx, session.UserID, sessionID, payload, isAppend || isWake)
 	if err != nil {
@@ -341,6 +353,12 @@ func (m *Manager) handleControlMessage(ctx context.Context, sessionID string, pa
 	)
 	switch msgType {
 	case "abort":
+		// v2 节点会话：abort 转发 turn.cancel（节点侧协作式取消），不走本地 stopSessionTurn。
+		if m.nodeBridge != nil {
+			if route, routeErr := m.nodeBridge.RouteNodeSession(ctx, session.UserID, sessionID); routeErr == nil && route.Managed {
+				return true, m.handleV2Abort(ctx, session.UserID, sessionID, msg, route)
+			}
+		}
 		m.stopSessionTurn(sessionID, session.UserID, "abort", "aborted by user")
 		return true, nil
 	case "permission.response":

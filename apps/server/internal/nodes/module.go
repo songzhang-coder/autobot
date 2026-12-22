@@ -41,6 +41,8 @@ type Module struct {
 	store    *Store
 	hub      *Hub
 	upgrader websocket.Upgrader
+	// eventSink 是实时事件出口（channel.Manager），M4.2 组装期注入；未注入时只入库。
+	eventSink EventSink
 }
 
 // NewModule 构造节点模块；零值选项使用默认值（心跳 20s、握手超时 10s、心跳超时 3×心跳间隔）。

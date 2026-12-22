@@ -213,7 +213,14 @@ pub fn handle_turn_prompt(
             run_id: None,
         });
     }
-    let run_id = turn::new_run_id();
+    // 调用方可下发 runId（网关派发 turn.prompt 时生成并随 data.runId 下发，供浏览器 abort 精确命中）；
+    // 缺省或为空时保持随机生成。
+    let provided_run_id = field_str(&env.data, "runId");
+    let run_id = if provided_run_id.is_empty() {
+        turn::new_run_id()
+    } else {
+        provided_run_id
+    };
     let cancel = Arc::new(AtomicBool::new(false));
     active
         .lock()

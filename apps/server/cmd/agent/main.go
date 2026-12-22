@@ -96,6 +96,9 @@ func main() {
 		nodesMod = nodes.NewModule(nodes.Options{Enabled: false, HeartbeatSec: cfg.V2NodeHeartbeatSec})
 	}
 	llmConfigMod.SetChangeHook(nodesMod.OnProviderChange)
+	// v2 节点桥（M4.2）：浏览器 prompt/abort 分流到归属节点；节点事件映射为 v4 信封实时推给浏览器。
+	runtimeManager.SetNodeBridge(nodesMod)
+	nodesMod.SetEventSink(runtimeManager)
 	deskMod := desktop.NewModule(deskManager, runtimeManager)
 	deskMod.SetFleetHost(runtimeManager.LinuxHost())
 	deskMod.SetBuildVersion(version)

@@ -163,9 +163,56 @@ autoai-runtime --v2-node --config ~/.config/autobot/v2.json
   `v2bot.llm` 配置。`provider.revoke` 仅把行标记 `enabled=0`（重复撤销幂等），之后调用返回错误或回退本地。
 - 排障命令：`--v2-status --json` 的 `llm.providers` 列出已启用 provider id；`--v2-doctor` 不调模型、不打印凭据。
 
-## 8. turn 调试端点与事件
+## 8. 浏览器入口、turn 调试端点与事件
 
-M3 阶段浏览器入口尚未接入（M4 做 v4↔v2 翻译），先用 Web 鉴权的调试 API 触发一轮执行：
+### 8.1 浏览器真实入口（M4.2，既有 `/ws`）
+
+浏览器不需要任何 v2 专用入口：它照旧连网关的 v4 `/ws`（`/ws?userId=<uid>&channel=web`），
+网关按 bot 的归属节点分流——`bots.owner_node_id <> ''` 的 bot 走 v2 节点，其余 bot **完全走原本地
+backend 路径，行为不变**（不分配节点的 bot 不受本片影响）。
+
+上行报文形状与 web 端一致（`apps/web/src/features/plugin-host/webHostRuntime.ts`）：
+
+```jsonc
+{"type":"prompt","sessionId":"sess-1","text":"检查待办并汇报"}                 // 可选 clientMsgId / clientMessageId
+{"type":"abort","sessionId":"sess-1"}                                          // 可选 runId
+```
+
+- **prompt 派发**：网关把浏览器 prompt 翻成 `turn.prompt` 投给节点，`idempotencyKey` 固定为
+  `<botId>:<sessionId>:<clientMsgId|uuid>`；网关同时生成 `runId="gw-<uuid>"` 写入 `turn.prompt.data.runId`
+  并与该 outbox 行一起持久化（重投不变）。节点在线直接投递；节点离线则只写 `node_outbox` 等待重连补发，
+  并立刻回 `turn.progress{phase:"queued"}`。
+- **事件实时桥接**：节点回传的 `turn.event` 被映射为 v4 信封（`eventId`/`sessionId`/`runId`/`seq=bot_seq`/
+  `type`/`data` 原样）推给仍连着的浏览器连接；`item.delta` 只推 WS 不落库，`item.started`/
+  `item.completed`/`turn.terminal` 等非 delta 事件额外投影到 `session_events`（`id="v2:"+eventId`），
+  刷新或重连后仍可从会话历史/`/api/sessions/replay` 读到。重复 `eventId` 不重复推送。字段映射表见
+  [`ws-v2-node-protocol.md`](ws-v2-node-protocol.md) §8.1。
+- **abort**：浏览器只带 `sessionId` 时，网关用 `ActiveNodeRun` 从在途 `node_outbox`
+  （`status='delivered' AND acked_at IS NULL`）或最新非 terminal 事件解析出 runId，再向节点发
+  `turn.cancel{runId}` 并回 `turn.progress{phase:"cancelling"}`；终态由节点回
+  `turn.terminal{status:"cancelled",reason:"cancelled"}`。显式带 `runId` 时以报文为准。
+  节点离线或没有在途 run 时：写 `node_audit`（`turn.cancel`，`sent=false`）并回
+  `session.error{code:"v2_node_offline"}`。
+- **入口错误码**（都是 `session.error` 帧，`code` 如下）：
+
+  | code | 触发条件 |
+  |---|---|
+  | `invalid_prompt` | prompt `text` 为空或只有空白 |
+  | `text_too_long` | prompt 文本超过 64 KiB（`maxTurnPromptBytes`） |
+  | `v2_not_assigned` | bot 未分配节点 / 没有绑定会话节点 |
+  | `v2_node_offline` | abort 时节点离线且无在途 run（已审计） |
+  | `v2_prompt_failed` / `v2_cancel_failed` | 网关侧投递 outbox/转发失败（可重试） |
+  | `v2_route_failed` | 会话→节点路由解析失败 |
+
+- **幂等**：浏览器默认不带 `clientMsgId`，同一轮重复点击属于两次独立 prompt。需要幂等重试的自定义客户端
+  请显式带 `clientMsgId`：同 `<botId>:<sessionId>:<clientMsgId>` 只会产生一个 turn（重复请求返回
+  duplicate，不触发第二次模型调用）。
+
+### 8.2 调试端点（internal）与事件
+
+以下 `POST /api/runtime/nodes/<ref>/prompt`、`POST /api/runtime/nodes/<ref>/cancel` 与
+`GET /api/runtime/nodes/<ref>/events` 均为**内部调试端点**（`internal`，Web 登录 Cookie 鉴权），
+给联调/验收与排障用，不属于对外契约；浏览器请走 §8.1。M3 阶段浏览器入口未接入时曾用它们触发一轮执行：
 
 ```bash
 # 在线直接投递（queued=false）；节点离线则写 node_outbox 等待重连补发（queued=true）

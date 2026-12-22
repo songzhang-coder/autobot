@@ -84,6 +84,8 @@ type Manager struct {
 	kernel *kernel.Kernel
 	// life 助手本尊的生命：session.sleep / turn.ended / 自主 wake。
 	life AssistantLife
+	// nodeBridge v2 节点桥（M4.2）：bots.owner_node_id 非空的会话走节点路径；nil 时全走本地。
+	nodeBridge NodeBridge
 	// botServers 本尊常驻 agentloop（永远 loop）；key=sessionId。
 	botServers map[string]*botServer
 	// botRuntimeSync 设置变更触发的运行时刷新；同一会话串行，进行中再来一次会再跑一轮。
