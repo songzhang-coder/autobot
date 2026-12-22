@@ -54,7 +54,9 @@ chmod +x autoai-runtime-linux-x64
 ./autoai-runtime-linux-x64 --version   # smoke check
 ```
 
-> If that release does not ship the runtime assets (`v2.0.0-alpha.N` currently carries only server / web / `SHA256SUMS.txt`), the `curl` above returns 404: install Rust 1.96+ and rerun `./scripts/quickstart.sh` to build locally, or start with `--no-runtime` and use a runtime from another machine / an SSH environment. Without a runtime, "Add this machine" returns 404 by design; the gateway itself is still usable.
+> `v2.0.0-alpha.N` releases ship runtime assets for 5 platforms (`linux-x64` / `linux-arm64` / `darwin-x64` / `darwin-arm64` / `windows-x64.exe`, each with a `.json` manifest; the [Release asset list](https://github.com/songzhang-coder/autobot/releases) is authoritative). If the `curl` above returns 404 for a given release, that release did not attach the platform asset: install Rust 1.96+ and rerun `./scripts/quickstart.sh` to build locally, or start with `--no-runtime` and use a runtime from another machine / an SSH environment. Without a runtime, "Add this machine" returns 404 by design; the gateway itself is still usable.
+>
+> **v2 pre-release trial**: start with [docs/v2-quickstart.md](v2-quickstart.md) (local `--v2-daemon` and gateway node `--v2-node` paths, troubleshooting and alpha boundaries; Chinese). Note that the alpha.2 runtime assets do not yet include v2 features (`--v2-daemon` / `--v2-node` report `unknown argument`); v2-enabled runtime builds are planned from a later alpha (`alpha.3`) — check each Release's asset list and verify on the binary itself.
 
 ### Option B: Docker Compose
 
