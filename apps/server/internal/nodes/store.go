@@ -36,6 +36,8 @@ var (
 	ErrTokenRevoked = errors.New("node token revoked")
 	// ErrTokenExpired 令牌已过期。
 	ErrTokenExpired = errors.New("node token expired")
+	// ErrInvalidNodeName 节点名称必须为 1..64 个字符（去首尾空白后）。
+	ErrInvalidNodeName = errors.New("node name must be 1..64 characters")
 )
 
 // Node 是 runtime_nodes 的一行（含令牌视图，不含任何明文/哈希）。
@@ -230,6 +232,53 @@ func (s *Store) DeleteNode(ctx context.Context, ownerUserID, ref string) (Node, 
 		return Node{}, err
 	}
 	return node, nil
+}
+
+// RenameNode 修改节点展示名（仅 owner）。名称去首尾空白后必须为 1..64 个字符。
+func (s *Store) RenameNode(ctx context.Context, ownerUserID, ref, name string) (Node, error) {
+	node, err := s.GetNode(ctx, ownerUserID, ref)
+	if err != nil {
+		return Node{}, err
+	}
+	name = strings.TrimSpace(name)
+	runeCount := len([]rune(name))
+	if runeCount == 0 || runeCount > maxNodeNameRunes {
+		return Node{}, ErrInvalidNodeName
+	}
+	if _, err := s.db.ExecContext(ctx, `
+		UPDATE runtime_nodes SET name = $2, updated_at = NOW()
+		WHERE id = $1 AND owner_user_id = $3`, node.ID, name, node.OwnerUserID); err != nil {
+		return Node{}, err
+	}
+	return s.GetNode(ctx, ownerUserID, node.ID)
+}
+
+// CountAssignedBots 统计当前用户各节点名下的 bot 数量（key 为节点稳定 nodeId）。
+func (s *Store) CountAssignedBots(ctx context.Context, ownerUserID string) (map[string]int, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT COALESCE(owner_node_id, ''), COUNT(*)
+		FROM bots
+		WHERE owner_user_id = $1 AND COALESCE(owner_node_id, '') <> ''
+		GROUP BY COALESCE(owner_node_id, '')`, strings.TrimSpace(ownerUserID))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make(map[string]int)
+	for rows.Next() {
+		var (
+			nodeID string
+			count  int
+		)
+		if err := rows.Scan(&nodeID, &count); err != nil {
+			return nil, err
+		}
+		if nodeID == "" {
+			continue
+		}
+		out[nodeID] = count
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) listTokens(ctx context.Context, nodeID string) ([]Token, error) {
