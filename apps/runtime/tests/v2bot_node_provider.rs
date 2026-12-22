@@ -322,6 +322,7 @@ fn fallback_llm() -> LlmConfig {
         api_key: String::new(),
         model: "local-model".into(),
         timeout_sec: 20,
+        provider_order: Vec::new(),
     }
 }
 

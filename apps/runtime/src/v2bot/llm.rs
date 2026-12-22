@@ -57,6 +57,17 @@ pub struct TokenUsage {
     pub cached_tokens: i64,
 }
 
+/// R15 / O6b：一次 provider 尝试的留痕（不含任何凭据/密文）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttemptTrace {
+    pub provider_id: String,
+    /// `ok` / `config` / `network` / `timeout` / `http_NNN` / `parse` / `http_error`
+    pub outcome: String,
+    /// 失败后是否允许继续尝试链上的下一个 provider。
+    pub fallback_eligible: bool,
+    pub duration_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatResponse {
     pub content: String,
@@ -65,6 +76,8 @@ pub struct ChatResponse {
     pub usage: Option<TokenUsage>,
     /// 命中的 gateway provider id；本地配置调用为空串。
     pub provider_id: String,
+    /// R15 / O6b：本次调用按顺序留下的尝试记录（本地直连为空）。
+    pub attempts: Vec<AttemptTrace>,
 }
 
 pub fn build_body(req: &ChatRequest) -> Value {
@@ -141,6 +154,7 @@ pub fn parse_response(v: &Value) -> V2Result<ChatResponse> {
         tool_calls,
         usage,
         provider_id: String::new(),
+        attempts: Vec::new(),
     })
 }
 
@@ -169,51 +183,255 @@ pub fn parse_usage(raw: Option<&Value>) -> Option<TokenUsage> {
 }
 
 pub fn call(cfg: &LlmConfig, req: &ChatRequest) -> V2Result<ChatResponse> {
+    call_once(cfg, req).map_err(|e| V2Error::Llm(e.detail))
+}
+
+/// R15 / O6b：单次 curl 调用失败时的分类（outcome 用于留痕/日志，eligible 决定是否回退）。
+#[derive(Debug)]
+struct AttemptError {
+    outcome: String,
+    eligible: bool,
+    detail: String,
+}
+
+impl AttemptError {
+    fn new(outcome: impl Into<String>, eligible: bool, detail: impl Into<String>) -> Self {
+        Self {
+            outcome: outcome.into(),
+            eligible,
+            detail: detail.into(),
+        }
+    }
+}
+
+/// HTTP 状态码映射：401/403（凭据各自独立）/408/429/5xx 可回退；其余 4xx 不重试。
+fn http_outcome(status: u16) -> (String, bool) {
+    let eligible = matches!(status, 401 | 403 | 408 | 429) || status >= 500;
+    (format!("http_{status}"), eligible)
+}
+
+/// 从 curl `--write-out "\n%{http_code}"` 追加的尾部拆出 body 与状态码。
+fn split_http_status(stdout: &str) -> (&str, Option<u16>) {
+    if let Some(idx) = stdout.rfind('\n') {
+        let tail = stdout[idx + 1..].trim();
+        if tail.len() == 3 && tail.bytes().all(|b| b.is_ascii_digit()) {
+            if let Ok(code) = tail.parse::<u16>() {
+                return (&stdout[..idx], Some(code));
+            }
+        }
+    }
+    (stdout, None)
+}
+
+fn call_once(cfg: &LlmConfig, req: &ChatRequest) -> Result<ChatResponse, AttemptError> {
     let url = resolve_chat_completions_url(&cfg.base_url);
     if url.is_empty() {
-        return Err(V2Error::Llm("llm baseUrl is empty".into()));
+        return Err(AttemptError::new("config", true, "llm baseUrl is empty"));
     }
     let body = build_body(req);
-    let payload = serde_json::to_string(&body)?;
-    let conf_path = write_curl_conf(&url, &cfg.api_key, cfg.timeout_sec)?;
+    let payload = serde_json::to_string(&body)
+        .map_err(|e| AttemptError::new("config", true, format!("encode request: {e}")))?;
+    let conf_path = write_curl_conf(&url, &cfg.api_key, cfg.timeout_sec)
+        .map_err(|e| AttemptError::new("config", true, format!("write curl conf: {e}")))?;
     let guard = ConfGuard(Some(conf_path.clone()));
 
     let mut child = Command::new(curl_bin())
         .arg("--config")
         .arg(&conf_path)
+        .arg("--write-out")
+        .arg("\n%{http_code}")
         .arg("--data-binary")
         .arg("@-")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| V2Error::Llm(format!("spawn curl: {e}")))?;
+        .map_err(|e| AttemptError::new("network", true, format!("spawn curl: {e}")))?;
     if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(payload.as_bytes())
-            .map_err(|e| V2Error::Llm(format!("write curl stdin: {e}")))?;
+        if let Err(e) = stdin.write_all(payload.as_bytes()) {
+            return Err(AttemptError::new(
+                "network",
+                true,
+                format!("write curl stdin: {e}"),
+            ));
+        }
     }
     let output = child
         .wait_with_output()
-        .map_err(|e| V2Error::Llm(format!("wait curl: {e}")))?;
+        .map_err(|e| AttemptError::new("network", true, format!("wait curl: {e}")))?;
     drop(guard);
 
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let (body_text, http_status) = split_http_status(&stdout);
     if !output.status.success() {
         let code = output.status.code().unwrap_or(-1);
         let stderr = String::from_utf8_lossy(&output.stderr);
         let hint = classify_exit(code);
-        return Err(V2Error::Llm(format!(
-            "curl exit {code} ({hint}): {}",
-            truncate(&stderr, 200)
-        )));
+        let (outcome, eligible) = if code == 28 {
+            ("timeout".to_string(), true)
+        } else if code == 22 {
+            match http_status {
+                Some(status) if status >= 400 => http_outcome(status),
+                _ => ("http_error".to_string(), false),
+            }
+        } else {
+            // 6/DNS、7/connect、35/TLS、52/empty reply、56/recv 等网络层错误均可回退。
+            ("network".to_string(), true)
+        };
+        let detail = match http_status {
+            Some(status) if code == 22 => format!(
+                "curl exit {code} ({hint}, http {status}): {}",
+                truncate(&stderr, 200)
+            ),
+            _ => format!("curl exit {code} ({hint}): {}", truncate(&stderr, 200)),
+        };
+        return Err(AttemptError::new(outcome, eligible, detail));
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let value: Value = serde_json::from_str(stdout.trim())
-        .map_err(|e| V2Error::Llm(format!("parse response JSON: {e}")))?;
-    parse_response(&value)
+    if let Some(status) = http_status {
+        if !(200..300).contains(&status) {
+            let (outcome, eligible) = http_outcome(status);
+            let detail = format!("curl http {status}: {}", truncate(body_text, 200));
+            return Err(AttemptError::new(outcome, eligible, detail));
+        }
+    }
+    let value: Value = serde_json::from_str(body_text.trim())
+        .map_err(|e| AttemptError::new("parse", true, format!("parse response JSON: {e}")))?;
+    parse_response(&value).map_err(|e| AttemptError::new("parse", true, e.to_string()))
 }
 
-/// M3.4：按 `providerId` 取本地解密后的 `LlmConfig` 再调用（保持 [`call`] 兼容 M2 测试）。
+/// 组装失败回退链：显式/按模型命中的主选在前，其后按 `providerOrder` 保序去重。
+#[cfg(feature = "v2-node")]
+fn build_chain(primary: Option<&str>, order: &[String]) -> Vec<String> {
+    let mut chain: Vec<String> = Vec::new();
+    if let Some(p) = primary.map(str::trim).filter(|s| !s.is_empty()) {
+        chain.push(p.to_string());
+    }
+    for id in order {
+        let id = id.trim();
+        if !id.is_empty() && !chain.iter().any(|existing| existing == id) {
+            chain.push(id.to_string());
+        }
+    }
+    chain
+}
+
+/// 按链依次解析 provider 并调用；可回退失败继续，不可回退失败立即终止。
+#[cfg(feature = "v2-node")]
+fn call_chain(
+    db: &crate::v2bot::db::Db,
+    token: &str,
+    chain: &[String],
+    fallback: &LlmConfig,
+    req: &ChatRequest,
+) -> V2Result<ChatResponse> {
+    let log_fallback = chain.len() > 1;
+    let mut attempts: Vec<AttemptTrace> = Vec::with_capacity(chain.len());
+    let mut failures: Vec<String> = Vec::new();
+    let mut last_detail = String::new();
+
+    for (idx, id) in chain.iter().enumerate() {
+        let attempt = idx + 1;
+        let started = std::time::Instant::now();
+        let resolved = match crate::v2bot::provider_store::resolve_llm_config(
+            db, token, id, fallback,
+        ) {
+            Ok(cfg) => cfg,
+            Err(msg) => {
+                let duration_ms = started.elapsed().as_millis() as u64;
+                attempts.push(AttemptTrace {
+                    provider_id: id.clone(),
+                    outcome: "config".into(),
+                    fallback_eligible: true,
+                    duration_ms,
+                });
+                failures.push(format!("{id}(config)"));
+                last_detail = msg;
+                if log_fallback {
+                    eprintln!(
+                            "ts={} phase=llm-fallback provider={} attempt={} outcome=config fallbackEligible=true durationMs={}",
+                            super::now_secs(),
+                            id,
+                            attempt,
+                            duration_ms
+                        );
+                }
+                continue;
+            }
+        };
+        match call_once(&resolved, req) {
+            Ok(mut resp) => {
+                let duration_ms = started.elapsed().as_millis() as u64;
+                attempts.push(AttemptTrace {
+                    provider_id: id.clone(),
+                    outcome: "ok".into(),
+                    fallback_eligible: false,
+                    duration_ms,
+                });
+                resp.provider_id = id.clone();
+                resp.attempts = attempts;
+                if log_fallback {
+                    eprintln!(
+                        "ts={} phase=llm-fallback provider={} attempt={} outcome=ok fallbackEligible=false durationMs={}",
+                        super::now_secs(),
+                        id,
+                        attempt,
+                        duration_ms
+                    );
+                    eprintln!(
+                        "ts={} phase=llm-fallback result=ok provider={} attempts={}",
+                        super::now_secs(),
+                        id,
+                        attempt
+                    );
+                }
+                return Ok(resp);
+            }
+            Err(err) => {
+                let duration_ms = started.elapsed().as_millis() as u64;
+                attempts.push(AttemptTrace {
+                    provider_id: id.clone(),
+                    outcome: err.outcome.clone(),
+                    fallback_eligible: err.eligible,
+                    duration_ms,
+                });
+                failures.push(format!("{id}({})", err.outcome));
+                if log_fallback {
+                    eprintln!(
+                        "ts={} phase=llm-fallback provider={} attempt={} outcome={} fallbackEligible={} durationMs={}",
+                        super::now_secs(),
+                        id,
+                        attempt,
+                        err.outcome,
+                        err.eligible,
+                        duration_ms
+                    );
+                }
+                if !err.eligible {
+                    return Err(V2Error::Llm(format!(
+                        "provider {id} 失败({}): {}",
+                        err.outcome, err.detail
+                    )));
+                }
+                last_detail = err.detail;
+            }
+        }
+    }
+
+    if log_fallback {
+        eprintln!(
+            "ts={} phase=llm-fallback result=exhausted attempts={}",
+            super::now_secs(),
+            chain.len()
+        );
+    }
+    Err(V2Error::Llm(format!(
+        "所有 provider 均失败: {}; 最后错误: {}",
+        failures.join(", "),
+        last_detail
+    )))
+}
+
+/// M3.4 / R15：按 `providerId` 取本地解密后的 `LlmConfig` 再调用；失败按 `providerOrder` 回退。
 #[cfg(feature = "v2-node")]
 pub fn call_with_provider(
     db: &crate::v2bot::db::Db,
@@ -222,15 +440,17 @@ pub fn call_with_provider(
     fallback: &LlmConfig,
     req: &ChatRequest,
 ) -> V2Result<ChatResponse> {
-    let resolved =
-        crate::v2bot::provider_store::resolve_llm_config(db, token, provider_id, fallback)
-            .map_err(V2Error::Llm)?;
-    let mut resp = call(&resolved, req)?;
-    resp.provider_id = provider_id.trim().to_string();
-    Ok(resp)
+    let chain = build_chain(Some(provider_id), &fallback.provider_order);
+    if chain.is_empty() {
+        return Err(V2Error::Llm(format!(
+            "provider 未配置: {}",
+            provider_id.trim()
+        )));
+    }
+    call_chain(db, token, &chain, fallback, req)
 }
 
-/// M3.4：按模型名选择 gateway provider（匹配不到回退本地 `fallback`）再调用。
+/// M3.4 / R15：按模型名选择 gateway provider（匹配不到按 `providerOrder` 回退链，仍为空则本地配置）。
 #[cfg(feature = "v2-node")]
 pub fn call_for_model(
     db: &crate::v2bot::db::Db,
@@ -239,13 +459,16 @@ pub fn call_for_model(
     fallback: &LlmConfig,
     req: &ChatRequest,
 ) -> V2Result<ChatResponse> {
-    let (resolved, matched_id) = crate::v2bot::provider_store::resolve_llm_config_by_model_with_id(
-        db, token, model, fallback,
-    )
-    .map_err(V2Error::Llm)?;
-    let mut resp = call(&resolved, req)?;
-    resp.provider_id = matched_id;
-    Ok(resp)
+    let matched =
+        crate::v2bot::provider_store::find_provider_id_by_model(db, model).map_err(V2Error::Llm)?;
+    let chain = build_chain(matched.as_deref(), &fallback.provider_order);
+    if chain.is_empty() {
+        let mut resp = call(fallback, req)?;
+        resp.provider_id = String::new();
+        resp.attempts = Vec::new();
+        return Ok(resp);
+    }
+    call_chain(db, token, &chain, fallback, req)
 }
 
 fn classify_exit(code: i32) -> &'static str {

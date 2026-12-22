@@ -24,11 +24,17 @@ export type ProviderPreset = {
 /**
  * 「添加服务商」的常见服务商快捷预设：只包含协议 / Base URL / 建议模型名。
  * 不包含任何 API Key、Auth Token，也不会自动保存。
+ *
+ * Ollama / vLLM 预设使用本机默认端口与 OpenAI 兼容路径；本地服务通常忽略鉴权，
+ * 但网关要求默认服务商有非空 API Key/Auth Token，用户可填任意占位值（如 `ollama`），
+ * 文档见 docs/llm-config.md「Ollama / vLLM 三步接入」。
  */
 export const PROVIDER_PRESETS: ProviderPreset[] = [
   { id: 'openai', label: 'OpenAI 兼容', protocol: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
   { id: 'deepseek', label: 'DeepSeek', protocol: 'openai', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
   { id: 'anthropic', label: 'Anthropic', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com', model: 'claude-3-5-sonnet-latest' },
+  { id: 'ollama', label: 'Ollama（本地）', protocol: 'openai', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
+  { id: 'vllm', label: 'vLLM（本地）', protocol: 'openai', baseUrl: 'http://127.0.0.1:8000/v1', model: 'Qwen/Qwen2.5-7B-Instruct' },
   { id: 'custom', label: '自定义', protocol: 'openai', baseUrl: '', model: '' },
 ]
 

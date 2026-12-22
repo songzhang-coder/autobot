@@ -53,6 +53,8 @@ describe('first-run onboarding entry', () => {
     expect(html).toContain('OpenAI 兼容')
     expect(html).toContain('DeepSeek')
     expect(html).toContain('Anthropic')
+    expect(html).toContain('Ollama')
+    expect(html).toContain('vLLM')
     expect(html).toContain('自定义')
     expect(html).not.toContain('sk-')
   })
