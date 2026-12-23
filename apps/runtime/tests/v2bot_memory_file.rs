@@ -327,17 +327,20 @@ fn f3_memory_file_path_validation_and_symlink_rejection() {
     root["v2bot"]["memoryFile"] = json!("MEMORY.md");
     let cfg = parse_cfg(&root);
 
-    // 目标 symlink（即使指向文件）→ 拒绝，符号链接指向的外部文件不变。
-    std::os::unix::fs::symlink(&outside_file, ws.join("MEMORY.md")).unwrap();
-    let err = tools::run_tool(&cfg.tools, TOOL_MEMORY_APPEND, &json!({"content": "x"}))
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("符号链接"), "{err}");
-    let err = context::memory_file_status_in(&cfg.workspace_root, &cfg.memory_file, 4000)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("符号链接"), "{err}");
-    std::fs::remove_file(ws.join("MEMORY.md")).unwrap();
+    // 目标 symlink（即使指向文件）→ 拒绝，符号链接指向的外部文件不变（仅 unix）。
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside_file, ws.join("MEMORY.md")).unwrap();
+        let err = tools::run_tool(&cfg.tools, TOOL_MEMORY_APPEND, &json!({"content": "x"}))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("符号链接"), "{err}");
+        let err = context::memory_file_status_in(&cfg.workspace_root, &cfg.memory_file, 4000)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("符号链接"), "{err}");
+        std::fs::remove_file(ws.join("MEMORY.md")).unwrap();
+    }
 
     // 目标是目录 → 拒绝。
     std::fs::create_dir(ws.join("MEMORY.md")).unwrap();
@@ -474,17 +477,23 @@ fn f4_memory_file_cli_readonly_and_bad_config() {
     assert_eq!(out.status.code(), Some(2), "stderr={}", stderr_of(&out));
     assert!(stderr_of(&out).contains("记忆文件"), "{}", stderr_of(&out));
 
-    let outside = temp_path("r32-f4-link-target.md");
-    std::fs::write(&outside, "x").unwrap();
-    std::fs::remove_file(ws.join("MEMORY.md")).unwrap();
-    std::os::unix::fs::symlink(&outside, ws.join("MEMORY.md")).unwrap();
-    let out = run_cli(&["--v2-memory", "file", "--config", &cfg_s]);
-    assert_eq!(out.status.code(), Some(2), "stderr={}", stderr_of(&out));
-    assert!(stderr_of(&out).contains("符号链接"), "{}", stderr_of(&out));
+    #[cfg(unix)]
+    let outside = {
+        let outside = temp_path("r32-f4-link-target.md");
+        std::fs::write(&outside, "x").unwrap();
+        std::fs::remove_file(ws.join("MEMORY.md")).unwrap();
+        std::os::unix::fs::symlink(&outside, ws.join("MEMORY.md")).unwrap();
+        let out = run_cli(&["--v2-memory", "file", "--config", &cfg_s]);
+        assert_eq!(out.status.code(), Some(2), "stderr={}", stderr_of(&out));
+        assert!(stderr_of(&out).contains("符号链接"), "{}", stderr_of(&out));
+        outside
+    };
 
-    for p in [&cfg_path, &small_cfg, &bad_cfg, &escape_cfg, &outside] {
+    for p in [&cfg_path, &small_cfg, &bad_cfg, &escape_cfg] {
         let _ = std::fs::remove_file(p);
     }
+    #[cfg(unix)]
+    let _ = std::fs::remove_file(&outside);
     let _ = std::fs::remove_dir_all(&ws);
 }
 
