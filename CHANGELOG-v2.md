@@ -4,6 +4,40 @@
 > 两个文件互相独立，避免 v2 与 v0.2.x 并行维护时的合并冲突。
 > 在途变更临时放在 `## 未发布` 段，发布时归并进对应 `## [X.Y.Z]` 段。
 
+## [2.0.0-alpha.7] - 2026-12-24
+
+本版是**实测修正版**：把 R28「外部用户首次上手」演练发现的文档摩擦与 R29 定位的 daemon 日志计数/耗时口径问题随新资产发布。无协议/schema 破坏性变更（本地库 schemaVersion=12 与 alpha.6 相同）。
+
+### 文档修正（R28 + R29）
+
+- `docs/v2-quickstart.md` 三处实测摩擦修正：补 `mkdir -p ~/autobot-workspace`（否则 `--v2-doctor` workspace 项 FAIL）；
+  说明模型取值优先级（`v2bot.bots[].model` 非空时优先于 `v2bot.llm.model`，`--v2-init --model X` 同时写入两处）；
+  说明 `--v2-status --json` 空库（配置存在、db 未创建）`schemaVersion=0` 退出 0，配置文件不存在时退出码 1。
+- 配置路径统一：`docs/v2.md`、`docs/v2-ops.md` 中的 `~/.autoai/v2.json` 示例全部改为 quickstart / v2-node 已用的
+  `~/.config/autobot/v2.json`（`--v2-init`/`--v2-daemon` 等 v2 子命令要求显式 `--config PATH`）。
+
+### daemon 日志计数与耗时口径修复（R29）
+
+- `dur_ms`（文本）/ `durMs`（`--v2-log-json`）：改按真实毫秒计算（原为整秒差，不足 1 秒的唤醒恒显示 0）。
+- `rounds`：改为实际 LLM 请求轮次（无工具调用的一次直接回复 = 1；1 次工具轮 + 最终回复 = 2）；
+  `toolRounds` 上限改用独立 `tool_rounds` 计数，`tools`/`toolCalls` 语义不变。
+- 新增 `apps/runtime/tests/v2bot_daemon_log.rs`（文本与 JSON 日志各一例）；`docs/v2-ops.md` 补充 `rounds`/`durMs`/`message` 语义。
+
+### alpha.6 → alpha.7 升级注意点
+
+- 配置、本地库（默认 `~/.local/share/autobot/runtime-v2.db`）与 `~/.config/autobot/` 保留，无需重新 `--v2-init`；
+  启动时仅做只向前 schema 迁移（schemaVersion 仍为 12）。
+- **alpha.6 的 runtime 资产仍输出旧日志口径**（`dur_ms=0 rounds=0`）；若依赖 daemon 日志排障/监控，请换用 alpha.7 资产。
+- 升级步骤同「alpha 之间升级」：停旧 `--v2-daemon`/`--v2-node` → 备份本地库 → 替换二进制与同名 `.json` → 跑 `--v2-check-config`/`--v2-status`。
+
+### 已知偏差与未做
+
+- 与 alpha.6 相同：Windows mTLS 真实公网 CA 握手与 Windows 上的 `v2-node-e2e.sh`/chaos 未实测；
+  `exec`/`env_clear` 仅 Unix；macOS 资产仅构建验证；双执行面合并/mTLS required/HA/metrics/IAM 仍未做；
+  `v2-release-verify.yml` 在 `v2` 合入默认分支前面向 API 不可调度。
+- alpha.6 的 tag run（`51378681051`）前两次因 GitHub 托管 macOS arm64 runner 容量排队被取消，第 3 次重跑 11/11 success；alpha.6 tag/Release 未移动。
+
+
 ## [2.0.0-alpha.6] - 2026-12-23
 
 本版是**发布流水线修复版**：修复 alpha.5 tag 触发的 `v2-release` 中 `verify release` 步骤失败的问题（PR #86），
