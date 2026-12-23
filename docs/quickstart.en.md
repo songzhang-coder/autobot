@@ -40,7 +40,7 @@ If `cargo` is not on `PATH`, `quickstart.sh` **does not fail**: it skips the `au
 
 # Add the runtime later: download both files for the same version as the gateway
 # (version = "version" in the repo's package.json)
-VER=2.0.0-alpha.6
+VER=2.0.0-alpha.7
 BASE="https://github.com/songzhang-coder/autobot/releases/download/v${VER}"
 mkdir -p .ws-agents/runtime-artifacts && cd .ws-agents/runtime-artifacts
 curl -fsSLO "${BASE}/autoai-runtime-linux-x64"
@@ -88,7 +88,7 @@ set -a && source .env && set +a
 If you do not want to build locally, download the artifacts for release `vX.Y.Z` from [GitHub Releases](https://github.com/songzhang-coder/autobot/releases):
 
 ```bash
-VER=2.0.0-alpha.6
+VER=2.0.0-alpha.7
 BASE="https://github.com/songzhang-coder/autobot/releases/download/v${VER}"
 curl -fL -O "${BASE}/SHA256SUMS.txt"
 curl -fL -O "${BASE}/autobot-server-linux-x64"

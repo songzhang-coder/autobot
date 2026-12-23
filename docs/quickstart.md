@@ -39,7 +39,7 @@ cd autobot
 ./scripts/quickstart.sh --no-runtime
 
 # 稍后补 runtime：下载与当前网关同版本的两文件（版本取仓库 package.json 的 version）
-VER=2.0.0-alpha.6
+VER=2.0.0-alpha.7
 BASE="https://github.com/songzhang-coder/autobot/releases/download/v${VER}"
 mkdir -p .ws-agents/runtime-artifacts && cd .ws-agents/runtime-artifacts
 curl -fsSLO "${BASE}/autoai-runtime-linux-x64"
@@ -87,7 +87,7 @@ set -a && source .env && set +a
 不想本地编译时可从 [GitHub Releases](https://github.com/songzhang-coder/autobot/releases) 直接下载当前版本 `vX.Y.Z` 的产物：
 
 ```bash
-VER=2.0.0-alpha.6
+VER=2.0.0-alpha.7
 BASE="https://github.com/songzhang-coder/autobot/releases/download/v${VER}"
 curl -fL -O "${BASE}/SHA256SUMS.txt"
 curl -fL -O "${BASE}/autobot-server-linux-x64"

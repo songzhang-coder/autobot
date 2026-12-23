@@ -12,7 +12,7 @@
 
 <p align="center"><a href="README.md">简体中文</a> · English · <a href="docs/quickstart.en.md">5-minute quickstart</a> · <a href="docs/v2-quickstart.md">v2 pre-release trial</a> · <a href="docs/production.en.md">Production deployment</a> · <a href="docs/roadmap.md">Roadmap</a> (中文) · <a href="docs/faq.md">FAQ</a> (中文) · <a href="docs/self-hosting.en.md">Self-hosting</a></p>
 
-> **Latest**: the v2 branch is at pre-release `v2.0.0-alpha.6` ([Releases](https://github.com/songzhang-coder/autobot/releases)); the stable line is `v0.2.x` on main. For a v2 pre-release trial and alpha boundaries see [docs/v2-quickstart.md](docs/v2-quickstart.md) (alpha stage, not recommended for production yet; Chinese).
+> **Latest**: the v2 branch is at pre-release `v2.0.0-alpha.7` ([Releases](https://github.com/songzhang-coder/autobot/releases)); the stable line is `v0.2.x` on main. For a v2 pre-release trial and alpha boundaries see [docs/v2-quickstart.md](docs/v2-quickstart.md) (alpha stage, not recommended for production yet; Chinese).
 
 **autobot is a set of resident bots (long-lived assistants), not a one-shot "ask once, get one answer" agent.**
 

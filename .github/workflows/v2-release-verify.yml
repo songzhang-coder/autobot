@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: '已存在的 v2 预发布 tag（如 v2.0.0-alpha.6）'
+        description: '已存在的 v2 预发布 tag（如 v2.0.0-alpha.7）'
         required: true
         type: string
 
