@@ -2,7 +2,8 @@
 
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
@@ -26,6 +27,23 @@ pub struct RunReport {
     pub tool_calls_total: usize,
     /// O6a / R14：因每 bot 日/月预算用尽而暂停的唤醒数（未调用模型）。
     pub paused: usize,
+    /// R25：因单轮墙钟预算超时而中止的唤醒数。
+    pub budget: usize,
+}
+
+impl RunReport {
+    fn empty(due: usize) -> Self {
+        Self {
+            due,
+            ran: 0,
+            skipped: 0,
+            failed: 0,
+            rounds_total: 0,
+            tool_calls_total: 0,
+            paused: 0,
+            budget: 0,
+        }
+    }
 }
 
 /// 本次到期的唤醒类型（优先级：睡眠 > 失败重试 > 计划）。
@@ -124,49 +142,146 @@ pub fn lease_expired(bot: &BotRow, now: i64, grace_sec: i64) -> bool {
 /// 连续补跑，但总耗时不超过 `pollSec`。
 pub fn run_due_wakes_once(db: &Db, cfg: &V2BotConfig, now: i64) -> V2Result<RunReport> {
     let due_bots = db.due_bots(now)?;
-    let mut report = RunReport {
-        due: due_bots.len(),
-        ran: 0,
-        skipped: 0,
-        failed: 0,
-        rounds_total: 0,
-        tool_calls_total: 0,
-        paused: 0,
-    };
-    let max_runs = cfg.daemon.catch_up_max.max(1) as usize;
-    let tick_started = Instant::now();
-    let poll_budget = Duration::from_secs(cfg.daemon.poll_sec.max(1));
-    let lease_grace = cfg.node.lease_grace_sec as i64;
-    for bot in due_bots {
-        // R10：被暂停的 bot 不跑定时唤醒（恢复后 next_wake_at/cron 保留，继续按原计划）。
-        if db.bot_paused_at(&bot.bot_id)?.is_some() {
-            report.skipped += 1;
-            log_line("skip", &bot.bot_id, "-", 1, 0, "bot-paused");
-            continue;
+    let total = due_bots.len();
+    // R25：默认 concurrency=1 与现状完全一致（串行）；内存库无法多连接共享，也回退串行。
+    if cfg.daemon.concurrency <= 1 || total <= 1 || db.path() == ":memory:" {
+        let mut report = RunReport::empty(total);
+        let max_runs = cfg.daemon.catch_up_max.max(1) as usize;
+        let tick_started = Instant::now();
+        let poll_budget = Duration::from_secs(cfg.daemon.poll_sec.max(1));
+        let lease_grace = cfg.node.lease_grace_sec as i64;
+        for bot in &due_bots {
+            process_one_bot(
+                db,
+                cfg,
+                bot,
+                now,
+                &mut report,
+                max_runs,
+                tick_started,
+                poll_budget,
+                lease_grace,
+            )?;
         }
-        if lease_expired(&bot, now, lease_grace) {
-            report.skipped += 1;
-            log_line("skip", &bot.bot_id, "-", 1, 0, "lease-expired");
-            continue;
+        return Ok(report);
+    }
+    run_due_bots_concurrent(
+        db.path(),
+        cfg,
+        &due_bots,
+        now,
+        cfg.daemon.concurrency as usize,
+    )
+}
+
+/// 单个 bot 在本 tick 内的处理（暂停/租约跳过 + catchUp 循环）。
+#[allow(clippy::too_many_arguments)]
+fn process_one_bot(
+    db: &Db,
+    cfg: &V2BotConfig,
+    bot: &BotRow,
+    now: i64,
+    report: &mut RunReport,
+    max_runs: usize,
+    tick_started: Instant,
+    poll_budget: Duration,
+    lease_grace: i64,
+) -> V2Result<()> {
+    // R10：被暂停的 bot 不跑定时唤醒（恢复后 next_wake_at/cron 保留，继续按原计划）。
+    if db.bot_paused_at(&bot.bot_id)?.is_some() {
+        report.skipped += 1;
+        log_line("skip", &bot.bot_id, "-", 1, 0, "bot-paused");
+        return Ok(());
+    }
+    if lease_expired(bot, now, lease_grace) {
+        report.skipped += 1;
+        log_line("skip", &bot.bot_id, "-", 1, 0, "lease-expired");
+        return Ok(());
+    }
+    let mut current = Some(bot.clone());
+    for run_idx in 0..max_runs {
+        let Some(bot) = current.take() else { break };
+        let Some(pick) = select_wake(&bot, now) else {
+            break;
+        };
+        process_bot_wake(db, cfg, &bot, pick, now, report)?;
+        if run_idx + 1 >= max_runs || tick_started.elapsed() >= poll_budget {
+            break;
         }
-        let mut current = Some(bot);
-        for run_idx in 0..max_runs {
-            let Some(bot) = current.take() else { break };
-            let Some(pick) = select_wake(&bot, now) else {
-                break;
-            };
-            process_bot_wake(db, cfg, &bot, pick, now, &mut report)?;
-            if run_idx + 1 >= max_runs || tick_started.elapsed() >= poll_budget {
-                break;
-            }
-            if let Some(next) = db.get_bot(&bot.bot_id)? {
-                if select_wake(&next, now).is_some() {
-                    current = Some(next);
-                }
+        if let Some(next) = db.get_bot(&bot.bot_id)? {
+            if select_wake(&next, now).is_some() {
+                current = Some(next);
             }
         }
     }
-    Ok(report)
+    Ok(())
+}
+
+/// R25：concurrency>1 时，N 个 worker 线程各自打开独立 Db 连接（WAL + busy_timeout 由
+/// `Db::init` 设置），从共享下标领取到期 bot；每个 bot 仍只由 claim_wake_attempt 保证跑一次。
+fn run_due_bots_concurrent(
+    db_path: &str,
+    cfg: &V2BotConfig,
+    bots: &[BotRow],
+    now: i64,
+    workers: usize,
+) -> V2Result<RunReport> {
+    let total = bots.len();
+    let next = AtomicUsize::new(0);
+    let results: Vec<V2Result<RunReport>> = std::thread::scope(|scope| {
+        let next = &next;
+        let mut handles = Vec::new();
+        for _ in 0..workers.min(total) {
+            handles.push(scope.spawn(move || -> V2Result<RunReport> {
+                let db = Db::open(db_path)?;
+                let mut report = RunReport::empty(0);
+                let max_runs = cfg.daemon.catch_up_max.max(1) as usize;
+                let tick_started = Instant::now();
+                let poll_budget = Duration::from_secs(cfg.daemon.poll_sec.max(1));
+                let lease_grace = cfg.node.lease_grace_sec as i64;
+                loop {
+                    let idx = next.fetch_add(1, Ordering::SeqCst);
+                    if idx >= total {
+                        break;
+                    }
+                    process_one_bot(
+                        &db,
+                        cfg,
+                        &bots[idx],
+                        now,
+                        &mut report,
+                        max_runs,
+                        tick_started,
+                        poll_budget,
+                        lease_grace,
+                    )?;
+                }
+                Ok(report)
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle.join().unwrap_or_else(|_| {
+                    Err(V2Error::Config(
+                        "concurrency worker 线程 panic（已捕获，未影响其它 bot）".into(),
+                    ))
+                })
+            })
+            .collect()
+    });
+    let mut agg = RunReport::empty(total);
+    for result in results {
+        let report = result?;
+        agg.ran += report.ran;
+        agg.skipped += report.skipped;
+        agg.failed += report.failed;
+        agg.rounds_total += report.rounds_total;
+        agg.tool_calls_total += report.tool_calls_total;
+        agg.paused += report.paused;
+        agg.budget += report.budget;
+    }
+    Ok(agg)
 }
 
 fn process_bot_wake(
@@ -234,7 +349,7 @@ fn process_bot_wake(
     }
 
     db.set_last_wake(&bot.bot_id, Some(now), now)?;
-    let started = now_secs();
+    let started = Instant::now();
     let payload = json!({
         "wakeId": wake_id.as_str(),
         "botId": bot.bot_id.as_str(),
@@ -273,7 +388,31 @@ fn process_bot_wake(
             }
         }
     };
-    match agent::run_wake(db, cfg, bot, text, &wake_id, now) {
+    let (wake_result, budget_hit) = run_wake_with_budget(db, cfg, bot, text, &wake_id, now);
+    if budget_hit {
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        let budget_msg = agent::truncate_chars(
+            &format!(
+                "budget: 单轮超过 turnBudgetSec={}（elapsed={}ms），已中止并继续下一个 bot",
+                cfg.daemon.turn_budget_sec, elapsed_ms
+            ),
+            500,
+        );
+        db.finish_wake_with_error(&wake_id, "budget", Some(&budget_msg), now)?;
+        report.budget += 1;
+        log_line(
+            "budget",
+            &bot.bot_id,
+            &wake_id,
+            attempt,
+            started.elapsed().as_secs() as i64,
+            &budget_msg,
+        );
+        // 不按失败重试：推进下一次计划，避免慢 bot 反复占住 worker。
+        handle_success(db, cfg, bot, kind, now)?;
+        return Ok(());
+    }
+    match wake_result {
         Ok(outcome) => {
             db.finish_wake_with_error(&wake_id, "ok", None, now)?;
             report.ran += 1;
@@ -284,7 +423,7 @@ fn process_bot_wake(
                 &bot.bot_id,
                 &wake_id,
                 attempt,
-                now_secs() - started,
+                started.elapsed().as_secs() as i64,
                 &format!("rounds={} tools={}", outcome.rounds, outcome.tool_calls),
             );
             handle_success(db, cfg, bot, kind, now)?;
@@ -299,7 +438,7 @@ fn process_bot_wake(
                 &bot.bot_id,
                 &wake_id,
                 attempt,
-                now_secs() - started,
+                started.elapsed().as_secs() as i64,
                 &err_msg,
             );
             handle_failure(
@@ -316,6 +455,41 @@ fn process_bot_wake(
         }
     }
     Ok(())
+}
+
+/// R25：单轮预算。0 = 不限；>0 时起 watcher 线程，到点置协作取消并发回「超时」标志。
+///
+/// 取消只在 agent 的轮次/工具边界生效，进行中的 curl 调用仍受 `llm.timeoutSec` 约束。
+fn run_wake_with_budget(
+    db: &Db,
+    cfg: &V2BotConfig,
+    bot: &BotRow,
+    text: &str,
+    wake_id: &str,
+    now: i64,
+) -> (V2Result<agent::WakeOutcome>, bool) {
+    let budget_sec = cfg.daemon.turn_budget_sec;
+    if budget_sec == 0 {
+        return (agent::run_wake(db, cfg, bot, text, wake_id, now), false);
+    }
+    let cancel = AtomicBool::new(false);
+    let (tx, rx) = mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        let cancel_ref = &cancel;
+        let watcher = scope.spawn(
+            move || match rx.recv_timeout(Duration::from_secs(budget_sec)) {
+                Err(RecvTimeoutError::Timeout) => {
+                    cancel_ref.store(true, Ordering::SeqCst);
+                    true
+                }
+                _ => false,
+            },
+        );
+        let result = agent::run_wake_with_cancel(db, cfg, bot, text, wake_id, now, Some(&cancel));
+        let _ = tx.send(());
+        let hit = watcher.join().unwrap_or(false);
+        (result, hit)
+    })
 }
 
 /// 唤醒成功：清空重试状态；睡眠则清空睡眠字段；到期计划按 now 推进（未来计划保持不变）。

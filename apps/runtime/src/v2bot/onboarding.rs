@@ -71,7 +71,7 @@ pub struct ConfigCheck {
 impl ConfigCheck {
     pub fn to_text(&self) -> String {
         let mut text = format!(
-            "config={}\nenabled={}\ndbPath={}\nworkspaceRoot={}\nbots={} (cronEntries={})\nmodel={}\nbaseUrl={}\napiKey={}\nproviderOrder={}\ntzOffsetMinutes={}\ndaemon.pollSec={} catchUpMax={} retryMax={} retryBackoffSec={}\ntools.read=true write={} list={} stat={} maxWriteBytes={} maxListEntries={}\ntools.exec.enabled={} allow=[{}] timeoutSec={} maxOutputBytes={}\ncontext.maxChars={} toolResultChars={} memoryMaxChars={} titleMaxChars={} memoryFile={} mode={}",
+            "config={}\nenabled={}\ndbPath={}\nworkspaceRoot={}\nbots={} (cronEntries={})\nmodel={}\nbaseUrl={}\napiKey={}\nproviderOrder={}\ntzOffsetMinutes={}\ndaemon.pollSec={} catchUpMax={} retryMax={} retryBackoffSec={} concurrency={} turnBudgetSec={}\ntools.read=true write={} list={} stat={} maxWriteBytes={} maxListEntries={}\ntools.exec.enabled={} allow=[{}] timeoutSec={} maxOutputBytes={}\ncontext.maxChars={} toolResultChars={} memoryMaxChars={} titleMaxChars={} memoryFile={} mode={}",
             self.config_path,
             self.enabled,
             self.db_path,
@@ -91,6 +91,8 @@ impl ConfigCheck {
             self.daemon.catch_up_max,
             self.daemon.retry_max,
             self.daemon.retry_backoff_sec,
+            self.daemon.concurrency,
+            self.daemon.turn_budget_sec,
             self.tools.allow_write,
             self.tools.allow_list_dir,
             self.tools.allow_stat,

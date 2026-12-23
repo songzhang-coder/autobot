@@ -74,7 +74,23 @@ pub fn run_wake(
     wake_id: &str,
     now: i64,
 ) -> V2Result<WakeOutcome> {
-    let opts = TurnOpts::wake(wake_text, wake_id, "wake");
+    run_wake_with_cancel(db, cfg, bot, wake_text, wake_id, now, None)
+}
+
+/// R25：可注入协作式取消令牌的唤醒（单轮墙钟预算用 watcher 线程置位）。
+///
+/// 取消只在轮次/工具边界检查（`check_cancel`），单次 curl 调用仍受 `llm.timeoutSec` 约束。
+pub fn run_wake_with_cancel(
+    db: &Db,
+    cfg: &V2BotConfig,
+    bot: &BotRow,
+    wake_text: &str,
+    wake_id: &str,
+    now: i64,
+    cancel: Option<&AtomicBool>,
+) -> V2Result<WakeOutcome> {
+    let mut opts = TurnOpts::wake(wake_text, wake_id, "wake");
+    opts.cancel = cancel;
     let mut events = EventLog::new(wake_id);
     run_turn(db, cfg, bot, &opts, &mut events, now)
 }

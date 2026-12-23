@@ -207,6 +207,10 @@ pub struct StatusReport {
     pub memory: MemoryStatus,
     /// O5d / R20：exec 沙箱探测与裁决摘要（只增键）。
     pub exec_sandbox: ExecSandboxStatus,
+    /// R25：daemon 并发 worker 数（默认 1）。
+    pub daemon_concurrency: u32,
+    /// R25：单轮墙钟预算秒数（0 = 不限）。
+    pub daemon_turn_budget_sec: u64,
 }
 
 impl StatusReport {
@@ -286,6 +290,10 @@ impl StatusReport {
             },
             "memory": self.memory.to_value(),
             "execSandbox": self.exec_sandbox.to_value(),
+            "daemon": {
+                "concurrency": self.daemon_concurrency,
+                "turnBudgetSec": self.daemon_turn_budget_sec,
+            },
         })
     }
 
@@ -324,6 +332,10 @@ impl StatusReport {
         lines.push(format!("nextWakeAt={}", fmt_ts_opt(self.next_wake_at)));
         lines.push(format!("lockPresent={}", self.lock_present));
         lines.push(self.exec_sandbox.to_text());
+        lines.push(format!(
+            "daemon: concurrency={} turnBudgetSec={}",
+            self.daemon_concurrency, self.daemon_turn_budget_sec
+        ));
         lines.push(format!(
             "llm: baseUrl={} model={} apiKey={} providers={} providerOrder={}",
             self.llm_base_url,
@@ -447,6 +459,8 @@ pub fn collect_status(config_path: &str, cfg: &V2BotConfig) -> V2Result<StatusRe
         providers: Vec::new(),
         memory: MemoryStatus::from_config(cfg),
         exec_sandbox: ExecSandboxStatus::from_config(cfg),
+        daemon_concurrency: cfg.daemon.concurrency,
+        daemon_turn_budget_sec: cfg.daemon.turn_budget_sec,
     };
     if db_path == ":memory:" || !Path::new(&db_path).exists() {
         return Ok(report);
@@ -1130,6 +1144,8 @@ mod tests {
                 layers: MemoryLayerStats::default(),
             },
             exec_sandbox: ExecSandboxStatus::from_config(&cfg("http://127.0.0.1:9", "m")),
+            daemon_concurrency: 1,
+            daemon_turn_budget_sec: 0,
         };
         let value = report.to_value();
         for key in [
