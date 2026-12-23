@@ -33,16 +33,16 @@ type ptyCreateBody struct {
 // 设备离线是正常状态：回 200 且 online=false（无 id），由插件画离线提示；其余失败才按错误返回。
 func (m *Module) handlePtyCreate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		httpx.Error(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
+		httpx.Error(w, http.StatusMethodNotAllowed, errors.New(PTYFailureText("method")))
 		return
 	}
 	userID, err := auth.ResolveWebUser(r)
 	if err != nil || strings.TrimSpace(userID) == "" {
-		httpx.Error(w, http.StatusUnauthorized, errors.New("unauthorized"))
+		httpx.Error(w, http.StatusUnauthorized, errors.New(PTYFailureText("unauthorized")))
 		return
 	}
 	if m.mgr == nil || m.mgr.Pty() == nil {
-		httpx.Error(w, http.StatusInternalServerError, errors.New("runtime pty is required"))
+		httpx.Error(w, http.StatusInternalServerError, errors.New(PTYFailureText("no_runtime")))
 		return
 	}
 	var body ptyCreateBody
@@ -83,17 +83,17 @@ func (m *Module) handlePtyCreate(w http.ResponseWriter, r *http.Request) {
 func (m *Module) handlePtyItem(w http.ResponseWriter, r *http.Request) {
 	userID, err := auth.ResolveWebUser(r)
 	if err != nil || strings.TrimSpace(userID) == "" {
-		httpx.Error(w, http.StatusUnauthorized, errors.New("unauthorized"))
+		httpx.Error(w, http.StatusUnauthorized, errors.New(PTYFailureText("unauthorized")))
 		return
 	}
 	if m.mgr == nil || m.mgr.Pty() == nil {
-		httpx.Error(w, http.StatusInternalServerError, errors.New("runtime pty is required"))
+		httpx.Error(w, http.StatusInternalServerError, errors.New(PTYFailureText("no_runtime")))
 		return
 	}
 	rest := strings.TrimPrefix(r.URL.Path, "/api/runtime/pty/")
 	parts := strings.Split(strings.Trim(rest, "/"), "/")
 	if len(parts) == 0 || parts[0] == "" {
-		httpx.Error(w, http.StatusNotFound, errors.New("not found"))
+		httpx.Error(w, http.StatusNotFound, errors.New(PTYFailureText("not_found")))
 		return
 	}
 	id := parts[0]
@@ -105,7 +105,7 @@ func (m *Module) handlePtyItem(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		sess := m.mgr.Pty().Get(id)
 		if sess == nil || sess.UserID != userID {
-			httpx.Error(w, http.StatusNotFound, errors.New("pty not found"))
+			httpx.Error(w, http.StatusNotFound, errors.New(PTYFailureText("not_found")))
 			return
 		}
 		sess.Resize(body.Cols, body.Rows)
@@ -120,23 +120,23 @@ func (m *Module) handlePtyItem(w http.ResponseWriter, r *http.Request) {
 		httpx.Success(w, map[string]any{"ok": true})
 		return
 	}
-	httpx.Error(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
+	httpx.Error(w, http.StatusMethodNotAllowed, errors.New(PTYFailureText("method")))
 }
 
 func (m *Module) handlePtyWS(w http.ResponseWriter, r *http.Request) {
 	if m.mgr == nil || m.mgr.Pty() == nil {
-		http.Error(w, "runtime pty missing", http.StatusInternalServerError)
+		http.Error(w, PTYFailureText("ws_no_runtime"), http.StatusInternalServerError)
 		return
 	}
 	userID, err := auth.ResolveWebUser(r)
 	if err != nil || strings.TrimSpace(userID) == "" {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		http.Error(w, PTYFailureText("ws_unauthorized"), http.StatusUnauthorized)
 		return
 	}
 	id := strings.TrimSpace(r.URL.Query().Get("id"))
 	sess := m.mgr.Pty().Get(id)
 	if sess == nil || sess.UserID != userID {
-		http.Error(w, "pty not found", http.StatusNotFound)
+		http.Error(w, PTYFailureText("ws_not_found"), http.StatusNotFound)
 		return
 	}
 	upgrader := websocket.Upgrader{CheckOrigin: access.SameOrigin}

@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.92] - 2026-12-24
+
+Usability and structure batch: terminal (PTY) HTTP/WebSocket failures now return an actionable Chinese cause plus next step instead of raw English, and `internal/desktop/terminals.go` was split with a platform-implementation sibling while its symbol set stayed unchanged.
+
+### Usability
+
+- `PTYFailureText()` (`apps/server/internal/desktop/pty_failure_text.go`, new 24 lines) maps terminal (PTY) failure kinds to a Chinese cause plus next step: `method` → 请求方法不支持：请刷新页面后重试；若仍失败请确认网关与客户端版本一致; `unauthorized` / `ws_unauthorized` → 登录状态已失效，请刷新页面重新登录后再试; `no_runtime` / `ws_no_runtime` → 终端服务未就绪（runtime PTY 不可用）：请确认网关与 runtime 服务运行正常后重试; `not_found` / `ws_not_found` → 终端会话不存在或已关闭：请回到工作区重新打开终端; unknown → 终端服务暂时不可用：请稍后重试；若持续失败请刷新页面并查看网关日志.
+- `pty_http.go` (149 lines) now routes 11 error responses in `handlePtyCreate()`, `handlePtyItem()` and `handlePtyWS()` through `PTYFailureText()` — replacing `method not allowed`, `unauthorized`, `runtime pty is required`, `not found`, `pty not found` and `runtime pty missing` on both the JSON and plain-text paths while HTTP status codes are unchanged (405 / 401 / 500 / 404).
+- Tests: `pty_failure_text_test.go` (new 33 lines / 1 table test covering 7 kinds) went red first (`undefined: PTYFailureText`) then green (`ok autoai/agent/internal/desktop 3.558s`).
+
+### Changed
+
+- Structure: `apps/server/internal/desktop/terminals.go` **483 → 287 lines**; the platform-specific terminal implementation block moved to `terminals_platform.go` (204 lines, same package `desktop`). Behavior unchanged: top-level declaration set diff 0 (440 = 440 after excluding the new `PTYFailureText` helper), no added or removed symbols, `gofmt -l` empty, `go vet` ok, and `go test -count=1 ./internal/desktop/` ok.
+- Dependencies: no upgrades this batch. `bun audit` reports no vulnerabilities (180 packages); open issues 4 (#14–#17) / open PR 0 untouched; Dependabot alerts and traffic APIs returned 403 and are reported as-is.
+- Docs: version pins, quickstart / self-hosting / demo / roadmap examples and README (zh/en) updated to v0.2.92 (`pubspec.yaml` is `0.2.92+86`); bug report template placeholder bumped to `v0.2.92`.
+
 ## [0.2.91] - 2026-12-22
 
 Usability, structure and licensing batch: plugin action WebSocket failure frames now reply with an actionable Chinese message instead of raw English, `internal/agentloop/tools/browser_desktop.go` was split with a CDP transport sibling while its symbol set stayed unchanged, and the copyright holder across LICENSE / NOTICE / package licenses was unified to `autobot`.
