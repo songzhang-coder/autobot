@@ -366,6 +366,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      # 校验脚本 `scripts/verify-runtime-manifests.py` 随 tag 检出，保证与本版产物同源。
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.meta.outputs.tag }}
       - name: Verify pre-release state
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -439,6 +443,21 @@ jobs:
             exit 1
           fi
           echo "runtime v2 capabilities ok (--version + --v2-status schemaVersion=0)"
+      # R23b I0：SHA256SUMS.txt 只校验清单文件的字节哈希，无法发现清单内容非法
+      # （v2.0.0-alpha.4 的 Windows `.json` sha256 带 `\` 前缀，json.Unmarshal 失败）。
+      # 这里下载 5 平台 runtime 与各自 `.json`，逐份断言 JSON 合法且字段与资产一致。
+      - name: Verify runtime sidecar manifests
+        if: env.DRY_RUN != '1'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG='${{ needs.meta.outputs.tag }}'
+          VERSION='${{ needs.meta.outputs.version }}'
+          DIR="$(mktemp -d)"
+          gh release download "$TAG" --repo "${{ github.repository }}" --pattern 'autoai-runtime-*' --dir "$DIR"
+          ls -l "$DIR"
+          python3 scripts/verify-runtime-manifests.py --dir "$DIR" --version "$VERSION"
           {
             echo "### runtime v2 capability verification (linux-x64)"
             echo ""
