@@ -102,7 +102,7 @@ pub fn run_queued_wakes_once(
                 now,
             )?;
             log_line("start", &bot_id, &wake_id, 1, 0, q.trigger.as_str());
-            let started = now_secs();
+            let started = std::time::Instant::now();
             let text = if q.text.trim().is_empty() {
                 FALLBACK_EVENT_TEXT
             } else {
@@ -118,7 +118,7 @@ pub fn run_queued_wakes_once(
                         &bot_id,
                         &wake_id,
                         1,
-                        now_secs() - started,
+                        started.elapsed().as_millis() as i64,
                         &format!("rounds={} tools={}", outcome.rounds, outcome.tool_calls),
                     );
                 }
@@ -132,7 +132,7 @@ pub fn run_queued_wakes_once(
                         &bot_id,
                         &wake_id,
                         1,
-                        now_secs() - started,
+                        started.elapsed().as_millis() as i64,
                         &err.to_string(),
                     );
                 }

@@ -234,7 +234,10 @@ pub fn run_turn(
         bot.model.clone()
     };
     let tools = tools::tool_specs(&cfg.tools);
+    // R29：`rounds` = 实际 LLM 请求轮次（每次 chat/completions 调用 +1，直接回复=1）；
+    // `tool_rounds` 只用于 toolRounds 上限判断（一次工具轮含一次带 tools 的请求 + 下一条最终请求）。
     let mut rounds = 0usize;
+    let mut tool_rounds = 0usize;
     let mut tool_calls_total = 0usize;
 
     fn emit_assistant(events: &mut EventLog, item_seq: &mut usize, content: &str) {
@@ -276,6 +279,7 @@ pub fn run_turn(
             tools: tools.clone(),
         };
         let resp = call_llm(db, cfg, opts.node_token, &model, &req)?;
+        rounds += 1;
         record_llm_usage(db, cfg, &bot.bot_id, &model, &resp, now)?;
         check_cancel(opts.cancel)?;
         if resp.tool_calls.is_empty() {
@@ -296,7 +300,7 @@ pub fn run_turn(
             )?;
         }
 
-        if rounds >= cfg.tool_rounds {
+        if tool_rounds >= cfg.tool_rounds {
             // 超轮次：带工具再要一次最终文本（tools 为空，促使其直接回复）。
             let req = ChatRequest {
                 model: model.clone(),
@@ -304,6 +308,7 @@ pub fn run_turn(
                 tools: Vec::new(),
             };
             let resp = call_llm(db, cfg, opts.node_token, &model, &req)?;
+            rounds += 1;
             record_llm_usage(db, cfg, &bot.bot_id, &model, &resp, now)?;
             let content = if resp.content.trim().is_empty() {
                 "（工具轮次用尽，模型没有给出最终文本）".to_string()
@@ -322,7 +327,7 @@ pub fn run_turn(
             )?;
         }
 
-        rounds += 1;
+        tool_rounds += 1;
         tool_calls_total += resp.tool_calls.len();
         let calls_json = tool_calls_json(&resp.tool_calls);
         emit_assistant(events, &mut item_seq, &resp.content);
