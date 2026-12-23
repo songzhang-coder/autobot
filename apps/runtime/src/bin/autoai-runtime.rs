@@ -564,7 +564,7 @@ fn print_usage() {
     eprintln!("  --v2-doctor [--config PATH]  离线自检（配置/DB/workspace/curl/LLM/锁/凭据到期/outbox 积压），全 PASS 退出 0，否则 1");
     eprintln!("  --v2-security-audit [--json] [--config PATH]  分级安全检查（只读；PASS/WARN/FAIL + 中文修法；0=无 FAIL、1=有 FAIL、2=配置错误）");
     eprintln!("  --v2-import --from <jsonl> [--dry-run] [--bot ID] [--config PATH]  从 PG 导出的 JSONL 迁移到本地库（单事务、幂等、失败回滚）");
-    eprintln!("  --v2-memory list|search|add|forget|export|stats [--bot ID] [--layer L] [--limit N] [--json] [--key K --content TEXT --source S --provenance P] --config PATH  本地三层记忆（profile|projects|episodic；只读子命令不建库）");
+    eprintln!("  --v2-memory list|search|add|forget|export|stats|file [--bot ID] [--layer L] [--limit N] [--json] [--key K --content TEXT --source S --provenance P] --config PATH  本地三层记忆（profile|projects|episodic；只读子命令不建库）；file 只读查看工作区 memoryFile 路径/存在/字节/行数/截断预算");
     eprintln!("  --v2-log-json  把 v2bot 唤醒日志输出为单行 JSON（等价 v2bot.logJson=true；不打印密钥）");
   }
   #[cfg(feature = "v2-node")]
@@ -1614,13 +1614,16 @@ fn dispatch_memory(cli: &CliOptions) -> ! {
 
   let Some(action) = cli.memory_action.as_deref() else {
     eprintln!(
-      "autoai-runtime: --v2-memory 缺少动作词（支持 list|search|add|forget|export|stats）"
+      "autoai-runtime: --v2-memory 缺少动作词（支持 list|search|add|forget|export|stats|file）"
     );
     std::process::exit(2);
   };
-  if !matches!(action, "list" | "search" | "add" | "forget" | "export" | "stats") {
+  if !matches!(
+    action,
+    "list" | "search" | "add" | "forget" | "export" | "stats" | "file"
+  ) {
     eprintln!(
-      "autoai-runtime: --v2-memory 动作词非法: {action}（支持 list|search|add|forget|export|stats）"
+      "autoai-runtime: --v2-memory 动作词非法: {action}（支持 list|search|add|forget|export|stats|file）"
     );
     std::process::exit(2);
   }
@@ -1636,6 +1639,43 @@ fn dispatch_memory(cli: &CliOptions) -> ! {
       std::process::exit(2);
     }
   };
+  // R32：`--v2-memory file` —— 只读查看工作区 memoryFile（不建库、不写文件、不读 DB）。
+  if action == "file" {
+    let status = match autoai_runtime::v2bot::context::memory_file_status_in(
+      &cfg.workspace_root,
+      &cfg.memory_file,
+      cfg.context.memory_max_chars,
+    ) {
+      Ok(s) => s,
+      Err(err) => {
+        eprintln!("autoai-runtime: --v2-memory file 失败: {err}");
+        std::process::exit(2);
+      }
+    };
+    let append_enabled = cfg.tools.memory.enabled
+      && cfg.tools.memory.write != autoai_runtime::v2bot::tools::MemoryWritePolicy::Deny;
+    let write_policy = cfg.tools.memory.write.as_str();
+    if cli.sessions_json {
+      let mut value = status.to_value();
+      value["appendToolEnabled"] = serde_json::json!(append_enabled);
+      value["writePolicy"] = serde_json::json!(write_policy);
+      match serde_json::to_string_pretty(&value) {
+        Ok(text) => println!("{text}"),
+        Err(err) => {
+          eprintln!("autoai-runtime: --v2-memory JSON 输出失败: {err}");
+          std::process::exit(1);
+        }
+      }
+    } else {
+      println!(
+        "{} appendToolEnabled={} writePolicy={}",
+        status.to_text(),
+        append_enabled,
+        write_policy
+      );
+    }
+    std::process::exit(0);
+  }
   // R8：`--v2-memory stats` —— 只读预算/分层计数摘要（库不存在时输出 0 且不建库）。
   if action == "stats" {
     let mut mem = MemoryStatus::from_config(&cfg);

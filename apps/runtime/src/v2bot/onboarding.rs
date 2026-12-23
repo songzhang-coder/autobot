@@ -158,6 +158,33 @@ impl ConfigCheck {
                 }
             }
         }
+        // R32：工作区记忆文件只读摘要（只增行，不改既有行）。
+        let append_enabled = self.tools.memory.enabled
+            && self.tools.memory.write != super::tools::MemoryWritePolicy::Deny;
+        match super::context::memory_file_status_in(
+            &self.workspace_root,
+            &self.memory_file,
+            self.context.memory_max_chars,
+        ) {
+            Ok(st) => text.push_str(&format!(
+                "\nmemory.file={} path={} exists={} bytes={} lines={} budgetChars={} truncated={} appendToolEnabled={} writePolicy={}",
+                st.memory_file,
+                st.path,
+                st.exists,
+                st.bytes,
+                st.lines,
+                st.budget_chars,
+                st.truncated,
+                append_enabled,
+                self.tools.memory.write.as_str(),
+            )),
+            Err(err) => text.push_str(&format!(
+                "\nmemory.file={} error={err} appendToolEnabled={} writePolicy={}",
+                self.memory_file,
+                append_enabled,
+                self.tools.memory.write.as_str(),
+            )),
+        }
         text
     }
 }

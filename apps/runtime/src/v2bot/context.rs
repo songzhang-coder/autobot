@@ -9,7 +9,8 @@ use super::db::{BotRow, Db, MessageRow};
 use super::llm::ChatMessage;
 use super::memory::{self, MemoryFilter, MemoryRow};
 use super::tools;
-use super::{format_ts, V2Result};
+use super::{format_ts, V2Error, V2Result};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const DEFAULT_MAX_CHARS: usize = 24_000;
 pub const DEFAULT_TOOL_RESULT_CHARS: usize = 4_000;
@@ -178,6 +179,215 @@ pub fn read_memory_file(
     } else {
         Some((text.chars().take(max_chars).collect(), true))
     }
+}
+
+/// R32：工作区记忆文件（`MEMORY.md`）只读状态（供 `--v2-memory file` / `--v2-check-config`）。
+/// 字段：配置的 memoryFile、解析后的绝对路径、是否存在、字节数、行数、字符数、注入预算与是否截断。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryFileStatus {
+    pub memory_file: String,
+    pub path: String,
+    pub exists: bool,
+    pub bytes: u64,
+    pub lines: usize,
+    pub chars: usize,
+    pub budget_chars: usize,
+    pub truncated: bool,
+}
+
+impl MemoryFileStatus {
+    pub fn to_value(&self) -> serde_json::Value {
+        serde_json::json!({
+            "memoryFile": self.memory_file,
+            "path": self.path,
+            "exists": self.exists,
+            "bytes": self.bytes,
+            "lines": self.lines,
+            "chars": self.chars,
+            "budgetChars": self.budget_chars,
+            "truncated": self.truncated,
+        })
+    }
+
+    pub fn to_text(&self) -> String {
+        format!(
+            "memoryFile={} path={} exists={} bytes={} lines={} chars={} budgetChars={} truncated={}",
+            self.memory_file,
+            self.path,
+            self.exists,
+            self.bytes,
+            self.lines,
+            self.chars,
+            self.budget_chars,
+            self.truncated,
+        )
+    }
+}
+
+/// R32：解析 `memoryFile`（相对 `workspaceRoot`）到绝对路径；拒绝绝对路径、`..`、
+/// 父链 symlink 逃逸与工作区外路径。父目录可不存在（由调用方按读/写分别处理）。
+fn memory_file_path(
+    workspace_root: &str,
+    memory_file: &str,
+) -> V2Result<(std::path::PathBuf, std::path::PathBuf)> {
+    let raw = memory_file.trim();
+    let rel = tools::validate_relative(raw)
+        .map_err(|e| V2Error::Config(format!("记忆文件路径非法（{raw}）: {e}")))?;
+    let root = std::path::Path::new(workspace_root)
+        .canonicalize()
+        .map_err(|e| V2Error::Config(format!("记忆文件：workspaceRoot {workspace_root}: {e}")))?;
+    let target = root.join(&rel);
+    if let Some(parent) = target.parent() {
+        if parent.exists() {
+            let canon = parent
+                .canonicalize()
+                .map_err(|e| V2Error::Config(format!("记忆文件父目录非法（{raw}）: {e}")))?;
+            if !canon.starts_with(&root) {
+                return Err(V2Error::Config(format!("记忆文件路径越界: {raw}")));
+            }
+            if let Some(name) = target.file_name() {
+                return Ok((root, canon.join(name)));
+            }
+        }
+    }
+    if !target.starts_with(&root) {
+        return Err(V2Error::Config(format!("记忆文件路径越界: {raw}")));
+    }
+    Ok((root, target))
+}
+
+/// R32：只读统计工作区记忆文件（不创建文件/目录）。symlink 目标、目录与越界路径返回中文错误；
+/// 文件不存在返回 `exists=false`（不报错）。
+pub fn memory_file_status_in(
+    workspace_root: &str,
+    memory_file: &str,
+    budget_chars: usize,
+) -> V2Result<MemoryFileStatus> {
+    let (_root, target) = memory_file_path(workspace_root, memory_file)?;
+    let mut status = MemoryFileStatus {
+        memory_file: memory_file.trim().to_string(),
+        path: target.to_string_lossy().to_string(),
+        exists: false,
+        bytes: 0,
+        lines: 0,
+        chars: 0,
+        budget_chars,
+        truncated: false,
+    };
+    let meta = match std::fs::symlink_metadata(&target) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(status),
+        Err(e) => {
+            return Err(V2Error::Config(format!(
+                "记忆文件元信息读取失败（{memory_file}）: {e}"
+            )))
+        }
+    };
+    if meta.file_type().is_symlink() {
+        return Err(V2Error::Config(format!(
+            "记忆文件不能是符号链接: {}",
+            memory_file.trim()
+        )));
+    }
+    if meta.is_dir() {
+        return Err(V2Error::Config(format!(
+            "记忆文件路径是目录: {}",
+            memory_file.trim()
+        )));
+    }
+    let bytes = std::fs::read(&target)
+        .map_err(|e| V2Error::Config(format!("记忆文件读取失败（{memory_file}）: {e}")))?;
+    let text = String::from_utf8_lossy(&bytes);
+    status.exists = true;
+    status.bytes = bytes.len() as u64;
+    status.lines = if text.is_empty() {
+        0
+    } else {
+        text.lines().count()
+    };
+    status.chars = text.chars().count();
+    status.truncated = status.chars > budget_chars;
+    Ok(status)
+}
+
+/// R32：受控追加写入工作区记忆文件（`memory_append` 工具实现）。
+/// - 只接受配置的 `memoryFile`（无 path 参数），同样做路径校验与 symlink/目录拒绝；
+/// - 保留已有内容，必要时自动补换行，末尾追加 `content.trim_end()` + `\n`；
+/// - 单次 content 与写入后总字节均不超过 `max_bytes`；同目录临时文件 + rename 原子落盘。
+/// 返回 `(目标绝对路径, 写入后总字节数)`。
+pub fn append_memory_file(
+    workspace_root: &str,
+    memory_file: &str,
+    content: &str,
+    max_bytes: usize,
+) -> V2Result<(String, usize)> {
+    let body = content.trim_end();
+    if body.is_empty() {
+        return Err(V2Error::Tool(
+            "memory_append requires non-empty content".into(),
+        ));
+    }
+    if body.len() > max_bytes {
+        return Err(V2Error::Tool(format!(
+            "memory_append content is larger than maxWriteBytes {max_bytes} ({} bytes)",
+            body.len()
+        )));
+    }
+    let (_root, target) = memory_file_path(workspace_root, memory_file)?;
+    let parent = target
+        .parent()
+        .ok_or_else(|| V2Error::Tool(format!("记忆文件路径非法: {}", memory_file.trim())))?;
+    if !parent.is_dir() {
+        return Err(V2Error::Tool(format!(
+            "记忆文件父目录不存在: {}",
+            memory_file.trim()
+        )));
+    }
+    let mut out: Vec<u8> = Vec::new();
+    if let Ok(meta) = std::fs::symlink_metadata(&target) {
+        if meta.file_type().is_symlink() {
+            return Err(V2Error::Tool(format!(
+                "记忆文件不能是符号链接: {}",
+                memory_file.trim()
+            )));
+        }
+        if meta.is_dir() {
+            return Err(V2Error::Tool(format!(
+                "记忆文件路径是目录: {}",
+                memory_file.trim()
+            )));
+        }
+        out =
+            std::fs::read(&target).map_err(|e| V2Error::Tool(format!("记忆文件读取失败: {e}")))?;
+    }
+    if !out.is_empty() && !out.ends_with(b"\n") {
+        out.push(b'\n');
+    }
+    out.extend_from_slice(body.as_bytes());
+    out.push(b'\n');
+    if out.len() > max_bytes {
+        return Err(V2Error::Tool(format!(
+            "memory file would exceed maxWriteBytes {max_bytes} (new {} bytes)",
+            out.len()
+        )));
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = parent.join(format!(
+        ".autobot-memory-{}-{nanos}.tmp",
+        std::process::id()
+    ));
+    if let Err(e) = std::fs::write(&tmp, &out) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(V2Error::Tool(format!("记忆文件写入失败: {e}")));
+    }
+    if let Err(e) = std::fs::rename(&tmp, &target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(V2Error::Tool(format!("记忆文件重命名失败: {e}")));
+    }
+    Ok((target.to_string_lossy().to_string(), out.len()))
 }
 
 /// R8：分层记忆注入统计（供测试/`--v2-status` 摘要；不含记忆正文）。

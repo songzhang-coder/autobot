@@ -15,7 +15,7 @@
 | `autoai-runtime --v2-daemon --config PATH` | 前台常驻：同步 bots → 单进程锁 → 孤儿恢复 → 定时调度 | 0 正常；2 锁被占用 |
 | `autoai-runtime --v2-outbox status\|dump\|ack\|prune --config PATH` | 离线发件箱运维 | 0/1/2 |
 | `autoai-runtime --v2-sessions [--bot ID] [--json] [--config PATH]` | 会话列表（只读 DB，不建库） | 0/1/2 |
-| `autoai-runtime --v2-memory list\|search\|add\|forget\|export [--bot ID] [--layer L] [--limit N] [--json] [--key K --content TEXT --source S --provenance P] --config PATH` | 三层记忆（profile / projects / episodic）的列出/检索/写入/忘记/导出；只读子命令不建库 | 0/1/2 |
+| `autoai-runtime --v2-memory list\|search\|add\|forget\|export\|stats\|file [--bot ID] [--layer L] [--limit N] [--json] [--key K --content TEXT --source S --provenance P] --config PATH` | 三层记忆（profile / projects / episodic）的列出/检索/写入/忘记/导出，`stats` 预算/分层计数，`file` 只读查看工作区 `memoryFile` 状态（不建库不写文件） | 0/1/2 |
 | `autoai-runtime --v2-usage [--bot ID] [--json] [--day N\|--month N] [--config PATH]` | token 用量 / 估算费用 / 预算使用率（只读 DB，不建库；N=向前偏移，0=今天/本月） | 0/1/2 |
 | `autoai-runtime --v2-runs [--bot ID] [--json] [--limit N] --config PATH` | 列出 `wake_runs`（含 trigger/eventId/rerunOf） | 0/1/2 |
 | `autoai-runtime --v2-events [--bot ID] [--status S] [--json] [--limit N] --config PATH` | 查看事件/重跑队列 `wake_queue` | 0/1/2 |
@@ -931,3 +931,52 @@ V2_BENCH_BOTS=4 V2_BENCH_DELAY_MS=300 V2_BENCH_TICKS=2 bash scripts/v2-concurren
 > 口径说明：mock 延迟是固定 sleep，所以并发收益接近理论上限（2 并发≈0.5×、4 并发≈0.25×）；
 > 真实模型延迟有抖动、且 SQLite 写仍串行，实际收益会低于上表。上表用于回答「串行会被拖慢多少」，
 > 不是任何线上环境的 SLA 承诺。
+
+## 19. MEMORY.md 读写闭环与只读 file CLI（R32）
+
+R32 为工作区记忆文件（`v2bot.memoryFile`，默认 `MEMORY.md`，相对 `workspaceRoot`）补上受控追加工具
+`memory_append` 与只读 CLI `--v2-memory file`。与 `docs/v2.md` §32 对应；不升 schema（仍为 12）、
+不改 `memories` 三层表语义、不改默认工具清单、不打 tag/不升版本号。
+
+### 19.1 工具 `memory_append`
+
+| 项 | 说明 |
+|---|---|
+| 暴露条件 | `v2bot.tools.memory.enabled=true` 且 `write != deny`（与 `memory_add/forget` 相同）；默认 false 时工具清单不变 |
+| 参数 | `content`（必填非空纯文本）；无 `path`，目标固定为配置的 `memoryFile` |
+| 写入语义 | 保留旧内容；旧内容末尾无换行时补 `\n`；追加 `content.trim_end()` + `\n`；同目录临时文件 + `rename` 原子写 |
+| 上限 | 单次 `content` 字节数 ≤ `tools.maxWriteBytes`；写入后总字节 ≤ `tools.maxWriteBytes`（默认 256 KB） |
+| 路径安全 | 拒绝绝对路径、`..`、父链 symlink 逃逸与工作区外路径；拒绝目标 symlink 与目录；父目录不存在报错且不创建 |
+| 确认 | `write=ask`（默认）走 `node/permission.rs` 的 `authorize_ask` 浏览器确认门；未获批/拒绝/超时/无通道不写；`allow` 直接写；`deny` 隐藏且伪造调用拒绝 |
+| 隐私 | 确认请求摘要只带固定标签 `memoryFile`，不发送记忆正文；工具结果只回传路径与总字节数 |
+
+### 19.2 只读 CLI `--v2-memory file`
+
+```bash
+autoai-runtime --v2-memory file --config ~/.config/autobot/v2.json
+autoai-runtime --v2-memory file --json --config ~/.config/autobot/v2.json
+```
+
+- 只读：不打开/不建本地库、不写文件；配置缺失、坏 JSON、`memoryFile` 越界、目标 symlink 或目录 → 中文错误
+  `exit 2`；文件不存在 → `exit 0` 且 `exists=false`。
+- JSON 键：`memoryFile`、`path`、`exists`、`bytes`、`lines`、`chars`、`budgetChars`、`truncated`、
+  `appendToolEnabled`、`writePolicy`；文本输出一行同名 `key=value`。
+- `budgetChars` = `v2bot.context.memoryMaxChars`（默认 4000）；`truncated` = `chars > budgetChars`。
+- 既有动作词 `list|search|add|forget|export|stats` 与无动作词 `exit 2` 行为不变；`file` 为新增只读动作词。
+
+### 19.3 `--v2-check-config` 新增行
+
+原有输出行不变，末尾追加一行（只读）：
+
+```
+memory.file=<memoryFile> path=<绝对路径> exists=<bool> bytes=<n> lines=<n> budgetChars=<n> truncated=<bool> appendToolEnabled=<bool> writePolicy=<ask|allow|deny>
+```
+
+配置有误（如 `memoryFile` 越界）时该行输出 `memory.file=<memoryFile> error=<原因> …`，不改变既有退出码语义。
+
+### 19.4 验收与回滚
+
+- 测试：`apps/runtime/tests/v2bot_memory_file.rs`（F1 注入/截断/状态、F2 工具策略与追加/上限/原子写、
+  F3 路径越界与 symlink、F4 CLI 只读/缺文件/坏配置、F5 mock LLM 写入后下一轮读回）。
+- 回滚：`tools.memory.enabled` 默认 false，不配置即无 `memory_append`；`--v2-memory file` 纯只读；
+  删除 `MEMORY.md` 或将其移出 workspace 即回到无工作区记忆注入的旧行为。

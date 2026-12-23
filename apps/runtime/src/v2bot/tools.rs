@@ -32,7 +32,9 @@ pub const TOOL_EXEC: &str = "exec";
 /// R8：agent 可调用的记忆写入/忘记工具（需显式启用 `v2bot.tools.memory.enabled=true`）。
 pub const TOOL_MEMORY_ADD: &str = "memory_add";
 pub const TOOL_MEMORY_FORGET: &str = "memory_forget";
-pub const MEMORY_TOOLS: [&str; 2] = [TOOL_MEMORY_ADD, TOOL_MEMORY_FORGET];
+/// R32：受控追加写入工作区记忆文件（`v2bot.memoryFile`）。
+pub const TOOL_MEMORY_APPEND: &str = "memory_append";
+pub const MEMORY_TOOLS: [&str; 3] = [TOOL_MEMORY_ADD, TOOL_MEMORY_FORGET, TOOL_MEMORY_APPEND];
 
 /// R8：记忆写入确认策略（`v2bot.tools.memory.write`，默认 `ask`）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,6 +141,8 @@ pub struct ToolPolicy {
     pub exec: ExecPolicy,
     /// R8：记忆工具暴露与写入确认策略。
     pub memory: MemoryToolPolicy,
+    /// R32：工作区记忆文件（相对 workspaceRoot，`memory_append` 的唯一目标）。
+    pub memory_file: String,
 }
 
 impl ToolPolicy {
@@ -153,6 +157,7 @@ impl ToolPolicy {
             max_list_entries: DEFAULT_MAX_LIST_ENTRIES,
             exec: ExecPolicy::default(),
             memory: MemoryToolPolicy::default(),
+            memory_file: "MEMORY.md".to_string(),
         }
     }
 }
@@ -258,6 +263,20 @@ pub fn tool_specs(policy: &ToolPolicy) -> Vec<Value> {
                 }
             }
         }));
+        specs.push(json!({
+            "type": "function",
+            "function": {
+                "name": TOOL_MEMORY_APPEND,
+                "description": "追加一条长期记忆到工作区记忆文件（v2bot.memoryFile，默认 MEMORY.md；受控目标、原子写、保留旧内容；单次与写入后总字节不超过 maxWriteBytes）。默认 ask 策略需用户确认后才写入。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "content": {"type": "string", "description": "要追加的记忆正文（纯文本，建议一两行一条）"}
+                    },
+                    "required": ["content"]
+                }
+            }
+        }));
     }
     if policy.exec.enabled {
         specs.push(json!({
@@ -298,7 +317,9 @@ pub fn run_tool_with_memory(
     env: Option<MemoryToolEnv<'_>>,
 ) -> V2Result<String> {
     match name {
-        TOOL_MEMORY_ADD | TOOL_MEMORY_FORGET => run_memory_tool(policy, name, args, env),
+        TOOL_MEMORY_ADD | TOOL_MEMORY_FORGET | TOOL_MEMORY_APPEND => {
+            run_memory_tool(policy, name, args, env)
+        }
         TOOL_READ_FILE => {
             let raw = require_str(args, "path", "read_file requires path")?;
             read_file(policy, raw)
@@ -349,6 +370,25 @@ fn run_memory_tool(
         return Err(V2Error::Tool(format!(
             "tool {name} is disabled (tools.memory.write=deny)"
         )));
+    }
+    if name == TOOL_MEMORY_APPEND {
+        let approved = env.as_ref().map(|e| e.approved).unwrap_or(false);
+        if policy.memory.write == MemoryWritePolicy::Ask && !approved {
+            return Err(V2Error::Tool(format!(
+                "{name}: memory write requires confirmation (ask policy): not approved, nothing stored"
+            )));
+        }
+        let content = require_str(args, "content", "memory_append requires content")?;
+        let (path, bytes) = super::context::append_memory_file(
+            &policy.workspace_root,
+            &policy.memory_file,
+            content,
+            policy.max_write_bytes,
+        )?;
+        return Ok(format!(
+            "memory_append OK: total {bytes} bytes at {path} (memoryFile={})",
+            policy.memory_file
+        ));
     }
     let Some(env) = env else {
         return Err(V2Error::Tool(format!(
@@ -480,7 +520,7 @@ pub fn resolve_workspace_path(workspace_root: &str, raw_path: &str) -> V2Result<
     Ok(candidate)
 }
 
-fn validate_relative(raw: &str) -> V2Result<PathBuf> {
+pub(crate) fn validate_relative(raw: &str) -> V2Result<PathBuf> {
     if raw.is_empty() {
         return Err(V2Error::Tool("path is empty".into()));
     }

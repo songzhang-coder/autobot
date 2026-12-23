@@ -121,6 +121,8 @@ pub fn permission_argv(tool: &str, args: &Value) -> Option<Value> {
                 key.chars().take(64).collect::<String>()
             ]))
         }
+        // R32：memory_append 只展示固定标签，绝不发送记忆正文。
+        "memory_append" => Some(json!(["memoryFile"])),
         "memory_forget" => {
             if let Some(id) = args.get("id").and_then(Value::as_str) {
                 Some(json!([id.chars().take(64).collect::<String>()]))

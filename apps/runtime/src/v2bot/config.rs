@@ -448,7 +448,7 @@ impl V2BotConfig {
         let outbox = parse_outbox(section.get("outbox"))?;
         let budget = parse_budget(section.get("budget"))?;
         let pricing = parse_pricing(section.get("pricing"))?;
-        let tools = parse_tools(section.get("tools"), &workspace_root)?;
+        let mut tools = parse_tools(section.get("tools"), &workspace_root)?;
         let context = parse_context(section.get("context"))?;
         let memory_file = section
             .get("memoryFile")
@@ -457,6 +457,8 @@ impl V2BotConfig {
             .filter(|s| !s.is_empty())
             .unwrap_or(DEFAULT_MEMORY_FILE)
             .to_string();
+        // R32：`memory_append` 的目标固定为配置的 memoryFile。
+        tools.memory_file = memory_file.clone();
         let log_json = section
             .get("logJson")
             .and_then(Value::as_bool)
