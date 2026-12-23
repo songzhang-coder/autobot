@@ -6,7 +6,7 @@
   "nodeId": "rt-6c2112a44e224a4e",
   "data": {
     "protocolVersion": 2,
-    "nodeVersion": "2.0.0-alpha.4",
+    "nodeVersion": "2.0.0-alpha.5",
     "platform": "linux-x64",
     "capabilities": [
       "bot.host",

@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'v2 预发布 tag（如 v2.0.0-alpha.4）；干跑不建 Release、不推镜像'
+        description: 'v2 预发布 tag（如 v2.0.0-alpha.5）；干跑不建 Release、不推镜像'
         required: true
         type: string
 
@@ -444,7 +444,7 @@ jobs:
           fi
           echo "runtime v2 capabilities ok (--version + --v2-status schemaVersion=0)"
       # R23b I0：SHA256SUMS.txt 只校验清单文件的字节哈希，无法发现清单内容非法
-      # （v2.0.0-alpha.4 的 Windows `.json` sha256 带 `\` 前缀，json.Unmarshal 失败）。
+      # （alpha.4 的 Windows `.json` sha256 带 `\` 前缀，json.Unmarshal 失败）。
       # 这里下载 5 平台 runtime 与各自 `.json`，逐份断言 JSON 合法且字段与资产一致。
       - name: Verify runtime sidecar manifests
         if: env.DRY_RUN != '1'

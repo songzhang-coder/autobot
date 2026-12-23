@@ -11,7 +11,7 @@
     },
     "apps/web": {
       "name": "@auto-ai/agent-web",
-      "version": "2.0.0-alpha.4",
+      "version": "2.0.0-alpha.5",
       "dependencies": {
         "@vscode/codicons": "^0.0.45",
         "marked": "^18.4.2",
@@ -31,17 +31,17 @@
     },
     "packages/agent": {
       "name": "@auto-ai/agent",
-      "version": "2.0.0-alpha.4",
+      "version": "2.0.0-alpha.5",
       "bin": {
         "agent": "bin/agent.js",
       },
       "optionalDependencies": {
-        "@auto-ai/agent-linux-x64": "2.0.0-alpha.4",
+        "@auto-ai/agent-linux-x64": "2.0.0-alpha.5",
       },
     },
     "packages/plugin-contract": {
       "name": "@auto-ai/plugin-contract",
-      "version": "2.0.0-alpha.4",
+      "version": "2.0.0-alpha.5",
     },
   },
   "packages": {

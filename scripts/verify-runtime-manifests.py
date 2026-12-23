@@ -4,7 +4,7 @@
 v2 Release 的 5 份 `.json` 是客户端/网关判断 runtime 版本与校验下载的依据
 （`apps/server/internal/desktop/runtime_manifest.go` 直接 `json.Unmarshal`）。
 `SHA256SUMS.txt` 只校验清单文件的字节哈希，不能发现清单内容非法（例如 R23b
-`v2.0.0-alpha.4` 的 Windows 清单 sha256 带 `\\` 前缀），所以这里逐份解析并交叉核对。
+`alpha.4` 的 Windows 清单 sha256 带 `\\` 前缀），所以这里逐份解析并交叉核对。
 
 用法：
   verify-runtime-manifests.py --dir <下载目录> --version <版本>
@@ -42,7 +42,7 @@ def sha256_file(path: str) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--dir", required=True, help="包含 runtime 二进制与 .json 的目录")
-    ap.add_argument("--version", required=True, help="期望版本，例如 2.0.0-alpha.4")
+    ap.add_argument("--version", required=True, help="期望版本，例如 2.0.0-alpha.N")
     args = ap.parse_args()
 
     errors: list[str] = []
