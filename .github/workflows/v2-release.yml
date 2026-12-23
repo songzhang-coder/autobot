@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'v2 预发布 tag（如 v2.0.0-alpha.5）；干跑不建 Release、不推镜像'
+        description: 'v2 预发布 tag（如 v2.0.0-alpha.6）；干跑不建 Release、不推镜像'
         required: true
         type: string
 

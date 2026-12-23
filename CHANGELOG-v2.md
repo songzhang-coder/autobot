@@ -4,6 +4,35 @@
 > 两个文件互相独立，避免 v2 与 v0.2.x 并行维护时的合并冲突。
 > 在途变更临时放在 `## 未发布` 段，发布时归并进对应 `## [X.Y.Z]` 段。
 
+## [2.0.0-alpha.6] - 2026-12-23
+
+本版是**发布流水线修复版**：修复 alpha.5 tag 触发的 `v2-release` 中 `verify release` 步骤失败的问题（PR #86），
+并附带 alpha 之间升级文档小修。无新功能、默认行为与 alpha.5 一致。
+
+### 发布流水线修复（PR #86）
+
+- 根因：`v2-release.yml` 的 `verify` job 中，`Verify runtime sidecar manifests` 步骤误包含了上一阶段末尾的
+  `GITHUB_STEP_SUMMARY` 块，在 `set -u` 下引用未定义的 `OUT`/`STATUS_OUT` 报 `unbound variable`；
+  alpha.5 的 tag run（`51225785770`）因此 10/11 success，仅 `verify release` failure（清单校验本身已 5/5 通过）。
+- 修复：把 summary 块移回 `Verify runtime artifact v2 capabilities (linux-x64)` 步骤末尾；新增只读事后验收
+  workflow `.github/workflows/v2-release-verify.yml`（`workflow_dispatch` 需 workflow 位于默认分支 `main`，
+  当前从 `v2` 分支暂无法触发，属已知限制）。
+- 说明：alpha.5 的 tag 未移动、Release 未改动，其 tag run 保持红色记录；**自 `v2.0.0-alpha.6` 起** tag 触发的
+  `v2-release` 应 11/11 全 success。
+
+### 文档小修
+
+- `docs/v2-quickstart.md` 新增「alpha 之间升级」：停旧进程 → 备份本地库 → 替换 `autoai-runtime` 二进制与 `.json`
+  → 保留 `~/.config/autobot/` 配置直接启动，无需重新 `--v2-init`；附回滚与校验提示。
+- 修正 `docs/quickstart(.en).md` 与 `docs/v2-quickstart.md` 中「runtime 资产自哪个 alpha 起内置 v2 特性」的表述：
+  应为自 `v2.0.0-alpha.4` 起（alpha.3 因仅 3/13 资产已弃用）。
+
+### 已知偏差与未做
+
+- 与 alpha.5 相同：Windows mTLS 真实公网 CA 握手与 Windows 上的 `v2-node-e2e.sh`/chaos 未实测；
+  `exec`/`env_clear` 仅 Unix；macOS 资产仅构建验证；双执行面合并/mTLS required/HA/metrics/IAM 仍未做；
+  `v2-release-verify.yml` 在 `v2` 合入默认分支前面向 API 不可调度。
+
 ## [2.0.0-alpha.5] - 2026-12-23
 
 本版在 `v2.0.0-alpha.4` 基础上合入 **R25 多 bot 并发唤醒与单轮墙钟预算**，并带上 alpha.4 的发布修正

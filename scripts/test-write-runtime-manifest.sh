@@ -34,7 +34,7 @@ except Exception as exc:  # noqa: BLE001
 errs = []
 if d.get("clientKind") != "autoai-runtime":
     errs.append(f"clientKind={d.get('clientKind')!r}")
-if d.get("version") != "2.0.0-alpha.5":
+if d.get("version") != "2.0.0-alpha.6":
     errs.append(f"version={d.get('version')!r}")
 if d.get("os") != "windows" or d.get("arch") != "x64":
     errs.append(f"os/arch={d.get('os')!r}/{d.get('arch')!r}")
@@ -56,7 +56,7 @@ PY
 
 # 1) 正常工具链
 rm -f "$BIN.json"
-if "$ROOT/scripts/write-runtime-manifest.sh" "$BIN" windows x64 2.0.0-alpha.5 >"$TMP/normal.log" 2>&1; then
+if "$ROOT/scripts/write-runtime-manifest.sh" "$BIN" windows x64 2.0.0-alpha.6 >"$TMP/normal.log" 2>&1; then
   if check_json "$BIN.json" "$REAL_SHA" "$REAL_SIZE" "normal sha256 output"; then ok "case1 normal"; else bad "case1 normal"; fi
 else
   bad "case1 normal: script failed: $(cat "$TMP/normal.log")"
@@ -75,7 +75,7 @@ printf '\\%s  %s\n' "$h" "$f"
 SH
 chmod +x "$FAKE/shasum"
 rm -f "$BIN.json"
-if PATH="$FAKE:$PATH" "$ROOT/scripts/write-runtime-manifest.sh" "$BIN" windows x64 2.0.0-alpha.5 >"$TMP/escaped.log" 2>&1; then
+if PATH="$FAKE:$PATH" "$ROOT/scripts/write-runtime-manifest.sh" "$BIN" windows x64 2.0.0-alpha.6 >"$TMP/escaped.log" 2>&1; then
   if check_json "$BIN.json" "$REAL_SHA" "$REAL_SIZE" "escaped sha256 output"; then ok "case2 escaped"; else bad "case2 escaped"; fi
 else
   bad "case2 escaped: script failed: $(cat "$TMP/escaped.log")"
@@ -89,7 +89,7 @@ SH
 chmod +x "$FAKE/shasum"
 rm -f "$BIN.json"
 set +e
-PATH="$FAKE:$PATH" "$ROOT/scripts/write-runtime-manifest.sh" "$BIN" windows x64 2.0.0-alpha.5 >"$TMP/garbage.log" 2>&1
+PATH="$FAKE:$PATH" "$ROOT/scripts/write-runtime-manifest.sh" "$BIN" windows x64 2.0.0-alpha.6 >"$TMP/garbage.log" 2>&1
 rc=$?
 set -e
 if [ "$rc" -ne 0 ] && [ ! -f "$BIN.json" ]; then
