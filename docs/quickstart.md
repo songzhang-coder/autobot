@@ -39,7 +39,7 @@ cd autobot
 ./scripts/quickstart.sh --no-runtime
 
 # 稍后补 runtime：下载与当前网关同版本的两文件（版本取仓库 package.json 的 version）
-VER=2.0.0-alpha.4
+VER=2.0.0-alpha.5
 BASE="https://github.com/songzhang-coder/autobot/releases/download/v${VER}"
 mkdir -p .ws-agents/runtime-artifacts && cd .ws-agents/runtime-artifacts
 curl -fsSLO "${BASE}/autoai-runtime-linux-x64"
@@ -55,7 +55,7 @@ chmod +x autoai-runtime-linux-x64
 
 > `v2.0.0-alpha.N` 的 Release 资产含 5 平台 runtime（`linux-x64` / `linux-arm64` / `darwin-x64` / `darwin-arm64` / `windows-x64.exe`，各带 `.json` 清单；以 [Release 资产清单](https://github.com/songzhang-coder/autobot/releases) 为准）。若某次 Release 的 `curl` 返回 404，说明该次未附对应平台资产：此时安装 Rust 1.96+ 后重跑 `./scripts/quickstart.sh` 本机编译，或先 `--no-runtime` 在「添加环境」里用另一台机器 / SSH 环境。没有 runtime 时「添加本机」会 404，这是预期行为，不代表网关不可用。
 >
-> **v2 预发布试用**：从 [docs/v2-quickstart.md](v2-quickstart.md) 开始（本地 `--v2-daemon` 与网关节点 `--v2-node` 两条路径、排障与 alpha 边界）。自 `v2.0.0-alpha.4` 起 runtime 资产内置 v2 特性（`--v2-daemon` / `--v2-node` 可用；alpha.2 及更早资产不含），以各次 Release 资产清单与实测为准。
+> **v2 预发布试用**：从 [docs/v2-quickstart.md](v2-quickstart.md) 开始（本地 `--v2-daemon` 与网关节点 `--v2-node` 两条路径、排障与 alpha 边界）。自 `v2.0.0-alpha.5` 起 runtime 资产内置 v2 特性（`--v2-daemon` / `--v2-node` 可用；alpha.2 及更早资产不含），以各次 Release 资产清单与实测为准。
 
 ### 方式 B：Docker Compose
 
@@ -87,7 +87,7 @@ set -a && source .env && set +a
 不想本地编译时可从 [GitHub Releases](https://github.com/songzhang-coder/autobot/releases) 直接下载当前版本 `vX.Y.Z` 的产物：
 
 ```bash
-VER=2.0.0-alpha.4
+VER=2.0.0-alpha.5
 BASE="https://github.com/songzhang-coder/autobot/releases/download/v${VER}"
 curl -fL -O "${BASE}/SHA256SUMS.txt"
 curl -fL -O "${BASE}/autobot-server-linux-x64"

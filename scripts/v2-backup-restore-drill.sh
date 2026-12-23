@@ -302,7 +302,7 @@ if [ -n "$SRC_AGENTS_IN" ]; then
 else
   mkdir -p "$SRC_AGENTS"/{runtime-artifacts,users/u1/desk-ubuntu/workspace,bots/bot-1/workspace/sub}
   printf '%s\n' '备份演练：工作区笔记' > "$SRC_AGENTS/users/u1/desk-ubuntu/workspace/notes.md"
-  printf '%s\n' '{"version":"2.0.0-alpha.4","sha256":"drill"}' > "$SRC_AGENTS/runtime-artifacts/autoai-runtime-linux-x64.json"
+  printf '%s\n' '{"version":"2.0.0-alpha.5","sha256":"drill"}' > "$SRC_AGENTS/runtime-artifacts/autoai-runtime-linux-x64.json"
   printf '%s\n' '#!/bin/sh' 'echo drill' > "$SRC_AGENTS/runtime-artifacts/autoai-runtime-linux-x64"
   chmod 755 "$SRC_AGENTS/runtime-artifacts/autoai-runtime-linux-x64"
   printf '%s\n' 'bot 工作区文件' > "$SRC_AGENTS/bots/bot-1/workspace/README.md"

@@ -4,6 +4,44 @@
 > 两个文件互相独立，避免 v2 与 v0.2.x 并行维护时的合并冲突。
 > 在途变更临时放在 `## 未发布` 段，发布时归并进对应 `## [X.Y.Z]` 段。
 
+## [2.0.0-alpha.5] - 2026-12-23
+
+本版在 `v2.0.0-alpha.4` 基础上合入 **R25 多 bot 并发唤醒与单轮墙钟预算**，并带上 alpha.4 的发布修正
+（R23b I0：Windows sidecar `.json` 生成缺陷 + `v2-release` 清单校验加固）。alpha.4 的 tag 与 Release 不回填、
+不移动；**请使用 `v2.0.0-alpha.5`**。
+
+### 多 bot 并发唤醒与单轮预算（R25）
+- `daemon.concurrency`（默认 1，clamp 1..4）：调度器可并行唤醒多个 bot 的 wake run，单 bot 内仍串行；
+  wake 幂等标识不变。
+- `turnBudgetSec`（默认 0 = 不限，clamp 0..3600）：单轮墙钟预算到点后终止本轮并在 wake run 记录原因。
+- 可观测：`--v2-status --json` 输出并发与预算配置，`--v2-check-config` 展示摘要；`docs/v2-ops.md` §18 补并发/预算说明、
+  压测方法与实测数据。
+- 新增 `tests/v2bot_concurrency.rs` 与 `scripts/v2-concurrency-bench.sh`；CI 侧并发时序断言改用 best-of-N 最小耗时，
+  降低共享 runner 抖动导致的偶发失败。
+- 验证：cargo 315 passed / 0 failed；`v2-node-e2e.sh` 444 passed / 0 failed（schemaVersion 断言跟到 12）。
+
+### 发布修补（alpha.4 修正，R23b I0）
+- 修复 `scripts/write-runtime-manifest.sh`：GNU coreutils 对含反斜杠文件名会在哈希前加 `\` 前缀
+  （Windows runner 的 `D:\a\...` 路径），此前生成的 Windows `.json` 非法（`json.Unmarshal` 失败）；
+  现在剥离前缀并强校验 64 位 hex，异常输出直接失败、不写产物。
+- 新增 `scripts/verify-runtime-manifests.py`：逐份校验 5 平台 `.json` 合法且 version/clientKind/os/arch/size/sha256
+  与资产一致；`v2-release` 的 `verify release` 增加下载全部 runtime 资产并运行该脚本，堵住「清单非法但 CI 全绿」。
+- `v2.0.0-alpha.4` 的 Windows `.json` 与 `SHA256SUMS.txt` 已按同名替换修补（不移动 tag、不改 body）；本版起新产物自带该修正。
+
+### 兼容性与升级
+- 本地 SQLite schema 仍为 v12，无迁移；网关 PG 无新迁移（仍 `075_channel_im_trust.sql` / `076_v2_event_webhooks.sql`）。
+- 默认并发仍为 1（与 alpha.4 行为一致），`turnBudgetSec=0` 不限时；提高并发需显式配置并自评资源。
+- 安全默认值不变：`permissionPolicy=deny`、`exec` 关闭、`tools.memory.enabled=false`、mTLS 仍 `optional`；
+  `WS_LOCAL_LOGIN=1` 仅限本机调试，对外部署必须关闭并配置正式登录与 HTTPS。
+- 发布线隔离：本版只在 `v2` 与 `v2.0.0-alpha.5` 预发布/镜像 tag 生效，不改 main、不推 `latest` 镜像。
+
+### 已知偏差与未做
+- Windows mTLS 真实公网 CA 握手、Windows 上的 `v2-node-e2e.sh`/chaos 仍未实测；`exec` 实跑与 `env_clear`
+  端到端用例仍 Unix-only；macOS 仅构建与 `--version` 校验。
+- 未做：双执行面合并（仍保留 `/ws/device`）、mTLS `required`、HA/多实例、`/metrics` 新指标、企业 IAM、
+  真实公网反向代理示例；R13 真实模型 Key 演示、R16 真实 IM 凭据联调仍未做。
+- 并发默认 1：多 bot 并发收益需在真实负载下评估，不作为默认行为。
+
 ## [2.0.0-alpha.4] - 2026-12-23
 
 本版是**发布修补版**：修复 Windows runtime 在 `v2-bot`/`v2-node` 特性下编译失败的问题（`std::os::fd::OwnedFd`

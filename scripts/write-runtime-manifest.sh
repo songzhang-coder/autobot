@@ -32,7 +32,7 @@ SIZE="$(wc -c < "$BIN" | tr -d ' ')"
 # 从 `shasum -a 256` / `sha256sum` 的输出取 64 位 hex。
 # 注意：GNU coreutils 在文件名含反斜杠或换行时会在哈希前加一个 `\` 转义前缀
 # （Windows runner 的 `D:\a\...` 路径即触发），直接取第一列会得到 65 字节
-# 的 `\`+hex，写出非法 JSON 清单（R23b I0：v2.0.0-alpha.4 的 Windows .json）。
+# 的 `\`+hex，写出非法 JSON 清单（R23b I0：alpha.4 的 Windows .json）。
 # 这里统一剥离前缀并强校验，任何异常输出直接失败而不是写出坏产物。
 normalize_sha256() {
   local first
