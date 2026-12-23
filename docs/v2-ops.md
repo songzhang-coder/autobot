@@ -34,7 +34,7 @@ daemon 持锁运行中也可读（WAL 模式）。
 
 ```json
 {
-  "schemaVersion": 5,
+  "schemaVersion": 12,
   "dbPath": "/home/me/.local/share/autobot/runtime-v2.db",
   "configSource": "/home/me/.config/autobot/v2.json",
   "counts": {"sessions": 1, "messages": 2, "outbox": 3, "wakeRuns": 1, "bots": 1},
@@ -69,7 +69,7 @@ daemon 持锁运行中也可读（WAL 模式）。
 | 检查项 | 判定 |
 |---|---|
 | `config` | `--config` 文件可解析且含合法 `v2bot` 块（缺失/非法/缺 `llm.model` → FAIL） |
-| `db` | DB 存在时只读打开并断言 `schemaVersion == 当前迁移版本`（5）；文件不存在视为「尚未初始化」PASS；不会创建/迁移 DB |
+| `db` | DB 存在时只读打开并断言 `schemaVersion == 当前迁移版本`（12）；文件不存在视为「尚未初始化」PASS；不会创建/迁移 DB |
 | `workspace` | `workspaceRoot` 是目录且可写（创建并删除临时文件 `.autobot-doctor-*.tmp`） |
 | `curl` | 执行 `curl --version` 退出码为 0（缺失/失败 → FAIL；Windows 用 `curl.exe` 由 PATH 解析） |
 | `llm` | `llm.baseUrl` 为 `http(s)://` 且主机非空、`llm.model` 非空（不实际调用模型） |
