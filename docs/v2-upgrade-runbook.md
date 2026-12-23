@@ -17,10 +17,12 @@
 
 | 场景 | 起点 → 终点 | 是否动 PG | 数据迁移 | 主要开关 | 回退方式 |
 |---|---|---|---|---|---|
-| **v2.x 内部升级** | v2 预发布线上一个版本 → 下一个版本（如 `2.0.0-alpha.1` → `2.0.0-alpha.2`） | 网关启动自动跑只向前 PG 迁移 | 本地 SQLite 由 runtime 启动时按 `PRAGMA user_version` 顺序迁移（当前 `schemaVersion=9`） | 无新增开关；沿用现有 `WS_V2_NODE`/灰度值 | 回退二进制 + 升级前备份恢复（见 §5.5） |
+| **v2.x 内部升级** | v2 预发布线上一个版本 → 下一个版本（如 `2.0.0-alpha.1` → `2.0.0-alpha.2`） | 网关启动自动跑只向前 PG 迁移 | 本地 SQLite 由 runtime 启动时按 `PRAGMA user_version` 顺序迁移（当前 `schemaVersion=12`） | 无新增开关；沿用现有 `WS_V2_NODE`/灰度值 | 回退二进制 + 升级前备份恢复（见 §5.5） |
 | **从 v0.2.x 迁移到 v2** | 旧网关 + PG 旧数据 → v2 网关 + runtime 本地库 | 只读导出，**不改写 PG** | 一次性 `v2-export-from-pg.sh` → `--v2-import`（**不双写**，S7-D2） | `WS_V2_NODE=1` + `WS_BOT_HOST=runtime` + `WS_V2_GRAY_*` | 拨回 `WS_BOT_HOST=gateway`（本地库保留） |
 | **灰度切换** | 部分 bot 走 v2 runtime → 全部 | 否 | 否 | `WS_V2_GRAY_PERCENT` / `WS_V2_GRAY_BOTS` / `WS_V2_GRAY_USERS` | 一键 `v2-gray-rollback.sh` |
 | **回滚** | v2 执行后端 → 网关旧路径 | 否 | 不搬数据（S8-D3） | `WS_BOT_HOST=gateway` / `WS_V2_GRAY_PERCENT=0`；彻底关闭再加 `WS_V2_NODE=0` | — |
+
+> **alpha.6 → alpha.7 实测（R31）**：两版本地库 `schemaVersion` 均为 **12**，旧库直启无需迁移、`counts` 不变，只替换二进制与同名 `.json` 即可。alpha.6 资产的 daemon 日志仍是旧口径（`dur_ms=0 rounds=0`），依赖日志排障/监控请换用 alpha.7 资产（`dur_ms`/`durMs` 为毫秒、`rounds` 为真实 LLM 请求轮次，见 `CHANGELOG-v2.md`）。
 
 ### 1.2 适用前提（逐项确认）
 
@@ -53,7 +55,7 @@ curl -fsS "http://127.0.0.1:18080/healthz" | tee /tmp/upgrade-check/healthz-befo
 
 预期要点：
 
-- `status-before.json`：`schemaVersion` 为当前迁移版本（当前 **9**）；`counts` 里 `bots/sessions/messages` 是基线计数；
+- `status-before.json`：`schemaVersion` 为当前迁移版本（当前 **12**，以 `--v2-status --json` 实测为准）；`counts` 里 `bots/sessions/messages` 是基线计数；
   库不存在时 `schemaVersion=0` 且退出 0（属「尚未初始化」，不是错误）；
 - `/api/runtime/version`：带 `?os=linux&arch=x64` 时有 `version` 与 `gatewayVersion`（旧环境里没有制品时
   `version` 为空字符串，属既有口径；**不带参数时 `version` 恒为空**，不要拿它当检查失败）；
@@ -406,7 +408,7 @@ git rev-parse HEAD
 | `doctor.sh` | 退出码 0、`ok=true`、`doctor.sh: 8 passed, 0 warn, 0 failed`；人读末行「结论：全部 PASS，可以正常使用。」 |
 | `/healthz` | `ok:true`，模块全 `ok:true`（v2 网关含 `nodes`） |
 | `/api/runtime/version` | 带 `?os=&arch=` 时可读；`gatewayVersion` 等于预期版本（由 `build:server` 注入时出现） |
-| `--v2-status --json` | `schemaVersion=9`；`counts` 与 §2/§3.4 基准一致（迁移后 bots/sessions/messages 与导出 summary 一致） |
+| `--v2-status --json` | `schemaVersion=12`；`counts` 与 §2/§3.4 基准一致（迁移后 bots/sessions/messages 与导出 summary 一致） |
 | `--v2-doctor` | 全部 `[PASS]`，末行 `doctor: 8 passed, 0 failed`（或全 PASS 的对应条数） |
 | `/metrics` | 有 `WS_METRICS_TOKEN` 时 200，`^autobot_v2_node_` 行数 ≥ 8（实测隔离演练 15 行 / 7 个指标族；`event_lag_seconds` 无近 24h 事件时可为 0 行） |
 | 网关日志 | 自启动 marker 起 `level=ERROR` / `panic` / `FATAL` 为 0；无灰度开关非法告警 |
