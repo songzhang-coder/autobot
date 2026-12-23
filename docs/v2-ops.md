@@ -915,7 +915,7 @@ V2_BENCH_BOTS=4 V2_BENCH_DELAY_MS=300 V2_BENCH_TICKS=2 bash scripts/v2-concurren
 `scripts/v2-concurrency-bench.sh` 同机一次实测：
 
 ```json
-{"bots":4,"ticks":2,"delayMs":300,"serialMs":3245,"concurrent2Ms":1931,"concurrent4Ms":1275,"c2OverSerial":0.595,"c4OverSerial":0.393,"fail":0,"lockedErrors":0,"integrity":"ok","mockHits":24,"perBotRuns":{"b0":2,"b1":2,"b2":2,"b3":2},"isolated":true}
+{"bots":4,"ticks":2,"delayMs":300,"serialMs":3245,"concurrent2Ms":1931,"concurrent4Ms":1275,"serialTickMs":[1575,1543],"concurrent2TickMs":[901,895],"concurrent4TickMs":[606,527],"c2OverSerial":0.595,"c4OverSerial":0.393,"fail":0,"lockedErrors":0,"integrity":"ok","mockHits":24,"perBotRuns":{"b0":2,"b1":2,"b2":2,"b3":2},"isolated":true,"expectedRunsPerScenario":8}
 ```
 
 > 口径说明：mock 延迟是固定 sleep，所以并发收益接近理论上限（2 并发≈0.5×、4 并发≈0.25×）；
