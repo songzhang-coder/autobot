@@ -4,6 +4,60 @@
 > 两个文件互相独立，避免 v2 与 v0.2.x 并行维护时的合并冲突。
 > 在途变更临时放在 `## 未发布` 段，发布时归并进对应 `## [X.Y.Z]` 段。
 
+## [2.0.0-alpha.4] - 2026-12-23
+
+本版是**发布修补版**：修复 Windows runtime 在 `v2-bot`/`v2-node` 特性下编译失败的问题（`std::os::fd::OwnedFd`
+在非 Unix 平台不可用），并合入 R24 Windows 节点验收（`windows-latest` CI 编译 + 全量 Rust 测试 + CLI 冒烟）。
+`v2.0.0-alpha.3` 因该编译失败只上传了 3/13 资产（server、web tar、SHA256SUMS），已弃用；**请改用 `v2.0.0-alpha.4`**，
+它是 v2 首个 13 资产完整的预发布（server + web + 5 平台 runtime 及 `.json` + `SHA256SUMS.txt`）。
+本地 SQLite schema 仍为 v12，无新迁移；`permissionPolicy` 仍默认 `deny`，`WS_V2_NODE` 仍默认关闭，不改 main 的 `v0.2.x` 发布链。
+
+### Windows 节点验收与平台差异修复（R24）
+
+- CI：`.github/workflows/v2-ci.yml` 新增 `windows` job（`windows-latest`）：`cargo test --features headless,v2-bot,v2-node`
+  + `cargo build --release` + CLI 冒烟（`--v2-init` / `--v2-check-config` / `--v2-status --json`）；PR 与 push 均运行，
+  合并后 run 全 6 job success（含 windows）。
+- 沙箱：`apps/runtime/src/v2bot/sandbox.rs` 引入平台别名 `#[cfg(unix)] pub type LandlockFd = std::os::fd::OwnedFd;` /
+  非 Unix 为 `()`，`prepare_landlock` 按 Linux x86_64/aarch64 门控；Windows 上 Landlock 不可用时按既有规则降级/拒绝。
+- 锁：`scheduler.rs` 统一用跨平台 `File::try_lock`（Windows 走 `LockFileEx`，进程退出由内核释放，残留 `.lock`
+  不再阻塞下次启动）；失败文案给出原因与处理建议。
+- status / doctor：Windows 分支说明（`PLATFORM_PERM_NOTE` / `LOCK_RELEASE_NOTE`），token 权限在非 Unix 平台跳过
+  mode 检查并在 doctor/audit 标注；doctor 平台项在 Windows 不判 FAIL。
+- 路径与查找：`home_dir()` 在 Windows 优先 `USERPROFILE`（避免 Git Bash MSYS 的 `HOME=/c/...` 误解析）；
+  `find_executable` 按 `PATHEXT` 补全并校验扩展名（无扩展名普通文件不视为可执行）；token 权限改用 ACL 收紧
+  （`icacls "%USERPROFILE%\.config\autobot\node.token" /inheritance:r /grant:r "%USERNAME%:R"`，见 `docs/v2-node.md` §4.1）。
+- 文档与测试：`docs/v2-node.md` §4.1 与 `docs/v2-ops.md` 补 Windows 路径/锁/排障；新增 `tests/v2bot_windows.rs`，
+  并对既有平台相关用例按平台条件断言（`v2bot_audit` / `v2bot_node_tls` / `v2bot_sandbox` / `v2bot_status`）。
+
+### 发布修补
+
+- 修复 `v2.0.0-alpha.3` 的 `v2-release` 失败根因：`runtime (windows-x64)` 编译报
+  `E0433`：cannot find `fd` in `os`（`prepare_landlock` 签名使用 Unix-only `std::os::fd::OwnedFd`），
+  导致 `upload runtime assets` / `image (multi-arch)` / `verify release` 被跳过。
+- `v2.0.0-alpha.4` 为 v2 首个 **13 资产完整预发布**：`autobot-server-linux-x64`、`autobot-web-2.0.0-alpha.4.tar.gz`、
+  5 平台 runtime（`linux-x64` / `linux-arm64` / `darwin-x64` / `darwin-arm64` / `windows-x64.exe`）各带 `.json` 清单、
+  `SHA256SUMS.txt`（12 行）；镜像只推 `ghcr.io/songzhang-coder/autobot:v2.0.0-alpha.4`（amd64 + arm64，不推 `latest`）。
+- `v2.0.0-alpha.3` 的 tag 与 Release 保持原样（仅 3 资产、已弃用，不补资产、不移动 tag）。
+
+### 兼容性与升级
+
+- 本地 SQLite schema 仍为 **v12**，无新迁移；从 alpha.3 升级只替换 runtime 二进制与 web 资产，配置与库兼容。
+- 网关 PG 无新迁移（仍为 `075_channel_im_trust.sql` / `076_v2_event_webhooks.sql`）。
+- 安全默认值不变：`permissionPolicy=deny`、`exec` 关闭、`tools.memory.enabled=false`、mTLS 仍 `optional`；
+  `WS_LOCAL_LOGIN=1` 仅限本机调试，对外部署必须关闭并配置正式登录与 HTTPS。
+- 发布线隔离：本版只在 `v2` 与 `v2.0.0-alpha.4` 预发布/镜像 tag 生效，不改 main、不推 `latest` 镜像。
+
+### 已知偏差与未做
+
+- R13 真实演示录屏未做：缺可用的模型 Key，本版不编造演示内容。
+- R16 真实 IM 联调未做：缺企业微信/Telegram 凭据与公网 HTTPS 回调；仅交付 mock 与通道骨架。
+- Windows 节点主路径已由 `windows-latest` CI 验收（编译 + 全量 Rust 测试 + CLI 冒烟，见 `docs/v2-node.md` §4.1），
+  但 **Windows mTLS 真实公网 CA 握手未实测**；`v2-node-e2e.sh` / chaos（需 PostgreSQL 与端口）仍只在 Linux 验收，
+  `exec` 实际执行与 `env_clear` 端到端用例仍为 Unix-only；macOS 也仅做构建与 `--version` 校验。
+- `v2.0.0-alpha.3` 资产不完整（3/13）已在 Release/文档标注弃用；`/releases/latest` 仍指向 main 的 `v0.2.91`。
+- 未做：双执行面合并（仍保留 `/ws/device`）、mTLS `required` 强制、HA/多实例、`/metrics` 新指标、
+  企业 IAM、真实公网反向代理示例。
+
 ## [2.0.0-alpha.3] - 2026-12-23
 
 本版把 `v2.0.0-alpha.2` 之后的 R1–R22 切片归并发布：新增第一方 IM 骨架、三层记忆与 Web 记忆页、

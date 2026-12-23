@@ -3,9 +3,10 @@
 面向第一次跑 v2（runtime 内置常驻 bot）的人：先在 10 分钟内跑起一个本地 bot，再按需接入网关托管。
 背景与协议见 [v2.md](v2.md)、节点部署见 [v2-node.md](v2-node.md)、运维见 [v2-ops.md](v2-ops.md)。
 
-> **alpha 期提示**：v2 分支版本为 `2.0.0-alpha.N`（当前 `2.0.0-alpha.3`），与 main 的稳定线 `v0.2.x` 并行。
-> 自 `v2.0.0-alpha.3` 起，Release 的 5 平台 runtime（`linux-x64`/`linux-arm64`/`darwin-x64`/`darwin-arm64`/`windows-x64.exe`，各带 `.json`）
-> **内置 `v2-bot`/`v2-node` 特性**（alpha.2 及更早资产不含，`--v2-daemon`/`--v2-node` 会报 `unknown argument`）；
+> **alpha 期提示**：v2 分支版本为 `2.0.0-alpha.N`（当前 `2.0.0-alpha.4`），与 main 的稳定线 `v0.2.x` 并行。
+> 自 `v2.0.0-alpha.4` 起，Release 的 5 平台 runtime（`linux-x64`/`linux-arm64`/`darwin-x64`/`darwin-arm64`/`windows-x64.exe`，各带 `.json`）
+> **内置 `v2-bot`/`v2-node` 特性**（alpha.2 及更早资产不含，`--v2-daemon`/`--v2-node` 会报 `unknown argument`；
+> `v2.0.0-alpha.3` 因 Windows runtime 编译失败仅上传 3/13 资产，已弃用，请使用 alpha.4 起的资产）；
 > 请以各次 [Release 资产清单](https://github.com/songzhang-coder/autobot/releases) 与 `--v2-status` 实测为准。急用旧资产可先按下面「自编译 runtime」。
 
 ## 两条路径怎么选
