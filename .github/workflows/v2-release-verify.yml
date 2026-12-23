@@ -1,0 +1,99 @@
+name: v2-release-verify
+
+# v2 预发布的事后验收（workflow_dispatch，只读）：
+#   对任意已存在的 `v2.0.0-alpha.N` Release 重新跑一遍发布验收（资产名/清单 JSON/
+#   runtime `--version` 与 `--v2-status`/GHCR index 平台），不建 Release、不推镜像、不改任何资产。
+# 用途：tag 触发的 v2-release 在 verify 步骤出现工作流自身缺陷时，修复后可在不动 tag 的前提下复验。
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '已存在的 v2 预发布 tag（如 v2.0.0-alpha.5）'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: verify existing release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      # 与 v2-release 的 verify 步骤保持同一口径：资产名/数量、清单 JSON、runtime 能力。
+      - name: Verify pre-release state
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG='${{ inputs.tag }}'
+          case "$TAG" in v2.*) : ;; *) echo "tag must match v2.* (got '$TAG')" >&2; exit 1 ;; esac
+          VERSION="${TAG#v}"
+          gh api "repos/${{ github.repository }}/releases/tags/$TAG" > /tmp/release.json
+          jq -e '.prerelease == true and .draft == false' /tmp/release.json
+          COUNT="$(jq '.assets | length' /tmp/release.json)"
+          echo "release $TAG assets=$COUNT"
+          if [ "$COUNT" -lt 13 ]; then
+            echo "expected >= 13 assets, got $COUNT" >&2
+            jq -r '.assets[].name' /tmp/release.json >&2
+            exit 1
+          fi
+          for want in \
+            autobot-server-linux-x64 \
+            "autobot-web-${VERSION}.tar.gz" \
+            SHA256SUMS.txt \
+            autoai-runtime-linux-x64 autoai-runtime-linux-x64.json \
+            autoai-runtime-linux-arm64 autoai-runtime-linux-arm64.json \
+            autoai-runtime-darwin-x64 autoai-runtime-darwin-x64.json \
+            autoai-runtime-darwin-arm64 autoai-runtime-darwin-arm64.json \
+            autoai-runtime-windows-x64.exe autoai-runtime-windows-x64.exe.json; do
+            jq -e --arg n "$want" '.assets | map(.name) | index($n) != null' /tmp/release.json >/dev/null \
+              || { echo "missing release asset: $want" >&2; jq -r '.assets[].name' /tmp/release.json >&2; exit 1; }
+          done
+          echo "all expected assets present (13)"
+      - name: Verify runtime sidecar manifests
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG='${{ inputs.tag }}'
+          VERSION="${TAG#v}"
+          DIR="$(mktemp -d)"
+          gh release download "$TAG" --repo "${{ github.repository }}" --pattern 'autoai-runtime-*' --dir "$DIR"
+          python3 scripts/verify-runtime-manifests.py --dir "$DIR" --version "$VERSION"
+      - name: Verify runtime artifact v2 capabilities (linux-x64)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG='${{ inputs.tag }}'
+          VERSION="${TAG#v}"
+          DIR="$(mktemp -d)"
+          gh release download "$TAG" --repo "${{ github.repository }}" --pattern autoai-runtime-linux-x64 --dir "$DIR"
+          BIN="$DIR/autoai-runtime-linux-x64"
+          chmod +x "$BIN"
+          OUT="$("$BIN" --version)"
+          echo "runtime version output: $OUT"
+          case "$OUT" in *"$VERSION"*) echo "runtime --version ok" ;; *) echo "version mismatch: $OUT want $VERSION" >&2; exit 1 ;; esac
+          CFG="$DIR/empty-config.json"
+          printf '{"v2bot":{"dbPath":"%s/missing/empty.db","llm":{"baseUrl":"http://127.0.0.1:9","model":"mock-model"}}}\n' "$DIR" > "$CFG"
+          STATUS_OUT="$("$BIN" --v2-status --json --config "$CFG" 2>&1)"
+          printf '%s\n' "$STATUS_OUT" | grep -q '"schemaVersion": 0'
+          echo "runtime v2 capabilities ok (--version + --v2-status schemaVersion=0)"
+      - name: Verify GHCR image index
+        run: |
+          set -euo pipefail
+          TAG='${{ inputs.tag }}'
+          IMAGE="ghcr.io/${{ github.repository }}"
+          TOKEN="$(curl -fsS "https://ghcr.io/token?service=ghcr.io&scope=repository:${{ github.repository }}:pull" | jq -r .token)"
+          curl -fsS -H "Authorization: Bearer $TOKEN" \
+            -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' \
+            "$IMAGE/manifests/$TAG" > /tmp/index.json
+          jq -e '.manifests | length > 0' /tmp/index.json
+          if jq -e '.manifests[] | select(.platform.architecture == "unknown")' /tmp/index.json >/dev/null; then
+            echo "unexpected unknown/unknown manifest" >&2; jq -r '.manifests[].platform' /tmp/index.json >&2; exit 1
+          fi
+          echo "platforms: $(jq -r '[.manifests[].platform | "\(.os)/\(.architecture)"] | join(", ")' /tmp/index.json)"
+          echo "index digest: sha256:$(sha256sum /tmp/index.json | awk '{print $1}')"

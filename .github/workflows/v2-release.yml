@@ -443,6 +443,14 @@ jobs:
             exit 1
           fi
           echo "runtime v2 capabilities ok (--version + --v2-status schemaVersion=0)"
+          {
+            echo "### runtime v2 capability verification (linux-x64)"
+            echo ""
+            echo '```'
+            echo "$OUT"
+            printf '%s\n' "$STATUS_OUT" | head -n 8
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
       # R23b I0：SHA256SUMS.txt 只校验清单文件的字节哈希，无法发现清单内容非法
       # （alpha.4 的 Windows `.json` sha256 带 `\` 前缀，json.Unmarshal 失败）。
       # 这里下载 5 平台 runtime 与各自 `.json`，逐份断言 JSON 合法且字段与资产一致。
@@ -458,11 +466,3 @@ jobs:
           gh release download "$TAG" --repo "${{ github.repository }}" --pattern 'autoai-runtime-*' --dir "$DIR"
           ls -l "$DIR"
           python3 scripts/verify-runtime-manifests.py --dir "$DIR" --version "$VERSION"
-          {
-            echo "### runtime v2 capability verification (linux-x64)"
-            echo ""
-            echo '```'
-            echo "$OUT"
-            printf '%s\n' "$STATUS_OUT" | head -n 8
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
