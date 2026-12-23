@@ -18,7 +18,7 @@ curl -sS http://127.0.0.1:8765/healthz
 {"data":{"modules":[{"name":"auth","ok":true},{"name":"bots","ok":true},{"name":"session","ok":true},{"name":"runtimepkg","ok":true},{"name":"runtime","ok":true},{"name":"channel","ok":true}]},"ok":true}
 ```
 
-真实健康检查路由是 `/healthz`；`/api/version`、`/api/health` 不存在（404）。`/api/runtime/version` 需要带 `?os=linux&arch=x64` 才会读取 runtime 制品并返回 `version`（v2 分支为 `2.0.0-alpha.5`）；无参数时返回 `ok:true` 且 `version` 为空字符串，属正常现象。
+真实健康检查路由是 `/healthz`；`/api/version`、`/api/health` 不存在（404）。`/api/runtime/version` 需要带 `?os=linux&arch=x64` 才会读取 runtime 制品并返回 `version`（v2 分支为 `2.0.0-alpha.6`）；无参数时返回 `ok:true` 且 `version` 为空字符串，属正常现象。
 
 ## 2. 本地开发登录（仅本机）
 
@@ -52,7 +52,7 @@ curl -sS -b /tmp/autoai-cookies.txt http://127.0.0.1:8765/api/auth/me
    bun run build:runtime
    ```
 
-   它生成当前平台的 `autoai-runtime` 并复制到 `{WS_AGENTS_ROOT}/runtime-artifacts`（或 `AUTOAI_RUNTIME_ARTIFACTS`），例如 `autoai-runtime-linux-x64` 与同名 `.json` 清单（`version` 为 `2.0.0-alpha.5`）。
+   它生成当前平台的 `autoai-runtime` 并复制到 `{WS_AGENTS_ROOT}/runtime-artifacts`（或 `AUTOAI_RUNTIME_ARTIFACTS`），例如 `autoai-runtime-linux-x64` 与同名 `.json` 清单（`version` 为 `2.0.0-alpha.6`）。
 
 2. 在界面点「添加本机」，按提示复制安装命令到目标机执行（命令包含一次性 token，请勿公开分享）。Linux 安装脚本支持经 `bash -s --` 传入 `--dry-run`（只打印检测结果与目标路径，不下载不写入）、`--no-restart`（只更新二进制与配置，不停/不重启旧 runtime）和 `--config PATH`（独立配置文件路径）：
 
