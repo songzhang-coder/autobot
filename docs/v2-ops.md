@@ -36,7 +36,7 @@ daemon 持锁运行中也可读（WAL 模式）。
 {
   "schemaVersion": 5,
   "dbPath": "/home/me/.local/share/autobot/runtime-v2.db",
-  "configSource": "/home/me/.autoai/v2.json",
+  "configSource": "/home/me/.config/autobot/v2.json",
   "counts": {"sessions": 1, "messages": 2, "outbox": 3, "wakeRuns": 1, "bots": 1},
   "bots": [
     {"botId": "my-bot", "name": "常驻助手", "enabled": true, "source": "local",
@@ -86,7 +86,8 @@ daemon 持锁运行中也可读（WAL 模式）。
 - `--v2-selftest --config PATH` 输出单行 JSON，M1 键保持兼容：
   `ok/dbPath/botId/sessionId/messages/outbox/wakeRuns/nextWakeAt/model/rounds/toolCalls`，
   M2.6 新增 `outboxPending`（`status='pending'` 的 outbox 条数）与 `lastWakeStatus`（最近一次 `wake_runs.status`）。
-  `rounds`/`toolCalls` 来自真实 `RunReport.rounds_total/tool_calls_total`。
+  `rounds`/`toolCalls` 来自真实 `RunReport.rounds_total/tool_calls_total`：
+  `rounds` 为实际 LLM 请求轮次（无工具调用的一次直接回复=1；1 次工具轮 + 最终回复=2），`toolCalls` 为工具调用总数。
 - JSON 日志：`--v2-log-json` 或配置 `"logJson": true` 时，唤醒调度日志写到 stderr，每行一个 JSON：
 
 ```json
@@ -94,8 +95,8 @@ daemon 持锁运行中也可读（WAL 模式）。
 ```
 
   字段：`ts`（RFC3339 UTC）、`level`（`info|warn|error`）、`phase`（`start|done|skip|sleep|retry|error`）、
-  `bot`、`wake`、`attempt`、`durMs`（整秒差，<=1 秒常为 0）、`errorCode`
-  （`wake_failed|retry_exhausted|already_ran|null`）、`message`（截断 160 字符并脱敏）。
+  `bot`、`wake`、`attempt`、`durMs`（毫秒；`done`/`budget`/`error` 为实际耗时，`start`/`skip`/`sleep`/`retry` 等阶段为 0）、`errorCode`
+  （`wake_failed|retry_exhausted|already_ran|null`）、`message`（截断 160 字符并脱敏；`done` 的文本日志尾部与 JSON `message` 为 `rounds=<LLM 请求轮次> tools=<工具调用数>`）。
   `message` 中形如 `sk-…`、`Bearer …`、`enc:v1:…` 的词会被替换成 `***`。
   默认（`logJson=false` 且无 `--v2-log-json`）仍是 `ts=… bot=… wake=… phase=…` 文本格式。
 
@@ -226,7 +227,7 @@ curl -fsS http://127.0.0.1:19090/metrics | head
 #       - targets: ['127.0.0.1:19090']
 
 # runtime：由 systemd timer / cron 每分钟写入 textfile 供 node_exporter 读取
-# * * * * * autoai-runtime --v2-metrics --config ~/.autoai/v2.json \
+# * * * * * autoai-runtime --v2-metrics --config ~/.config/autobot/v2.json \
 #   > /var/lib/node_exporter/textfile_collector/autobot_v2_runtime.prom.tmp && \
 #   mv /var/lib/node_exporter/textfile_collector/autobot_v2_runtime.prom{.tmp,}
 ```
@@ -307,8 +308,8 @@ runtime 侧（`v2bot.node.tls`，env 覆盖前缀 `AUTOBOT_V2_NODE_TLS_*`）见 
 用法：
 
 ```bash
-autoai-runtime --v2-security-audit --config ~/.autoai/v2.json
-autoai-runtime --v2-security-audit --json --config ~/.autoai/v2.json
+autoai-runtime --v2-security-audit --config ~/.config/autobot/v2.json
+autoai-runtime --v2-security-audit --json --config ~/.config/autobot/v2.json
 ```
 
 输出格式：每项一行 `[PASS|WARN|FAIL] <检查项>（中文名）: 详情`；非 PASS 项紧跟两行
@@ -522,22 +523,22 @@ bash scripts/doctor.sh --config ~/.autoai/config.json \
 ```bash
 # 写入（同 bot + 同 layer + 同非空 key 的活记忆会被覆盖，created_at 保持不变）
 autoai-runtime --v2-memory add --bot bot-a --layer profile --key identity \
-  --content "Alice 负责合成数据验收" --source cli --provenance r6 --config ~/.autoai/v2.json
+  --content "Alice 负责合成数据验收" --source cli --provenance r6 --config ~/.config/autobot/v2.json
 
 # 列出（只读：DB 不存在输出 memories: 0 且不建库；支持 --bot / --layer / --limit / --json）
-autoai-runtime --v2-memory list --bot bot-a --config ~/.autoai/v2.json
-autoai-runtime --v2-memory list --layer episodic --json --config ~/.autoai/v2.json
+autoai-runtime --v2-memory list --bot bot-a --config ~/.config/autobot/v2.json
+autoai-runtime --v2-memory list --layer episodic --json --config ~/.config/autobot/v2.json
 
 # 检索（FTS5 + LIKE 混合；空检索词退出码 2）
-autoai-runtime --v2-memory search 记忆 --config ~/.autoai/v2.json
-autoai-runtime --v2-memory search "长期记忆" --json --config ~/.autoai/v2.json
+autoai-runtime --v2-memory search 记忆 --config ~/.config/autobot/v2.json
+autoai-runtime --v2-memory search "长期记忆" --json --config ~/.config/autobot/v2.json
 
 # 忘记（软删：置 deleted_at 并从 FTS 索引移除；返回未找到时退出码 1）
-autoai-runtime --v2-memory forget <id> --config ~/.autoai/v2.json
+autoai-runtime --v2-memory forget <id> --config ~/.config/autobot/v2.json
 
 # 导出（默认 JSONL，一行一条；--json 输出数组；不含已忘记行）
-autoai-runtime --v2-memory export --bot bot-a --config ~/.autoai/v2.json
-autoai-runtime --v2-memory export --json --config ~/.autoai/v2.json
+autoai-runtime --v2-memory export --bot bot-a --config ~/.config/autobot/v2.json
+autoai-runtime --v2-memory export --json --config ~/.config/autobot/v2.json
 ```
 
 退出码：`0` 成功（只读子命令在库不存在时也返回 0 + 空结果）；`1` 运行失败（库 schema 低于 v10
@@ -636,8 +637,8 @@ autoai-runtime --v2-memory export --json --config ~/.autoai/v2.json
 
 ```bash
 # 只读：库不存在输出 0 且不建库；schema 低于 v10 时按全 0 输出（不迁移）
-autoai-runtime --v2-memory stats --config ~/.autoai/v2.json
-autoai-runtime --v2-memory stats --json --config ~/.autoai/v2.json
+autoai-runtime --v2-memory stats --config ~/.config/autobot/v2.json
+autoai-runtime --v2-memory stats --json --config ~/.config/autobot/v2.json
 ```
 
 - `--v2-memory stats --json` 键：`schemaVersion`、`budgetChars`、`profileMaxChars`、`projectsMaxChars`、
@@ -715,9 +716,9 @@ v2 runtime 在每次模型调用完成后，把响应里的 `usage` 记录到本
   - 文本模式用 `--json` 切换机器可读格式；未配置价格时 `totals` 行显示「未配置价格」。
 
   ```bash
-  autoai-runtime --v2-usage --config ~/.autoai/v2.json                 # 本月文本摘要
-  autoai-runtime --v2-usage --day 0 --bot my-bot --json --config ~/.autoai/v2.json
-  autoai-runtime --v2-usage --month 1 --json --config ~/.autoai/v2.json
+  autoai-runtime --v2-usage --config ~/.config/autobot/v2.json                 # 本月文本摘要
+  autoai-runtime --v2-usage --day 0 --bot my-bot --json --config ~/.config/autobot/v2.json
+  autoai-runtime --v2-usage --month 1 --json --config ~/.config/autobot/v2.json
   ```
 
 ## 15. exec 沙箱三选与审批 UI 强化（O5d / R20）

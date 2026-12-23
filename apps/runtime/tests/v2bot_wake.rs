@@ -31,6 +31,9 @@ fn t1_one_wake_end_to_end() {
     assert_eq!(report.due, 1);
     assert_eq!(report.ran, 1);
     assert_eq!(report.failed, 0);
+    // R29：rounds 统计 LLM 请求轮次（无工具的直接回复=1）。
+    assert_eq!(report.rounds_total, 1, "direct reply is 1 LLM round");
+    assert_eq!(report.tool_calls_total, 0);
     assert_eq!(mock.request_count(), 1);
     let (path, body) = mock.request(0);
     assert_eq!(path, "/v1/chat/completions");
@@ -102,6 +105,12 @@ fn t3_tool_round_feeds_file_content_back() {
 
     let report = scheduler::run_due_wakes_once(&db, &cfg, now).expect("run wake");
     assert_eq!(report.ran, 1);
+    // R29：1 次工具轮 + 最终回复 = 2 次 LLM 请求轮次，工具调用 1 次。
+    assert_eq!(
+        report.rounds_total, 2,
+        "tool round + final reply = 2 LLM turns"
+    );
+    assert_eq!(report.tool_calls_total, 1);
     assert_eq!(mock.request_count(), 2);
     let (_, second) = mock.request(1);
     let second_text = second.to_string();

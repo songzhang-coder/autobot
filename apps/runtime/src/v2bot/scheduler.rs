@@ -405,7 +405,7 @@ fn process_bot_wake(
             &bot.bot_id,
             &wake_id,
             attempt,
-            started.elapsed().as_secs() as i64,
+            started.elapsed().as_millis() as i64,
             &budget_msg,
         );
         // 不按失败重试：推进下一次计划，避免慢 bot 反复占住 worker。
@@ -423,7 +423,7 @@ fn process_bot_wake(
                 &bot.bot_id,
                 &wake_id,
                 attempt,
-                started.elapsed().as_secs() as i64,
+                started.elapsed().as_millis() as i64,
                 &format!("rounds={} tools={}", outcome.rounds, outcome.tool_calls),
             );
             handle_success(db, cfg, bot, kind, now)?;
@@ -438,7 +438,7 @@ fn process_bot_wake(
                 &bot.bot_id,
                 &wake_id,
                 attempt,
-                started.elapsed().as_secs() as i64,
+                started.elapsed().as_millis() as i64,
                 &err_msg,
             );
             handle_failure(
