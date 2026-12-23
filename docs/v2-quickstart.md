@@ -35,14 +35,16 @@ cargo build --release --features headless,v2-bot,v2-node
 autoai-runtime --v2-init --config ~/.config/autobot/v2.json --bot-id my-bot --model gpt-4o-mini
 # 已有文件不会被覆盖；要重写加 --force。模板不含任何密钥，只写 apiKeyEnv
 chmod 600 ~/.config/autobot/v2.json
+mkdir -p ~/autobot-workspace   # 模板 workspaceRoot（默认 ~/autobot-workspace）需存在且可写，否则 --v2-doctor 的 workspace 项会 FAIL
 
 # 编辑 v2bot.llm：baseUrl / model / apiKeyEnv（默认 OPENAI_API_KEY），按需改 v2bot.bots[].wakeCron
+# 注意模型取值：v2bot.bots[].model 非空时优先于 v2bot.llm.model（--v2-init --model X 会同时写入两处）；换模型请两处都改，或把 bots[].model 留空
 export OPENAI_API_KEY=...   # 不要写进命令行参数或配置文件明文
 autoai-runtime --v2-check-config --config ~/.config/autobot/v2.json   # 输出脱敏摘要；rc=0 才继续
 ```
 
 本地模型（Ollama / vLLM）：把 `v2bot.llm.baseUrl` 设为 `http://127.0.0.1:11434/v1` 或 `http://127.0.0.1:8000/v1`，
-模型名用服务端实际名称（如 `qwen2.5:7b`、`Qwen/Qwen2.5-7B-Instruct`），详见 [llm-config.md](llm-config.md)。
+模型名用服务端实际名称（如 `qwen2.5:7b`、`Qwen/Qwen2.5-7B-Instruct`；同时把 `v2bot.bots[].model` 改成同名或留空以回退到 `v2bot.llm.model`），详见 [llm-config.md](llm-config.md)。
 
 ## 第三步：路径 A —— 纯本机常驻
 
@@ -78,7 +80,7 @@ autoai-runtime --v2-node --config ~/.config/autobot/v2.json
 
 ```bash
 autoai-runtime --v2-status --config ~/.config/autobot/v2.json        # 只读：schema/计数/bots/nextWakeAt/providers/node
-autoai-runtime --v2-status --json --config ~/.config/autobot/v2.json # 机器可读；空库 schemaVersion=0 退出 0
+autoai-runtime --v2-status --json --config ~/.config/autobot/v2.json # 机器可读；空库（配置存在、db 未创建）schemaVersion=0 退出 0；配置文件不存在时退出码 1
 autoai-runtime --v2-doctor --config ~/.config/autobot/v2.json        # 离线自检（配置/DB/workspace/curl/LLM/锁等），全 PASS 退出 0
 ```
 
