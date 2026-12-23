@@ -29,10 +29,26 @@ if [ -z "$VERSION" ] || [ -z "$OS_NAME" ] || [ -z "$ARCH_NAME" ]; then
   exit 1
 fi
 SIZE="$(wc -c < "$BIN" | tr -d ' ')"
+# 从 `shasum -a 256` / `sha256sum` 的输出取 64 位 hex。
+# 注意：GNU coreutils 在文件名含反斜杠或换行时会在哈希前加一个 `\` 转义前缀
+# （Windows runner 的 `D:\a\...` 路径即触发），直接取第一列会得到 65 字节
+# 的 `\`+hex，写出非法 JSON 清单（R23b I0：v2.0.0-alpha.4 的 Windows .json）。
+# 这里统一剥离前缀并强校验，任何异常输出直接失败而不是写出坏产物。
+normalize_sha256() {
+  local first
+  first="$(printf '%s\n' "$1" | awk '{print $1}')"
+  first="${first#\\}"
+  first="$(printf '%s' "$first" | tr 'A-F' 'a-f')"
+  if ! printf '%s' "$first" | grep -Eq '^[0-9a-f]{64}$'; then
+    echo "invalid sha256 output: '$1'" >&2
+    return 1
+  fi
+  printf '%s\n' "$first"
+}
 if command -v shasum >/dev/null 2>&1; then
-  SHA="$(shasum -a 256 "$BIN" | awk '{print $1}')"
+  SHA="$(normalize_sha256 "$(shasum -a 256 "$BIN")")"
 elif command -v sha256sum >/dev/null 2>&1; then
-  SHA="$(sha256sum "$BIN" | awk '{print $1}')"
+  SHA="$(normalize_sha256 "$(sha256sum "$BIN")")"
 else
   echo "need shasum or sha256sum" >&2
   exit 1
