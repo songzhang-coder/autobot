@@ -840,3 +840,93 @@ secret，明文只返回一次）、`GET/PATCH /api/v2/webhook-hooks/{botId}`、
   cd apps/runtime && cargo test --features headless,v2-bot --test v2bot_wake_history
   bun test apps/web/src/features/tasks
   ```
+
+## 18. 多 bot 并发与单轮预算（R25）
+
+多个 bot 在同一条 cron 时刻一起到点时，调度器默认**串行**执行（`daemon.concurrency=1`）。
+`concurrency>1` 时按 worker 数并发处理到期 bot，每个 worker 各自打开独立的 SQLite 连接
+（WAL + `busy_timeout=5000ms`，写冲突由 SQLite 自身排队，不共享单连接）。
+单轮墙钟预算 `daemon.turnBudgetSec` 用于给「一个慢任务拖住后面的 bot」兜底。
+
+### 18.1 配置项与默认值
+
+| 键 | 默认 | 取值 | 说明 |
+|---|---|---|---|
+| `v2bot.daemon.concurrency` | `1`（串行） | clamp `1..=4` | 到期 bot 的并发 worker 数；`1` 或 `:memory:` 库走原串行路径（行为与之前完全一致） |
+| `v2bot.daemon.turnBudgetSec` | `0`（不限） | clamp `0..=3600` | 单次唤醒的墙钟预算（秒）；`0` 关闭；`>0` 时超时中止该次唤醒 |
+
+- 两个默认值都保持旧行为：不加配置时与 R24 及之前完全一致。
+- `--v2-status` 文本输出新增 `daemon: concurrency=<N> turnBudgetSec=<N>`；`--json` 新增
+  `"daemon": {"concurrency": N, "turnBudgetSec": N}`（旧键不重命名）。
+- `--v2-check-config` 摘要里也会打印 `concurrency=` / `turnBudgetSec=`。
+
+### 18.2 为什么默认仍是串行（concurrency=1）
+
+- **行为兼容**：预发布阶段不通过默认值改变已有用户的唤醒顺序与同时打模型的并发度。
+- **SQLite 单写者**：并发 worker 的写（messages / llm_usage / wake_runs / outbox）仍要排队，
+  并发收益只来自「多轮 LLM 网络等待重叠」，不是写吞吐。
+- **可解释**：默认串行时「第 k 个 bot 晚 (k-1)×单轮时长」是可预测的；需要更快时再显式开启。
+
+### 18.3 何时开启并发
+
+- 到期 bot 数 ≥ 2，且单轮主要耗时在模型网络往返（不是本地工具/写库）。
+- 机器核数足够（每个 worker 一条线程 + 一个 curl 子进程），且模型服务端允许突发并发。
+- 打开后建议同时看 `--v2-doctor` 与日志里有没有 `database is locked`；SQLite 写冲突已由
+  `busy_timeout=5000ms` 排队，若持续出现说明写事务过长，应降回 `concurrency=1` 排查。
+
+### 18.4 单轮预算（turnBudgetSec）语义
+
+- 预算按**单次唤醒**计墙钟；超时后通过协作取消位在当前 turn/tool 边界中止，不会 panic，
+  不影响其它 bot 的唤醒。
+- 进行中的单次 LLM `curl` 调用仍受 `v2bot.llm.timeoutSec` 约束；预算到点在当前调用结束后生效，
+  因此实际耗时 = `turnBudgetSec` + 至多一个 `llm.timeoutSec` 的量级。
+- 超时的唤醒记 `wake_runs.status=budget`、`last_error` 以 `budget:` 开头
+  （`budget: 单轮超过 turnBudgetSec=N（elapsed=Mms），已中止并继续下一个 bot`），并照常推进到下一周期。
+- `--v2-status --json` 的 `recentWakeRuns[].status` 会直接显示 `budget`。
+
+### 18.5 压测口径（`scripts/v2-concurrency-bench.sh`）
+
+脚本在完全隔离的临时目录里：起 loopback mock LLM（127.0.0.1 随机端口，每请求固定延迟 300ms），
+每个场景各自的临时 SQLite 与 workspace；只跑两次 `--v2-wake-once`（每次先把临时库里 bots 的
+`next_wake_at` 拨到当前时间），不碰宿主库/网关：
+
+```bash
+bash scripts/v2-concurrency-bench.sh                    # stdout 一行 JSON
+V2_BENCH_BOTS=4 V2_BENCH_DELAY_MS=300 V2_BENCH_TICKS=2 bash scripts/v2-concurrency-bench.sh
+```
+
+输出字段：`bots/ticks/delayMs`、`serialMs/concurrent2Ms/concurrent4Ms`（两 tick 总墙钟）、
+各场景 `tickMs`、`fail`（非 ok 的 wake_runs 总数）、`lockedErrors`（`last_error` 含
+`database is locked` 的条数）、`integrity`（`PRAGMA integrity_check`）、`mockHits`（mock 收到
+的模型请求数，应 ≥ bots×ticks×3）、`perBotRuns`（串行场景每个 bot 的唤醒次数）。任一失败
+（fail>0 / locked / integrity 非 ok / 孤立性不成立）退出码非 0。
+
+### 18.6 R25 实测（32 核 Linux 云桌面，4 bot × 2 tick × 300ms mock）
+
+`cargo test --features headless,v2-bot --test v2bot_concurrency -- --nocapture`（同机连跑 4 次）：
+
+| 指标 | 实测 |
+|---|---|
+| 单 bot 1 tick（含 1 轮 300ms mock） | ~765–804 ms |
+| 4 bot 串行（concurrency=1） | ~3071–4181 ms（≈ 单 bot 的 4.0–5.2×） |
+| 4 bot 并发 concurrency=2 | ~1673–1681 ms（≈ 串行的 0.40–0.55×） |
+| 4 bot 并发 concurrency=4 | ~1012–1056 ms（≈ 串行的 0.24–0.34×） |
+
+`scripts/v2-concurrency-bench.sh` 同机一次实测：
+
+```json
+{"bots":4,"ticks":2,"delayMs":300,"serialMs":3245,"concurrent2Ms":1931,"concurrent4Ms":1275,"serialTickMs":[1575,1543],"concurrent2TickMs":[901,895],"concurrent4TickMs":[606,527],"c2OverSerial":0.595,"c4OverSerial":0.393,"fail":0,"lockedErrors":0,"integrity":"ok","mockHits":24,"perBotRuns":{"b0":2,"b1":2,"b2":2,"b3":2},"isolated":true,"expectedRunsPerScenario":8}
+```
+
+复跑一次（同机、同参数，见证据 `concurrency-bench.json`）：
+
+```json
+{"bots":4,"ticks":2,"delayMs":300,"serialMs":3286,"concurrent2Ms":2322,"concurrent4Ms":1806,"serialTickMs":[1608,1560],"concurrent2TickMs":[1049,870],"concurrent4TickMs":[596,1081],"c2OverSerial":0.707,"c4OverSerial":0.55,"fail":0,"lockedErrors":0,"integrity":"ok","mockHits":24,"perBotRuns":{"b0":2,"b1":2,"b2":2,"b3":2},"isolated":true,"expectedRunsPerScenario":8}
+```
+
+两次运行都满足 `fail=0 / lockedErrors=0 / integrity=ok / isolated=true`；并发收益随宿主负载波动
+（c2 0.60–0.71× 串行，c4 0.39–0.55× 串行），以趋势看收益即可。
+
+> 口径说明：mock 延迟是固定 sleep，所以并发收益接近理论上限（2 并发≈0.5×、4 并发≈0.25×）；
+> 真实模型延迟有抖动、且 SQLite 写仍串行，实际收益会低于上表。上表用于回答「串行会被拖慢多少」，
+> 不是任何线上环境的 SLA 承诺。

@@ -3702,10 +3702,12 @@ fi
 check "M5.5 重复导入幂等（events=0 / skippedEvents=4 / messages=0）" \
   grep -q "import: dryRun=false lines=8 filtered=0 bots=2 sessions=2 events=0 skippedEvents=4 messages=0 truncatedMessages=0 integrity=ok" "$M55_DIR/import-rerun.txt"
 
-# 4) --v2-status --json：schemaVersion=9 且计数与导入一致。
+# 4) --v2-status --json：schemaVersion=12 且计数与导入一致。
+# R25：M5.5 断言写于 schema v9，后续切片依次升到 v10/v11/v12（记忆/webhook/凭据等）未同步此处；
+# 这里跟到当前 SCHEMA_VERSION（db.rs），保持计数断言不变。
 runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-status --json --config "$M55_DIR/config.json" > "$M55_DIR/status.json" 2> "$M55_DIR/status.err"
-check "M5.5 --v2-status --json 显示 schemaVersion=9 且 bots=2/sessions=2/messages=3" jq -e \
-  '.schemaVersion == 9 and .counts.bots == 2 and .counts.sessions == 2 and .counts.messages == 3' "$M55_DIR/status.json"
+check "M5.5 --v2-status --json 显示 schemaVersion=12 且 bots=2/sessions=2/messages=3" jq -e \
+  '.schemaVersion == 12 and .counts.bots == 2 and .counts.sessions == 2 and .counts.messages == 3' "$M55_DIR/status.json"
 
 # 5) --bot 过滤：只导 b1（b2 的 session/event 计入 filtered）。
 if runtime_env "$WORK/runtime-home" "$RUNTIME_BIN" --v2-import --from "$M55_DIR/records.jsonl" --dry-run --bot b1 --config "$M55_DIR/config.json" > "$M55_DIR/dry-run-bot.txt" 2>> "$M55_DIR/dry-run.err"; then

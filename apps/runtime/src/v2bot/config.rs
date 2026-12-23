@@ -303,6 +303,10 @@ pub struct DaemonConfig {
     pub catch_up_max: u32,
     pub retry_max: u32,
     pub retry_backoff_sec: u64,
+    /// R25：同 tick 内并行处理到期 bot 的 worker 数（默认 1 = 串行，clamp 1..=4）。
+    pub concurrency: u32,
+    /// R25：单个唤醒的墙钟预算（秒）；0 = 不限（默认）。
+    pub turn_budget_sec: u64,
 }
 
 impl Default for DaemonConfig {
@@ -312,6 +316,8 @@ impl Default for DaemonConfig {
             catch_up_max: 1,
             retry_max: 2,
             retry_backoff_sec: 60,
+            concurrency: 1,
+            turn_budget_sec: 0,
         }
     }
 }
@@ -723,6 +729,14 @@ fn parse_daemon(section: Option<&Value>) -> V2Result<DaemonConfig> {
     }
     if let Some(v) = obj.get("retryBackoffSec").and_then(Value::as_u64) {
         daemon.retry_backoff_sec = v.clamp(10, 3600);
+    }
+    // R25：并发 worker 数默认 1（保持现状）；超界收敛到 1..=4。
+    if let Some(v) = obj.get("concurrency").and_then(Value::as_u64) {
+        daemon.concurrency = (v as u32).clamp(1, 4);
+    }
+    // R25：单轮墙钟预算默认 0（不限）；>0 生效，上限 3600 秒。
+    if let Some(v) = obj.get("turnBudgetSec").and_then(Value::as_u64) {
+        daemon.turn_budget_sec = v.min(3600);
     }
     Ok(daemon)
 }
@@ -1473,6 +1487,42 @@ mod tests {
         assert_eq!(cfg.daemon.catch_up_max, 10);
         assert_eq!(cfg.daemon.retry_max, 5);
         assert_eq!(cfg.daemon.retry_backoff_sec, 10);
+        // R25：缺省保持现状（串行、预算不限）。
+        assert_eq!(cfg.daemon.concurrency, 1);
+        assert_eq!(cfg.daemon.turn_budget_sec, 0);
+    }
+
+    #[test]
+    fn daemon_concurrency_and_turn_budget_clamp() {
+        let root = json!({
+            "v2bot": {
+                "llm": {"baseUrl": "https://x/v1", "model": "m", "apiKey": "k"},
+                "daemon": {"concurrency": 99, "turnBudgetSec": 99999}
+            }
+        });
+        let cfg = V2BotConfig::from_value(&root, false).unwrap().unwrap();
+        assert_eq!(cfg.daemon.concurrency, 4);
+        assert_eq!(cfg.daemon.turn_budget_sec, 3600);
+
+        let zero = json!({
+            "v2bot": {
+                "llm": {"baseUrl": "https://x/v1", "model": "m", "apiKey": "k"},
+                "daemon": {"concurrency": 0, "turnBudgetSec": 0}
+            }
+        });
+        let cfg = V2BotConfig::from_value(&zero, false).unwrap().unwrap();
+        assert_eq!(cfg.daemon.concurrency, 1);
+        assert_eq!(cfg.daemon.turn_budget_sec, 0);
+
+        let three = json!({
+            "v2bot": {
+                "llm": {"baseUrl": "https://x/v1", "model": "m", "apiKey": "k"},
+                "daemon": {"concurrency": 3, "turnBudgetSec": 5}
+            }
+        });
+        let cfg = V2BotConfig::from_value(&three, false).unwrap().unwrap();
+        assert_eq!(cfg.daemon.concurrency, 3);
+        assert_eq!(cfg.daemon.turn_budget_sec, 5);
     }
 
     #[test]
