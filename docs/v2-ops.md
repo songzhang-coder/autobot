@@ -918,6 +918,15 @@ V2_BENCH_BOTS=4 V2_BENCH_DELAY_MS=300 V2_BENCH_TICKS=2 bash scripts/v2-concurren
 {"bots":4,"ticks":2,"delayMs":300,"serialMs":3245,"concurrent2Ms":1931,"concurrent4Ms":1275,"serialTickMs":[1575,1543],"concurrent2TickMs":[901,895],"concurrent4TickMs":[606,527],"c2OverSerial":0.595,"c4OverSerial":0.393,"fail":0,"lockedErrors":0,"integrity":"ok","mockHits":24,"perBotRuns":{"b0":2,"b1":2,"b2":2,"b3":2},"isolated":true,"expectedRunsPerScenario":8}
 ```
 
+复跑一次（同机、同参数，见证据 `concurrency-bench.json`）：
+
+```json
+{"bots":4,"ticks":2,"delayMs":300,"serialMs":3286,"concurrent2Ms":2322,"concurrent4Ms":1806,"serialTickMs":[1608,1560],"concurrent2TickMs":[1049,870],"concurrent4TickMs":[596,1081],"c2OverSerial":0.707,"c4OverSerial":0.55,"fail":0,"lockedErrors":0,"integrity":"ok","mockHits":24,"perBotRuns":{"b0":2,"b1":2,"b2":2,"b3":2},"isolated":true,"expectedRunsPerScenario":8}
+```
+
+两次运行都满足 `fail=0 / lockedErrors=0 / integrity=ok / isolated=true`；并发收益随宿主负载波动
+（c2 0.60–0.71× 串行，c4 0.39–0.55× 串行），以趋势看收益即可。
+
 > 口径说明：mock 延迟是固定 sleep，所以并发收益接近理论上限（2 并发≈0.5×、4 并发≈0.25×）；
 > 真实模型延迟有抖动、且 SQLite 写仍串行，实际收益会低于上表。上表用于回答「串行会被拖慢多少」，
 > 不是任何线上环境的 SLA 承诺。
