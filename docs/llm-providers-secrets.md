@@ -2,9 +2,9 @@
 
 > **历史说明：已移除（v0.2.94）**。模型设置页与 `/api/llm/*` 管理接口已删除，`/api/llm/status` 不再提供，Web 模型设置状态卡已移除；`secretbox` 仍在运行路径中只读解密既有 `agent.llm_providers` 行，表结构不变、不做破坏性迁移。本文仅作历史设计记录。
 
-状态：**已实现（2026-12-19）**。实现位于 `apps/server/internal/secretbox`、`apps/server/internal/common/store/llm_providers.go`（写入 Seal / 读取 Open）与 `apps/server/cmd/llm-secrets-migrate`（回填/轮换/回滚工具）；`GET /api/llm/status` 附带 `encryption` 状态对象（仅配置形态，不含任何密钥或密文），Web 模型设置状态卡据此展示一行加密状态；启动时 `secretbox.InitFromEnv()` 解析主密钥（配置无效则 fail closed），未配置主密钥时保持明文兼容并打印一次 warning。表结构未变（仍为 `TEXT` 列），不需要新迁移。
+状态：**历史设计（当时已实现，2026-12-19；v0.2.94 起模型设置页、`/api/llm/status` 与写接口已移除）**。实现位于 `apps/server/internal/secretbox`、`apps/server/internal/common/store/llm_providers.go`（历史上写入 Seal / 读取 Open；现运行路径仅保留只读解密既有行）与 `apps/server/cmd/llm-secrets-migrate`（回填/轮换/回滚工具）；`GET /api/llm/status` 曾附带 `encryption` 状态对象（仅配置形态，不含任何密钥或密文），Web 模型设置状态卡曾据此展示一行加密状态（该接口与状态卡已随 v0.2.94 移除）；启动时 `secretbox.InitFromEnv()` 解析主密钥（配置无效则 fail closed），未配置主密钥时保持明文兼容并打印一次 warning。表结构未变（仍为 `TEXT` 列），不需要新迁移。
 
-## 1. 现状与风险
+## 1. 当时现状与风险（历史）
 
 `agent.llm_providers` 保存平台默认模型服务商（`id`、`name`、`protocol`、`base_url`、`model`、`api_key`、`auth_token`、`is_default`…）。安全边界目前是：
 
@@ -64,12 +64,12 @@
   - 只配置 `AUTOBOT_SECRET_KEYS` 且未指定版本时，优先选 `v1`，否则按版本名排序取第一个。
 - 密文实际格式：`enc:<version>:<base64url(nonce(12B)||ciphertext||tag)>`（例如 `enc:v1:...`）；AAD = `llm_providers:<provider-id>:<api_key|auth_token>`；空串保持空串；无 `enc:` 前缀的值按旧明文原样读取。
 - 错误语义：未知版本 / AAD 不匹配 / 密文篡改返回 `secretbox: ...` 明确错误（不回落明文）；日志只记录 provider id/字段/版本，不记录明文或密文全文。
-- 可观测状态：`GET /api/llm/status`（需 Web 登录）在原有 `configured/source/provider/count` 之外返回
+- 可观测状态（v0.2.94 已移除）：`GET /api/llm/status` 曾在需 Web 登录时于原有 `configured/source/provider/count` 之外返回
   `encryption: {enabled, keyVersion, plaintextCompatible}`：
   - 已配置主密钥：`enabled=true`、`keyVersion` 为当前版本号（`v1` → `1`，非数字版本为 `null`）、`plaintextCompatible=false`；
   - 未配置主密钥：`enabled=false`、`keyVersion=null`、`plaintextCompatible=true`（明文兼容模式）；
   - 响应只描述配置形态，**绝不包含任何密钥或密文**。
-  Web 模型设置状态卡显示一行加密状态：已启用时「密钥已加密存储（AES-256-GCM · 主密钥版本 v1）」，明文兼容模式时显示警告「未配置主密钥，密钥以明文兼容模式存储」。
+  （v0.2.94 已移除）此前 Web 模型设置状态卡显示一行加密状态：已启用时「密钥已加密存储（AES-256-GCM · 主密钥版本 v1）」，明文兼容模式时显示警告「未配置主密钥，密钥以明文兼容模式存储」。
 - 回填/回滚工具（在 `apps/server` 目录执行；只输出行数统计与 id/字段，不打印值）：
   ```bash
   # 1) 先看需要处理多少行（不写库）

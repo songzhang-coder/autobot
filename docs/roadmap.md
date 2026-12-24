@@ -26,8 +26,8 @@
 
 ## 下一阶段（1–2 周）：不碰终端也能用
 
-- ✅ **首次登录引导（Onboarding）**：无助手空工作台提供可关闭的三步引导卡片（配置模型 → 添加工作环境/新建助手 → 发第一条消息），并支持独立「模型设置」入口（侧栏/空状态直达，无需已有助手）。
-- ✅ **模型配置 UI + 管理接口**：后端 `/api/llm/providers`（CRUD、默认切换、连通性测试）与 `/api/llm/status` 已落地；Web 独立模型设置与「助手设置 → 模型」页已接入，支持状态卡、服务商增删改、默认切换与连通性测试。数据库默认模型优先于 `LLM_*` 且热生效（无需重启网关），密钥只在服务端保存且不出现在响应/日志。
+- ✅ **首次登录引导（Onboarding）**：无助手空工作台提供可关闭的三步引导卡片（配置模型 → 添加工作环境/新建助手 → 发第一条消息），并支持独立「模型设置」入口（侧栏/空状态直达，无需已有助手）。（R41 已移除模型设置功能，见文首说明）
+- ✅ **模型配置 UI + 管理接口**：后端 `/api/llm/providers`（CRUD、默认切换、连通性测试）与 `/api/llm/status` 已落地；Web 独立模型设置与「助手设置 → 模型」页已接入，支持状态卡、服务商增删改、默认切换与连通性测试。数据库默认模型优先于 `LLM_*` 且热生效（无需重启网关），密钥只在服务端保存且不出现在响应/日志。（R41 已移除模型设置功能，见文首说明）
 - ✅ **本地登录零配置**：`WS_LOCAL_LOGIN=1` 时网关启动自动创建/刷新 `local-dev` 会话并打印仅限本机开发的警示，不再需要手工 `psql`。
 - ✅ **v0.2.0 发布**：web / runtime / server 同版本制品与部署验收。
 - ✅ **Docker Compose 快速体验**：`Dockerfile` + `docker-compose.yml` 单命令拉起网关 + PostgreSQL（本地体验登录；生产警示见 README）。
@@ -44,7 +44,7 @@
 - ✅ 社区/健康文件：Issue Forms（Bug / Feature request）、PR 模板、`SECURITY.md` 私密披露指引与 `CONTRIBUTING.md` 更新。
 - ✅ 安全设计：`docs/llm-providers-secrets.md`（`llm_providers` 密钥静态加密方案，仅设计未改 schema/代码）。
 - ✅ 公开推广稿：`docs/launch.md` 与内部草稿更新到 v0.2.1（深链、UI 截图、Docker、Onboarding）。
-- ✅ v0.2.1：`/settings/models` 深链 + gateway SPA fallback + CI Docker Compose 配置校验。
+- ✅ v0.2.1：`/settings/models` 深链 + gateway SPA fallback + CI Docker Compose 配置校验。（R41 已移除：`/settings/models` 深链随模型设置功能移除，见文首说明）
 
 ## P10 维护批次（2026-12-19）
 
@@ -61,7 +61,7 @@
 
 ## P12 维护批次（2026-12-19）
 
-- ✅ 发布工程：新增只读自检脚本 `scripts/smoke.sh`（检查 `/healthz`、`/` 静态哈希、`/settings/models`、`/api/nope` 404、runtime 版本/哈希、未登录 401、pidfile 进程与日志错误计数，全部只读不写库不登录不重启），CI 增加 `bash -n scripts/smoke.sh`；新增 `docs/release-checklist.md`（发布前/发布/部署/部署后/回滚清单），README、README.en、CONTRIBUTING 与 quickstart 均已链接。
+- ✅ 发布工程：新增只读自检脚本 `scripts/smoke.sh`（检查 `/healthz`、`/` 静态哈希、`/settings/models`、`/api/nope` 404、runtime 版本/哈希、未登录 401、pidfile 进程与日志错误计数，全部只读不写库不登录不重启），CI 增加 `bash -n scripts/smoke.sh`；新增 `docs/release-checklist.md`（发布前/发布/部署/部署后/回滚清单），README、README.en、CONTRIBUTING 与 quickstart 均已链接。（R41 已移除：`/settings/models` 深链随模型设置功能移除，见文首说明）
 - ✅ 结构治理第七批：web `HostBotSettingsModal.tsx` 1,104 → 972 行，纯函数抽到 `botSettingsModel.ts`（目录/搜索目录/设置目录/标题占位/提交禁用判定）并新增 9 组单测；Go `internal/channel/host_rpc.go` 927 → 824 行，表单路由、会话摘要/分页/时间与 `channel.reply` 判定辅助迁到 `host_rpc_format.go` 并补单测。
 - ✅ v0.2.11：版本统一、CHANGELOG（含 compare 链接）、tag 与 GitHub Release，以及全量重建部署与 `scripts/smoke.sh` 线上验收。
 
@@ -122,7 +122,7 @@
 
 ## P21 维护批次（2026-12-19）
 
-- ✅ 模型设置默认服务商 UX：多服务商时禁止直接删除默认（提示先设其它为默认），卡片显示「当前默认」与引导文案；唯一默认可删除并在无默认时给出警告提示；后端允许删除唯一默认并返回 `configured:false, source:"none"`；前后端单测覆盖。
+- ✅ 模型设置默认服务商 UX：多服务商时禁止直接删除默认（提示先设其它为默认），卡片显示「当前默认」与引导文案；唯一默认可删除并在无默认时给出警告提示；后端允许删除唯一默认并返回 `configured:false, source:"none"`；前后端单测覆盖。（R41 已移除模型设置功能，见文首说明）
 - ✅ 首条消息 `model_error` 可读展示：服务端 `failedReasonText` 为 `model_error`/`empty_output` 等补齐中文文案并与前端 `humanizeSessionError` 对齐；`turn.terminal` 失败优先展示 `resultText`，时间线补系统气泡且对服务端已发同文错误去重；新增单测。
 - ✅ Flutter CI 稳定性：`flutter.yml` 增加 Gradle/pub 缓存与 3 次重试；`settings.gradle.kts` / `build.gradle.kts` 将 Google/Maven Central 置于阿里云镜像之前（镜像保留为回退）。
 - ✅ 结构治理第十六批：Go `internal/bots/module.go` 762 → 626 行（`module_helpers.go` + 单测）；Web `projectBotEntries.ts` 502 → 420 行（`projectBotEntriesFormat.ts` + 单测）。
@@ -131,7 +131,7 @@
 ## P22 维护批次（2026-12-19）
 
 - ✅ 开源合规补齐：核对 LICENSE / NOTICE / SECURITY / CONTRIBUTING / CODE_OF_CONDUCT / Issue 与 PR 模板；新增公开的第三方许可类型摘要 `docs/third-party-licenses.md`（仅许可类型与项目名），并按当前 Go modules / Cargo.lock / bun.lock 刷新 `docs/licenses/third-party-inventory.md`；`CODE_OF_CONDUCT.md` 升级为完整 Contributor Covenant 2.1；扫描仓库确认无内部主机、凭据或专有二进制。
-- ✅ 增长与可传播：`README.md` / `README.en.md` / `docs/launch.md` / `docs/demo.md` 更新到 v0.2.20 能力（模型设置、默认服务商切换/删除指引、可读报错、添加本机只读预检）；在 v0.2.20 部署上重拍工作台 / Onboarding / 模型设置截图并更新引用；输出可直接发社区的中文发布公告。
+- ✅ 增长与可传播：`README.md` / `README.en.md` / `docs/launch.md` / `docs/demo.md` 更新到 v0.2.20 能力（模型设置、默认服务商切换/删除指引、可读报错、添加本机只读预检）；在 v0.2.20 部署上重拍工作台 / Onboarding / 模型设置截图并更新引用；输出可直接发社区的中文发布公告。（R41 已移除模型设置功能，见文首说明）
 - ✅ 结构治理第十七批：Go `internal/voice/upstream.go` 808 → 757 行（`upstream_format.go` + 单测）；Web `features/plugin-center/WorkspaceManager.tsx` 529 → 463 行（`workspaceManagerModel.ts` + 单测）。
 - ✅ v0.2.21：版本统一、CHANGELOG（compare 链接）、tag 与 GitHub Release；部署 CI 资产后 `scripts/smoke.sh` 7/7、`scripts/verify-release-assets.sh --tag v0.2.21` 6/6 PASS。
 
@@ -140,7 +140,7 @@
 - ✅ Docker 一键体验修复：`Dockerfile` 删 `# syntax=docker/dockerfile:1`、补 `COPY scripts scripts`、`oven/bun:1.4.5`，`build:web` 支持 `AUTOBOT_BUILD_WEB_SKIP_INSTALL=1`/`--skip-install` 跳过内层安装；CI/packageManager/文档统一 Bun 1.4.5；新增 `scripts/check-docker-config.sh`（接入 CI）与 `dockerConfig.test.ts` 静态校验。
 - ✅ 结构治理第十八批：Go `internal/agentloop/compact.go` 887 → 761 行（`compact_messages.go` + 单测）；Web `features/chat/session/ChatSession.ts` 971 → 916 行（`chatSessionEvents.ts` + 单测）。
 - ✅ v0.2.22：版本统一、CHANGELOG（compare 链接）、tag 与 GitHub Release；部署 CI 资产后 `scripts/smoke.sh` 7/7、`scripts/verify-release-assets.sh --tag v0.2.22` 6/6 PASS。
-- ✅ Docker 镜像实跑复测：在打包机 pkg100v（10.16.211.44）用 v0.2.22 原样仓库 `docker compose up --build -d` 一次构建成功（镜像 `sha256:21f913d5…b1af4`，≈108.8 MB），healthz 7 模块、首页哈希、模型设置页、登录周期与日志 0 ERROR 全过，随后 `down -v` 全量清理（报告 `autobot-p24-docker-report.md`）。
+- ✅ Docker 镜像实跑复测：在打包机 pkg100v（10.16.211.44）用 v0.2.22 原样仓库 `docker compose up --build -d` 一次构建成功（镜像 `sha256:21f913d5…b1af4`，≈108.8 MB），healthz 7 模块、首页哈希、模型设置页、登录周期与日志 0 ERROR 全过，随后 `down -v` 全量清理（报告 `autobot-p24-docker-report.md`）。（R41 已移除模型设置页，见文首说明）
 
 ## P25 易用性批次（2026-12-19）
 
@@ -153,7 +153,7 @@
 ## P26 上手体验与部署文档批次（2026-12-19）
 
 - ✅ 首次上手全链路走查：在隔离目录按 README/quickstart 从零实跑（独立端口 8765 + 独立 PostgreSQL 数据目录 + 临时数据，用完清理），修复 `scripts/quickstart.sh` 环境变量 `WS_PORT` 不生效问题并补静态测试 `quickstartPort.test.ts`；其余卡点（Release 产物无执行位、runtime 地址须用 `ws://`、`POST /api/bots` 需带 `title`+`workspaceDevice`、`psql` 需 libpq）已写入部署文档与 FAQ。
-- ✅ 截图与演示刷新：在隔离实例上用已登录页面重拍工作台/Onboarding/模型设置/添加本机/新建助手/登录页截图，更新 README 中英与 `docs/demo.md` 引用及来源说明，不含任何密钥或真实账号。
+- ✅ 截图与演示刷新：在隔离实例上用已登录页面重拍工作台/Onboarding/模型设置/添加本机/新建助手/登录页截图，更新 README 中英与 `docs/demo.md` 引用及来源说明，不含任何密钥或真实账号。（R41 已移除模型设置功能，见文首说明）
 - ✅ 部署文档强化：`docs/self-hosting.md` 中英新增 §1.1 三条路径、§4.4 Docker Compose 一键部署（端口/环境变量/备份/升级/回滚）、§4.5 Release 产物手动部署（`VER=0.2.24`、`chmod` 坑、升级/回滚）、§7 常见部署问题 12 行；quickstart 与 README 入口对齐。
 - ✅ 运营口径说明：查清 `web_sessions=1` 与 `users=0` 差异原因（本地登录只写浏览器登录态、不写账号表，账号表仅 OAuth/OIDC 写入），写入 `autobot-ops-snapshot.py` 注释/输出标签与 `docs/faq.md` 中英。
 - ✅ v0.2.24：版本统一、CHANGELOG、tag 与 GitHub Release；部署 CI 资产后 `scripts/smoke.sh` 7/7、`scripts/verify-release-assets.sh --tag v0.2.24` 6/6 PASS。
@@ -222,7 +222,7 @@
 
 **Near term (done in v0.1.2):** public roadmap, `scripts/quickstart.sh` one-command setup (dependency checks, local dev PostgreSQL, builds, local login and model setup hints; `--dry-run` / `--no-runtime`), and consistent autobot branding.
 
-**Delivered in v0.2.0:** dismissible three-step onboarding and standalone model settings, model-provider API + UI with hot default switching, zero-config local login with `WS_LOCAL_LOGIN=1`, synchronized v0.2.0 artifacts, and a Docker Compose quick start.
+**Delivered in v0.2.0:** dismissible three-step onboarding and standalone model settings, model-provider API + UI with hot default switching, zero-config local login with `WS_LOCAL_LOGIN=1`, synchronized v0.2.0 artifacts, and a Docker Compose quick start. (Model settings and the model-provider API were removed in v0.2.94; see the notice at the top of this file.)
 
 **Long term:** documentation and demo improvements, release automation, stability and test coverage, code cleanup, runtime installation UX, plugin/template ecosystem, and mobile distribution notes.
 

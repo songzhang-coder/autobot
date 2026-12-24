@@ -25,7 +25,7 @@ updates:
       # versions published to npm under the same name.
       - dependency-name: "@auto-ai/agent-linux-x64"
 
-    - package-ecosystem: cargo
+  - package-ecosystem: cargo
     directory: "/apps/runtime"
     schedule:
       interval: weekly

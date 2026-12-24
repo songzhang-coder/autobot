@@ -2,9 +2,9 @@
 
 > **历史说明：已移除（v0.2.94）**。v0.2.94 起模型设置页与 `/api/llm/*` 管理接口已从代码中删除，模型改由部署配置（`LLM_*` 环境变量）或 llm 插件提供；`agent.llm_providers` 表与既有默认服务商行保留为只读遗留（运行路径只读解析，不删表、不写 DROP）。本文仅作历史设计记录。
 
-版本：v0.1.2+（后端 API 已落地；Web 设置页可用这些接口实现）。适用于 `agent.llm_providers` 表与 `/api/llm/*` 路由。
+版本：v0.1.2+（历史设计：当时后端 API 与 Web 设置页已落地；v0.2.94 起已移除，仅作历史记录）。适用于 `agent.llm_providers` 表与 `/api/llm/*` 路由（历史口径）。
 
-## 数据与优先级
+## 数据与优先级（历史设计；v0.2.94 起模型设置页与 `/api/llm/*` 管理接口已移除）
 
 - 表：`agent.llm_providers`（迁移 `065_llm_providers.sql`）。字段：`id`、`name`、`protocol`、`base_url`、`model`、`api_key`、`auth_token`、`is_default`、`created_at`、`updated_at`。
 - `is_default` 由部分唯一索引保证至多一个默认；`POST /default` 在事务内先清旧默认再设置新默认。
@@ -12,14 +12,14 @@
   1. 会话级 `LLM_*`（插件 `session.model` 写入的会话存储，保持既有逻辑）；
   2. 数据库 `is_default=true` 的服务商；
   3. 网关环境变量 `LLM_*`（回落）。
-- 未配置任何默认模型时，助手首轮会提示到设置页配置，或设置环境变量 `LLM_*`。
-- `GET /api/llm/status` 返回 `source: "db" | "env" | "none"`，供 Onboarding 判断；环境变量来源时只返回 `hasApiKey`/`hasAuthToken`，绝不返回 Key 明文。
+- 未配置任何默认模型时，助手首轮会提示配置模型（v0.2.94 起提示改由部署配置 `LLM_*` 或 llm 插件提供，不再引导到设置页）。
+- `GET /api/llm/status`（v0.2.94 已移除）曾返回 `source: "db" | "env" | "none"`，供 Onboarding 判断；环境变量来源时只返回 `hasApiKey`/`hasAuthToken`，绝不返回 Key 明文。
 
-## API（均需 Web 登录，未登录 401）
+## API（均需 Web 登录，未登录 401；v0.2.94 已移除，仅作历史记录）
 
 响应遵循 `docs/http-api-standard.md`：`{ "ok": true, "data": ... }`；错误为 `{ "error": true, "message": "..." }`（连通性测试 `/test` 例外，直接返回探测结果对象）。
 
-| 方法与路径 | 说明 |
+| 方法与路径（均已于 v0.2.94 移除，仅作历史记录） | 说明 |
 |---|---|
 | `GET /api/llm/providers` | 列表。字段：`id`、`name`、`protocol`、`baseUrl`、`model`、`isDefault`、`hasApiKey`、`hasAuthToken`、`createdAt`、`updatedAt`；**不返回 apiKey/authToken**。 |
 | `GET /api/llm/providers/{id}` | 单个服务商（同上公开字段）。 |
@@ -28,9 +28,9 @@
 | `DELETE /api/llm/providers/{id}` | 删除。默认服务商拒绝删除（`400`），需先把其它服务商设为默认。 |
 | `POST /api/llm/providers/{id}/default` | 设为默认；事务内取消旧默认。非 cursor 必须已配置 `apiKey` 或 `authToken`。 |
 | `POST /api/llm/providers/{id}/test` | 连通性测试（约 8s 超时）：OpenAI 兼容 `GET {baseUrl}/v1/models`（`Authorization: Bearer <key>`）；Anthropic `GET {baseUrl}/v1/models`（`x-api-key` + `anthropic-version: 2023-06-01`）；`cursor` / realtime 返回明确的「暂不支持自动探测」说明。直接返回 `{ok,status,latencyMs,message}`（不套 `ok/data` 信封，便于直接判断探测结果），错误信息已脱敏并截断。 |
-| `GET /api/llm/status` | `{configured, source, provider{...公开字段}, count, encryption{enabled, keyVersion, plaintextCompatible}}`；`encryption` 只描述主密钥配置形态（不含密钥/密文），不返回 Key。 |
+| `GET /api/llm/status` | （v0.2.94 已移除）曾返回 `{configured, source, provider{...公开字段}, count, encryption{enabled, keyVersion, plaintextCompatible}}`；`encryption` 只描述主密钥配置形态（不含密钥/密文），不返回 Key。 |
 
-## 示例
+## 示例（历史接口，v0.2.94 已移除）
 
 ```bash
 # 创建（不设为默认）
@@ -45,9 +45,9 @@ curl -sS -X POST http://127.0.0.1:8765/api/llm/providers/<id>/default -b "ws_aut
 curl -sS -X POST http://127.0.0.1:8765/api/llm/providers/<id>/test -b "ws_auth=$TOKEN"
 ```
 
-## Web 设置页
+## Web 设置页（v0.2.94 已移除，仅作历史记录）
 
-登录后打开任意助手的「助手设置」→「模型」页签：
+（历史）当时登录后打开任意助手的「助手设置」→「模型」页签：
 
 1. 顶部状态卡显示当前生效来源（数据库默认 / 环境变量 `LLM_*` / 未配置）与一行加密状态（「密钥已加密存储（AES-256-GCM · 主密钥版本 v1）」或「未配置主密钥，密钥以明文兼容模式存储」警告）；数据库默认修改后立即生效，无需重启网关。
 2. 列表展示名称、协议、模型、Base URL、默认标记与密钥状态（仅「已保存/未设置」，不显示 Key）。
@@ -59,7 +59,7 @@ curl -sS -X POST http://127.0.0.1:8765/api/llm/providers/<id>/test -b "ws_auth=$
 
 - **密钥只存服务端**：`api_key` / `auth_token` 只用于 kernel → runtime 的模型调用；HTTP 响应、状态接口、列表接口、错误信息和日志均不输出明文，只给 `hasApiKey` / `hasAuthToken`。
 - **静态加密已实现（v0.2.3+）**：配置 `AUTOBOT_SECRET_KEY`（32 字节主密钥）后，`api_key` / `auth_token` 以 AES-256-GCM 密文（`enc:v1:...`）存储、读取时透明解密；支持多版本密钥轮换与 `cmd/llm-secrets-migrate` 回填/回滚，详见 [llm-providers-secrets.md](llm-providers-secrets.md)。
-- 未配置 `AUTOBOT_SECRET_KEY` 时为明文兼容模式（仅建议本地开发），`/api/llm/status` 的 `encryption.plaintextCompatible=true` 且 Web 模型设置状态卡会给出警告；生产环境请配置主密钥并限制 DB 账号与备份访问。
+- 未配置 `AUTOBOT_SECRET_KEY` 时曾为明文兼容模式（仅建议本地开发）：v0.2.94 前 `/api/llm/status` 的 `encryption.plaintextCompatible=true` 且 Web 模型设置状态卡会给出警告（该接口与状态卡已随模型设置页移除）；生产环境请配置主密钥并限制 DB 账号与备份访问。
 - 连通性测试错误只返回状态码/截断后的消息，并对可能出现的 key/token 文本做 `[redacted]` 替换。
 - 建议在对外部署时通过 HTTPS、限制 `/api/llm/*` 的访问来源（平台已按 Web 登录鉴权），并定期轮换 Key。
 - 默认服务商删除被拒绝，避免无默认模型导致会话失败；如需清空默认，请先切换默认或直接维护数据库（运维操作）。
