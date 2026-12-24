@@ -1,6 +1,6 @@
 {
   "name": "@auto-ai/plugin-contract",
-  "version": "0.2.94",
+  "version": "0.2.95",
   "private": true,
   "type": "module",
   "exports": {

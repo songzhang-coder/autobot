@@ -136,10 +136,19 @@ type ApiEnvelope = {
  */
 const API_ERROR_HINTS: Record<string, string> = {
   unauthenticated: '登录已过期或未登录，请重新登录后重试。',
+  unauthorized: '登录已过期或未登录，请重新登录后重试。',
   forbidden: '当前账号没有权限执行该操作，请确认登录账号或联系管理员。',
   'session not found': '会话不存在，或不属于当前登录账号；请刷新页面后重试。',
+  'not found': '接口或资源不存在（HTTP 404）：请刷新页面后重试；若仍失败请确认网关版本与页面版本一致。',
   'method not allowed': '接口不支持该请求方法，请刷新页面或确认网关版本与页面一致。',
-    'runtime token required': '缺少本机 runtime 令牌，请回到「添加本机」重新生成安装命令。',
+  // 工作环境（/api/runtime/devices*）的管理服务或存储未就绪时，后端会直接回英文原文。
+  'runtime manager is required':
+    '工作环境服务尚未就绪：请确认网关已正常启动并能连接数据库后重试；若持续失败请查看网关日志。',
+  'user device store unavailable':
+    '工作环境存储不可用：请确认网关已正常启动并能连接数据库后重试；若持续失败请查看网关日志。',
+  'sshuser is required': '添加 SSH 主机时缺少登录用户名：请填写 SSH 用户名（如 zhangsan）后重试。',
+  'deviceid is required': '缺少设备 ID：请刷新「工作环境」列表后重试。',
+  'runtime token required': '缺少本机 runtime 令牌，请回到「添加本机」重新生成安装命令。',
   'invalid runtime token': '本机 runtime 令牌无效或已过期，请回到「添加本机」重新生成安装命令。',
   // 会话已建但还没连到执行端：README/FAQ 里叫「添加本机」，这里直接指过去。
   'session is not attached':

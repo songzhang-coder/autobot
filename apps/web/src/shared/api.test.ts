@@ -36,6 +36,39 @@ describe('shared api error messages', () => {
     expect(invalidToken).toContain('登录')
   })
 
+    // P98-A：「添加本机 / 添加 SSH 主机」等 /api/runtime/devices* 接口实际会回这些英文原文，
+  // 之前未命中映射会原样显示给用户（如「添加本机失败：unauthorized」「…runtime manager is required」）。
+  it('maps runtime device endpoint raw errors to Chinese next steps', () => {
+    const unauthorized = apiErrorMessage(new Response('', { status: 401 }), {
+      error: true,
+      message: 'unauthorized',
+    })
+    expect(unauthorized).toContain('登录')
+    expect(unauthorized).not.toContain('unauthorized')
+    const manager = apiErrorMessage(new Response('', { status: 500 }), {
+      error: true,
+      message: 'runtime manager is required',
+    })
+    expect(manager).toContain('工作环境')
+    expect(manager).toContain('网关')
+    expect(manager).not.toContain('runtime manager is required')
+    const store = apiErrorMessage(new Response('', { status: 500 }), {
+      error: true,
+      message: 'user device store unavailable',
+    })
+    expect(store).toContain('工作环境')
+    expect(store).toContain('网关')
+    const sshUser = apiErrorMessage(new Response('', { status: 400 }), {
+      error: true,
+      message: 'sshUser is required',
+    })
+    expect(sshUser).toContain('SSH 用户名')
+    expect(sshUser).not.toContain('sshUser is required')
+    const notFound = apiErrorMessage(new Response('', { status: 404 }), { error: true, message: 'not found' })
+    expect(notFound).toContain('不存在')
+    expect(notFound).not.toBe('not found')
+  })
+
   it('keeps server-provided messages unchanged when already readable', () => {
     const res = new Response('', { status: 400 })
     expect(apiErrorMessage(res, { error: true, message: '请输入工作环境名称' })).toBe('请输入工作环境名称')

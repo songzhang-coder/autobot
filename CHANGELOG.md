@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.95] - 2026-12-24
+
+Usability and structure batch: Web API error mapping now turns raw English errors returned by the workspace (`/api/runtime/devices*`) endpoints into actionable Chinese next steps, and `internal/install/install.go` was split with a systemd-unit sibling while its declaration set stayed unchanged.
+
+### Usability
+
+- `API_ERROR_HINTS` (`apps/web/src/shared/api.ts`, +10 −1) adds mappings for raw English errors the gateway returns from `/api/runtime/devices*` (keys matched case-insensitively via `raw.toLowerCase()`): `unauthorized` → 登录已过期或未登录，请重新登录后重试。; `runtime manager is required` → 工作环境服务尚未就绪：请确认网关已正常启动并能连接数据库后重试；若持续失败请查看网关日志。; `user device store unavailable` → 工作环境存储不可用：请确认网关已正常启动并能连接数据库后重试；若持续失败请查看网关日志。; `sshUser is required` → 添加 SSH 主机时缺少登录用户名：请填写 SSH 用户名（如 zhangsan）后重试。; `deviceId is required` → 缺少设备 ID：请刷新「工作环境」列表后重试。; `not found` → 接口或资源不存在（HTTP 404）：请刷新页面后重试；若仍失败请确认网关版本与页面版本一致。 Also fixed a mis-indented existing `runtime token required` entry (behavior unchanged).
+- Test: `apps/web/src/shared/api.test.ts` new case "maps runtime device endpoint raw errors to Chinese next steps" (33 lines, 5 messages; red 6 pass / 1 fail before the mapping → green 7 pass / 0 fail / 38 expect).
+
+### Changed
+
+- Structure: `apps/server/internal/install/install.go` split 460 → 326 lines; new `apps/server/internal/install/install_unit.go` (142 lines) holds `//go:embed env.example`, `SystemUnitPath`, `UnitPath`, `Port`, `EnvFile`, `defaultHTTPOrigin`, `detectGatewayHost`, `outboundIP`, `UnitFile`, `lowPortHint`. Package top-level declaration set identical before/after (23 identifiers; no behavior change).
+- Version bumps to 0.2.95 across the 22 pinned files, `pubspec.yaml` `0.2.95+89`, docs (README zh/en latest line, `docs/quickstart*.md`, `docs/self-hosting*.md`, `docs/demo.md`, `docs/roadmap.md`) and issue template; removal notes keep their historical `v0.2.94` reference.
+
+### Tests
+
+- Go: `go test ./internal/install/` ok (0.040s); `gofmt -l internal/install/` clean; `go vet ./internal/install/` clean.
+- Full gates (Go 46 packages, Web bun / tsc / build:web, bash -n, YAML, pins 17, links): see the batch report.
+
 ## [0.2.94] - 2026-12-24
 
 Removal batch (user decision): session archiving and the model-settings / LLM-config page are removed from the codebase (UI, routes, APIs, store writers, tests, docs), while the agent model resolution path stays read-only compatible with existing databases. Models are configured by deployment env (`LLM_*`) or the llm plugin.
