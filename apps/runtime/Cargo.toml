@@ -34,7 +34,7 @@ grep-searcher = "0.1"
 ignore = "0.4"
 jpeg-encoder = "0.6"
 openh264 = { version = "0.9", features = ["source"] }
-portable-pty = "0.8"
+portable-pty = "0.9"
 serde_json = "1"
 sha2 = "0.10"
 cpal = { version = "0.18", optional = true }
