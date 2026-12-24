@@ -2,8 +2,8 @@
 
 > **非法律意见声明**：本文件是工程侧对依赖清单的自动化汇总与初步分类，**不构成法律意见**，也不能替代针对具体分发方式（源码、二进制、镜像、移动端安装包）或司法辖区的专业法律意见。已完成工程合规自查结论，见文末「合规自查结论与分发义务」及仓库根 `NOTICE`；如有具体专利、出口或再分发疑问，请咨询专业律师。
 
-- 基线：`d549702554bbf90237f986097bfb51a8c4b14c87`（2026-12-21 P81 复核，基线 commit）：Go 12 项（6 直接 + 6 间接）、Cargo 直接依赖 26 行（锁文件 370 个包 / 341 个唯一包名）、Bun 直接依赖 14 行、Flutter 锁 60 条（hosted 56 + sdk 4）与当前 `apps/server/go.mod` / `apps/runtime/Cargo.lock` / `bun.lock` / `apps/mobile/pubspec.lock` 逐项比对一致（Bun：TypeScript 7.1.2、react-router-dom 7.18.8、`@types/react` 19.3.4、`@types/react-dom` 19.3.0；Go 与 Flutter 依赖无变化）。2026-12-20 P58 曾补入 Go 间接依赖 `testify`、`go.yaml.in/yaml/v3` 并更新 Cargo/Bun 版本（`apple-cf` 0.12.0、`cpal` 0.18.2、`screencapturekit` 12.0.2）。
-- 范围：`apps/runtime/Cargo.lock`（Rust）、`apps/server/go.mod` / `go.sum`（Go）、`apps/web/package.json` 与根 `package.json` / `bun.lock`（Bun/JS）、`apps/mobile/pubspec.yaml` / `pubspec.lock`（Flutter 移动端）；Rust 侧包含内嵌源码 `apps/runtime/third_party/termios`（`termios 0.2.2`，MIT，经 Cargo `[patch.crates-io]` 供 `portable-pty → serial-unix` 使用，已计入 370 个 Cargo 包，原 `LICENSE` 随源码保留并在根 `NOTICE` 署名）。
+- 基线：`a0fec62af384fcf4f62d29cb7ccaff33ddbdfc23`（2026-12-25 P102 复核，基线 commit）：Go 12 项（6 直接 + 6 间接）、Cargo 直接依赖 26 行（锁文件 373 个包 / 338 个唯一包名）、Bun 直接依赖 14 行、Flutter 锁 60 条（hosted 56 + sdk 4）与当前 `apps/server/go.mod` / `apps/runtime/Cargo.lock` / `bun.lock` / `apps/mobile/pubspec.lock` 逐项比对一致（Bun：TypeScript 7.1.2、react-router-dom 7.18.8、`@types/react` 19.3.4、`@types/react-dom` 19.3.0；Go 与 Flutter 依赖无变化）。2026-12-20 P58 曾补入 Go 间接依赖 `testify`、`go.yaml.in/yaml/v3` 并更新 Cargo/Bun 版本（`apple-cf` 0.12.0、`cpal` 0.18.2、`screencapturekit` 12.0.2）。
+- 范围：`apps/runtime/Cargo.lock`（Rust）、`apps/server/go.mod` / `go.sum`（Go）、`apps/web/package.json` 与根 `package.json` / `bun.lock`（Bun/JS）、`apps/mobile/pubspec.yaml` / `pubspec.lock`（Flutter 移动端）；Rust 侧包含内嵌源码 `apps/runtime/third_party/termios`（`termios 0.2.2`，MIT，经 Cargo `[patch.crates-io]` 覆盖 crates.io 版本；当前 `portable-pty 0.9.0` 使用 `serial2`，该 patch 在 `Cargo.lock` 中记为 `[[patch.unused]]`、未进入依赖图（不计入 373 个 Cargo 包），原 `LICENSE` 随源码保留并在根 `NOTICE` 署名）。
 - 不在本表范围：构建机工具链与 SDK 本身（Go/Bun/Rust/Flutter SDK/Android SDK/Gradle 等；Flutter SDK/引擎声明见 Flutter 章节提示）、用户自行安装的 Cursor CLI 等专有二进制。
 - 本文件只保留汇总结论；自动生成的逐包全文（HTML/CSV）体积较大，不提交到仓库，按 [README.md](README.md) 的命令在本地重现。
 
@@ -11,24 +11,24 @@
 
 | 生态 | 清单位置 | 包数 | 许可结论 |
 |---|---|---:|---|
-| Rust（runtime） | `apps/runtime/Cargo.lock` | 370（含本项目 `autoai-runtime` 1 个） | 其余 369 个全部为宽松许可（MIT / Apache-2.0 / BSD / ISC / Zlib / Unlicense / Unicode-3.0 / CDLA-Permissive-2.0）；无 GPL / AGPL / SSPL。`r-efi` 提供 `MIT OR Apache-2.0 OR LGPL-2.1-or-later` 三选一，可按非 LGPL 分支使用。`openh264` / `openh264-sys2` 为 BSD-2-Clause，产物已静态包含从源码编译的 OpenH264；H.264/AVC 专利不随 BSD 授予，专利/分发结论见「合规自查结论与分发义务」。`jpeg-encoder` 含 IJG 条款需保留致谢（已入 `NOTICE`）。 |
+| Rust（runtime） | `apps/runtime/Cargo.lock` | 373（含本项目 `autoai-runtime` 1 个） | 其余 372 个全部为宽松许可（MIT / Apache-2.0 / BSD / ISC / Zlib / Unlicense / Unicode-3.0 / CDLA-Permissive-2.0）；无 GPL / AGPL / SSPL。`r-efi` 提供 `MIT OR Apache-2.0 OR LGPL-2.1-or-later` 三选一，可按非 LGPL 分支使用。`openh264` / `openh264-sys2` 为 BSD-2-Clause，产物已静态包含从源码编译的 OpenH264；H.264/AVC 专利不随 BSD 授予，专利/分发结论见「合规自查结论与分发义务」。`jpeg-encoder` 含 IJG 条款需保留致谢（已入 `NOTICE`）。 |
 | Go（网关） | `apps/server/go.mod` | 6 直接 + 6 间接 | 全部宽松：BSD-3-Clause / BSD-2-Clause / MIT / Apache-2.0，无 copyleft。 |
 | Web / Bun | 根 `package.json`、`apps/web/package.json`、`bun.lock` | 直接依赖 14（含工作区根 devDependencies）；本地安装树 111 个包 | 全部为 MIT / ISC / Apache-2.0 / BSD-3-Clause / CC-BY-4.0；无 GPL / AGPL。`@vscode/codicons` 与 `caniuse-lite` 为 CC-BY-4.0，**需保留署名**（已写入仓库根 `NOTICE`）。 |
 | Flutter 移动端 | `apps/mobile/pubspec.yaml` / `pubspec.lock` | 60 条：hosted 包 56 + SDK 包 4 | 56 个 hosted 包全部宽松：BSD-3-Clause 50 / MIT 3 / Apache-2.0 3；无 MPL/LGPL/GPL 等限制性许可、无未知许可。SDK 包来自 Flutter SDK（`source: sdk`）；发布 APK/IPA 仍需保留 Flutter 引擎/SDK 与构建工具（Android NDK/Gradle/AGP/Kotlin）的声明。 |
 
 ## Rust（`apps/runtime`）
 
-统计命令：`cargo metadata --manifest-path apps/runtime/Cargo.toml --format-version 1 --locked --all-features`（覆盖 `Cargo.lock` 全部 370 个包；`--all-features` 包含 `headless` / `x11` / `audio` 与各目标平台可选依赖）。
+统计命令：`cargo metadata --manifest-path apps/runtime/Cargo.toml --format-version 1 --locked --all-features`（覆盖 `Cargo.lock` 全部 373 个包；`--all-features` 包含 `headless` / `x11` / `audio` 与各目标平台可选依赖）。
 
-内嵌源码说明：`termios 0.2.2`（MIT，Copyright (c) 2015 David Cuddeback）来自 `apps/runtime/third_party/termios`（上游 `dcuddeback/termios-rs`），通过 `[patch.crates-io]` 覆盖 crates.io 版本以兼容 Android；其 `LICENSE` 随源码保留，根 `NOTICE` 已加入署名。该包在上表 370 个 Cargo 包与 369 个外部包中按 `MIT` 计 1 个。
+内嵌源码说明：`termios 0.2.2`（MIT，Copyright (c) 2015 David Cuddeback）来自 `apps/runtime/third_party/termios`（上游 `dcuddeback/termios-rs`），通过 `[patch.crates-io]` 覆盖 crates.io 版本以兼容 Android；其 `LICENSE` 随源码保留，根 `NOTICE` 已加入署名。该 patch 当前未进入依赖图（`Cargo.lock` 记为 `[[patch.unused]]`），不计入上表 373 个 Cargo 包与 372 个外部包。
 
-### 许可证表达式分布（369 个外部包）
+### 许可证表达式分布（372 个外部包）
 
 | 许可证表达式（SPDX） | 包数 |
 |---|---:|
-| `MIT OR Apache-2.0` | 205 |
-| `MIT` | 37 |
-| `Apache-2.0 OR MIT` | 34 |
+| `MIT OR Apache-2.0` | 212 |
+| `Apache-2.0 OR MIT` | 35 |
+| `MIT` | 31 |
 | `Unicode-3.0` | 18 |
 | `MIT/Apache-2.0` | 16 |
 | `Unlicense OR MIT` | 9 |
@@ -55,15 +55,16 @@
 | `BSD-2-Clause OR MIT OR Apache-2.0` | 1 |
 | `Apache-2.0 AND ISC` | 1 |
 | `Apache-2.0 OR ISC OR MIT` | 1 |
+| `BSD-2-Clause OR Apache-2.0` | 1 |
 | `(MIT OR Apache-2.0) AND Unicode-3.0` | 1 |
 | `Zlib` | 1 |
 
-### 直接依赖（`Cargo.toml` 声明的 25 个依赖；`windows` 在锁文件中同时存在两个版本）
+### 直接依赖（`Cargo.toml` 声明的 25 个依赖；`windows` 在锁文件中同时存在两个版本；`base64`、`sha2` 亦各有两个版本，直连版本见下表）
 
 | 包 | 版本 | 许可证 |
 |---|---|---|
 | `apple-cf` | 0.12.0 | MIT OR Apache-2.0 |
-| `base64` | 0.22.1 | MIT OR Apache-2.0 |
+| `base64` | 0.23.1（锁中另有传递依赖 0.22.1） | MIT OR Apache-2.0 |
 | `bytes` | 1.12.2 | MIT |
 | `cpal` | 0.18.2 | Apache-2.0 |
 | `futures-util` | 0.3.34 | MIT OR Apache-2.0 |
@@ -75,11 +76,11 @@
 | `libc` | 0.2.191 | MIT OR Apache-2.0 |
 | `openh264` | 0.9.10 | BSD-2-Clause |
 | `png` | 0.17.16 | MIT OR Apache-2.0 |
-| `portable-pty` | 0.8.1 | MIT |
-| `rustls` | 0.23.46 | Apache-2.0 OR ISC OR MIT |
+| `portable-pty` | 0.9.0 | MIT |
+| `rustls` | 0.23.49 | Apache-2.0 OR ISC OR MIT |
 | `screencapturekit` | 12.0.2 | MIT OR Apache-2.0 |
 | `serde_json` | 1.0.157 | MIT OR Apache-2.0 |
-| `sha2` | 0.10.9 | MIT OR Apache-2.0 |
+| `sha2` | 0.11.3（锁中另有传递依赖 0.10.9） | MIT OR Apache-2.0 |
 | `tokio` | 1.54.1 | MIT |
 | `tokio-tungstenite` | 0.26.2 | MIT |
 | `tokio-util` | 0.7.20 | MIT |
