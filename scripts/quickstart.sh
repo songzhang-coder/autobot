@@ -26,6 +26,7 @@ cd "$ROOT"
 DRY_RUN=0
 NO_RUNTIME=0
 FORCE_BUILD=0
+RUNTIME_SKIPPED=0
 PG_DATA="${AUTOBOT_PG_DATA:-$HOME/.autobot-dev-pg}"
 PG_PORT="${AUTOBOT_PG_PORT:-55432}"
 PG_RUN_DIR="${AUTOBOT_PG_RUN_DIR:-$HOME/.autobot-dev-pg-run}"
@@ -50,6 +51,8 @@ usage() {
   - 本脚本只管理自己启动的本地开发 PostgreSQL 与网关；不会停止或修改系统上其它服务。
   - .env 已存在时不会覆盖；已有可连接的 DATABASE_URL 时会复用该 PostgreSQL。
   - 本地登录仅用于本机开发，不要在对外服务上开启 WS_LOCAL_LOGIN。
+  - 没有 cargo 时不会直接失败：自动跳过 autoai-runtime 构建，并打印从 GitHub Release
+    下载预编译 runtime（二进制 + 同名 .json）与 SHA256 校验命令。
 EOF
 }
 
@@ -89,6 +92,51 @@ need_cmd() {
   if ! command -v "$cmd" >/dev/null 2>&1; then
     die "缺少依赖 '$cmd'。$hint"
   fi
+}
+
+# 打印预编译 runtime 的两文件下载 + SHA256 校验命令（无 cargo / --no-runtime 时使用）。
+# 资产命名与 docs/runtime-host.md、README「从 Release 直接下载」保持一致：
+#   autoai-runtime-<os>-<arch>[.exe] 与同名 .json（期望 sha256 取 .json 的 sha256 字段）。
+print_runtime_download_hint() {
+  local os="$1" arch="$2" art_dir="$3"
+  local file="autoai-runtime-${os}-${arch}"
+  if [ "$os" = "windows" ]; then file="${file}.exe"; fi
+  # 版本取 package.json（与网关同版本，alpha 预发布不能用 releases/latest，它只指向正式版）；
+  # 读不到时退回 releases/latest。
+  local ver base
+  ver="$(sed -n 's/^[[:space:]]*"version": *"\([^"]*\)".*/\1/p' "$ROOT/package.json" 2>/dev/null | head -n 1)"
+  if [ -n "$ver" ]; then
+    base="https://github.com/songzhang-coder/autobot/releases/download/v${ver}"
+  else
+    base="https://github.com/songzhang-coder/autobot/releases/latest/download"
+  fi
+  # 实测该版本的 runtime 资产是否存在：alpha 预发布 Release 目前只带 server/web，
+  # 直接打印链接会变成 404，所以这里先 HEAD 一次（离线/超时按 000 处理，仅用于提示）。
+  local asset_status="000"
+  if command -v curl >/dev/null 2>&1; then
+    asset_status="$(curl -sIL -o /dev/null -w '%{http_code}' --max-time 5 "$base/$file.json" 2>/dev/null || true)"
+    if [ -z "$asset_status" ]; then asset_status="000"; fi
+  fi
+  say ""
+  if [ "$asset_status" = "200" ]; then
+    say "可选：从 GitHub Releases 下载与当前网关同版本的预编译 runtime（两文件都要下，放到制品目录后「添加本机」即可用；已实测链接可用）"
+  else
+    say "可选：从 GitHub Releases 下载与当前网关同版本的预编译 runtime（两文件 + SHA256 校验；下面链接在该版本返回 HTTP $asset_status）"
+  fi
+  say "  mkdir -p \"$art_dir\" && cd \"$art_dir\""
+  say "  curl -fsSLO \"$base/$file\""
+  say "  curl -fsSLO \"$base/$file.json\""
+  say "  exp=\$(sed -n 's/.*\"sha256\" *: *\"\\([0-9a-f]*\\)\".*/\\1/p' \"$file.json\")"
+  say "  got=\$(sha256sum \"$file\" | awk '{print \$1}')   # macOS 用 shasum -a 256 \"$file\""
+  say "  [ \"\$exp\" = \"\$got\" ] && echo 'SHA256 OK' || echo 'SHA256 MISMATCH'"
+  say "  chmod +x \"$file\"   # Windows 无需 chmod"
+  if [ "$asset_status" != "200" ]; then
+    say "注意：实测该版本 Release 未附带 runtime 资产（HTTP $asset_status），上面两条 curl 可能 404。这时可以："
+    say "  - 安装 Rust 1.96+（https://rustup.rs）后重跑本脚本，本机编译 runtime；或"
+    say "  - 先加 --no-runtime 跑起网关，在「添加环境」里用另一台机器的 runtime / SSH 环境；或"
+    say "  - 在 https://github.com/songzhang-coder/autobot/releases 里选带 runtime 资产的版本。"
+  fi
+  say "注意：没有 runtime 时「添加本机」会返回 404，无法新建会话；离线环境请从 Release 资产页手动下载上述两个文件。"
 }
 
 step "1/7 检查依赖"
@@ -234,36 +282,46 @@ else
   say "已存在 dist/server/agent-go，跳过 build:server（可用 --force-build 强制）"
 fi
 
+# 平台与制品目录：无论是否跳过构建都算出来，收尾提示要用到制品目录。
+OS_NAME="$(uname -s | tr '[:upper:]' '[:lower:]')"
+case "$OS_NAME" in
+  darwin) OS_NAME=darwin ;;
+  linux) OS_NAME=linux ;;
+  mingw*|msys*|cygwin*) OS_NAME=windows ;;
+  *) die "不支持的平台: $OS_NAME" ;;
+esac
+ARCH_NAME="$(uname -m)"
+case "$ARCH_NAME" in
+  x86_64|amd64) ARCH_NAME=x64 ;;
+  arm64|aarch64) ARCH_NAME=arm64 ;;
+  *) die "不支持的架构: $ARCH_NAME" ;;
+esac
+ART_DIR="$(read_env_value WS_AGENTS_ROOT)"
+ART_DIR="${ART_DIR:-./.ws-agents}/runtime-artifacts"
+case "$ART_DIR" in
+  /*) ;;
+  *) ART_DIR="$ROOT/${ART_DIR#./}" ;;
+esac
+ARTIFACT="$ART_DIR/autoai-runtime-${OS_NAME}-${ARCH_NAME}"
+if [ "$OS_NAME" = "windows" ]; then ARTIFACT="${ARTIFACT}.exe"; fi
+
 if [ "$NO_RUNTIME" = "1" ]; then
+  RUNTIME_SKIPPED=1
   say "已指定 --no-runtime，跳过 autoai-runtime 制品构建"
+  print_runtime_download_hint "$OS_NAME" "$ARCH_NAME" "$ART_DIR"
 else
-  OS_NAME="$(uname -s | tr '[:upper:]' '[:lower:]')"
-  case "$OS_NAME" in
-    darwin) OS_NAME=darwin ;;
-    linux) OS_NAME=linux ;;
-    mingw*|msys*|cygwin*) OS_NAME=windows ;;
-    *) die "不支持的平台: $OS_NAME" ;;
-  esac
-  ARCH_NAME="$(uname -m)"
-  case "$ARCH_NAME" in
-    x86_64|amd64) ARCH_NAME=x64 ;;
-    arm64|aarch64) ARCH_NAME=arm64 ;;
-    *) die "不支持的架构: $ARCH_NAME" ;;
-  esac
-  ART_DIR="$(read_env_value WS_AGENTS_ROOT)"
-  ART_DIR="${ART_DIR:-./.ws-agents}/runtime-artifacts"
-  case "$ART_DIR" in
-    /*) ;;
-    *) ART_DIR="$ROOT/${ART_DIR#./}" ;;
-  esac
-  ARTIFACT="$ART_DIR/autoai-runtime-${OS_NAME}-${ARCH_NAME}"
-  if [ "$OS_NAME" = "windows" ]; then ARTIFACT="${ARTIFACT}.exe"; fi
   if [ "$FORCE_BUILD" = "1" ] || [ ! -f "$ARTIFACT" ]; then
     if ! command -v cargo >/dev/null 2>&1; then
-      die "构建 autoai-runtime 需要 Rust 1.96+（cargo 不在 PATH）。请安装 Rust：https://rustup.rs ，或加 --no-runtime 跳过运行时制品构建（之后仍可在 UI 中添加远端/SSH 环境）"
+      if [ "$FORCE_BUILD" = "1" ]; then
+        die "已指定 --force-build，但构建 autoai-runtime 需要 Rust 1.96+（cargo 不在 PATH）。请安装 Rust：https://rustup.rs ，或改用 --no-runtime 跳过 runtime 构建（之后可从 Release 下载预编译 runtime）"
+      fi
+      RUNTIME_SKIPPED=1
+      say "未检测到 cargo：跳过 autoai-runtime 构建（网关与 Web 工作台不受影响）"
+      print_runtime_download_hint "$OS_NAME" "$ARCH_NAME" "$ART_DIR"
+    else
+      say "构建无头 runtime：bun run build:runtime（产物 $ARTIFACT）"
+      run_cmd bun run build:runtime
     fi
-    say "构建无头 runtime：bun run build:runtime（产物 $ARTIFACT）"
-    run_cmd bun run build:runtime
   else
     say "已存在 runtime 制品 $ARTIFACT，跳过 build:runtime（可用 --force-build 强制）"
   fi
@@ -354,6 +412,10 @@ say "1. 打开 http://127.0.0.1:${PORT}/ 并登录。"
 say "2. 配置模型：编辑 .env 中 LLM_PROVIDER / LLM_MODEL / LLM_BASE_URL / LLM_API_KEY（需自备 Key），然后重启网关："
 say "   $(if [ -f "$PID_FILE" ]; then echo "停止：kill -TERM \"\$(cat \"$PID_FILE\")\"；"; else echo "停止：结束对应 agent-go 进程；"; fi)再执行 ./scripts/quickstart.sh"
 say "3. 新建助手后，在「新建助手」弹窗或助手设置 →「插件设置」→「远控」→「添加环境」中按「添加本机」注册并上线 runtime，再新建会话。"
+if [ "$RUNTIME_SKIPPED" = "1" ]; then
+  say "   注意：本次未构建 autoai-runtime。请先从 Release 下载 autoai-runtime-${OS_NAME}-${ARCH_NAME}$([ "$OS_NAME" = "windows" ] && echo .exe) 与同名 .json，"
+  say "   放到 \"$ART_DIR\"，否则「添加本机」会返回 404。"
+fi
 if [ "$PG_MODE" = "local" ]; then
   say "4. 本地开发 PostgreSQL 数据目录：$PG_DATA（端口 $PG_PORT）；停止数据库可执行：pg_ctl -D \"$PG_DATA\" stop"
 fi

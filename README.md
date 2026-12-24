@@ -12,7 +12,7 @@
 
 <p align="center">简体中文 · <a href="README.en.md">English</a> · <a href="docs/quickstart.md">5 分钟上手</a> · <a href="docs/production.md">正式环境部署</a> · <a href="docs/roadmap.md">路线图</a> · <a href="docs/faq.md">FAQ</a> · <a href="docs/self-hosting.md">自托管</a></p>
 
-> **最新动态**：autobot v0.2.96 已发布（[Release v0.2.96](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.96)）
+> **最新动态**：autobot v0.2.97 已发布（[Release v0.2.97](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.97)）
 
 **autobot 是一组常驻的 bot（长期助手），不是「你问一句、它答一句」的一次性 agent。**
 
@@ -32,11 +32,11 @@
 
 - **常驻 bot 的运行底座**：Web 工作台 + Go 网关 + Rust 无头 runtime，`./scripts/quickstart.sh` 或 Docker 一条命令跑起来；bot 的会话、通道绑定与唤醒记录都在网关与 PostgreSQL 里（架构见 [docs/architecture.md](docs/architecture.md)）。
 - **浏览器即工作台**：多会话、插件页签、远程操作都在一个 Web UI 里，无需本地 IDE。
-- **多模型、可自带 Key**：OpenAI / Anthropic / Cursor / Realtime 等协议；环境变量或 UI 配置均可，改默认模型热生效。UI 里保存的 API Key 用 AES-256-GCM 加密落库、不再回显明文，可随时切换或删除默认服务商（删错时会提示先把另一个设为默认）。
+- **多模型、可自带 Key**：OpenAI / Anthropic / Cursor / Realtime 等协议；模型服务商由部署配置（`LLM_*` 环境变量）或 llm 插件（LLM Switch）提供（v0.2.94 起已移除模型设置页）。
 - **报错看得懂**：模型调用失败、输出为空、上下文超长、限流等中断会在对话里给出中文可读原因，而不是只显示 `model_error` 之类的原因码。
 - **Agent 真的能动手**：Go AgentLoop 内置工具、技能、远程 MCP；配「本机 / SSH 工作环境」后可远程执行与操作页面。
 - **数据自己掌握**：PostgreSQL + 本地文件，无遥测；登录支持 Google / 企业 OIDC / 本机开发登录。
-- **一条命令起步**：`./scripts/quickstart.sh` 检查依赖、起数据库、构建并后台启动网关；也可以从 [GitHub Releases](https://github.com/songzhang-coder/autobot/releases) 下载预编译产物（server / web / runtime + `SHA256SUMS.txt` 校验）直接启动，使用 Docker Compose，或直接拉取预构建镜像 `docker pull ghcr.io/songzhang-coder/autobot:latest`（`linux/amd64` + `linux/arm64`，镜像内置 runtime，开箱即可新建会话；见 [§4.6](docs/self-hosting.md#46-用预构建镜像部署ghcr)）。
+- **一条命令起步**：`./scripts/quickstart.sh` 检查依赖、起数据库、构建并后台启动网关；也可以从 [GitHub Releases](https://github.com/songzhang-coder/autobot/releases) 下载预编译产物（server / web / runtime + `SHA256SUMS.txt` 校验）直接启动，使用 Docker Compose（`docker compose -f docker-compose.ghcr.yml up -d` 直接拉取预构建镜像，或 `docker compose up --build` 本机构建；镜像 `ghcr.io/songzhang-coder/autobot`，`linux/amd64` + `linux/arm64`，内置 runtime，开箱即可新建会话；见 [§4.6](docs/self-hosting.md#46-用预构建镜像部署ghcr)）。
 - **开源可改**：MIT 许可，server / web / runtime / Flutter 客户端同仓，CI 覆盖 Go、Web、Rust 与 Flutter。
 
 > 第一次使用？直接看 **[5 分钟上手指南](docs/quickstart.md)**：起服务 → 配模型 → 添加本机 → 新建助手 → 发第一条消息。
@@ -53,7 +53,7 @@ cd autobot
 ./scripts/quickstart.sh
 ```
 
-脚本会检查依赖（bun / go / PostgreSQL）、初始化 `.env`（已存在则不覆盖）、启动由脚本管理的本地开发 PostgreSQL、按需构建 web / server / runtime、后台启动网关并打印访问地址、本地登录与模型配置步骤。先用 `--dry-run` 可以只看将执行的步骤；`--no-runtime` 可跳过 runtime 制品构建；`--help` 查看全部选项。脚本只管理自己启动的进程（PID 文件与日志在 `.autobot/`），不会停止或修改其它服务。
+脚本会检查依赖（bun / go / PostgreSQL）、初始化 `.env`（已存在则不覆盖）、启动由脚本管理的本地开发 PostgreSQL、按需构建 web / server / runtime、后台启动网关并打印访问地址、本地登录与模型配置步骤。先用 `--dry-run` 可以只看将执行的步骤；`--no-runtime` 可跳过 runtime 制品构建；`--help` 查看全部选项。脚本只管理自己启动的进程（PID 文件与日志在 `.autobot/`），不会停止或修改其它服务。只有需要「添加本机」时才必须准备 `autoai-runtime`：没有 Rust（cargo）时脚本**不会报错退出**，会自动跳过 runtime 构建并打印从 GitHub Release 下载 `autoai-runtime-<os>-<arch>` 与同名 `.json` 的校验命令（见[5 分钟上手](docs/quickstart.md#没有-rustcargo也能先跑)）。
 
 ### 手动安装（高级）
 
@@ -111,7 +111,7 @@ LLM_API_KEY=                 # 该服务的 API 密钥
 需要 Docker 与 Docker Compose v2。两种方式任选：
 
 ```bash
-# 方式一（推荐）：直接拉取 CI 发布好的镜像，不构建（默认稳定版 v0.2.96）
+# 方式一（推荐）：直接拉取 CI 发布好的镜像，不构建（默认稳定版 v0.2.97）
 docker compose -f docker-compose.ghcr.yml up -d
 # 覆盖镜像 tag（跟随最新发布或固定版本）
 AUTOBOT_VERSION=latest docker compose -f docker-compose.ghcr.yml up -d

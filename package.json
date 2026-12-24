@@ -1,6 +1,6 @@
 {
   "name": "@auto-ai/agent-workspace",
-  "version": "0.2.96",
+  "version": "0.2.97",
   "private": true,
   "description": "autobot agent workspace — Go gateway, skills, and web workbench.",
   "type": "module",

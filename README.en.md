@@ -12,7 +12,7 @@
 
 <p align="center"><a href="README.md">简体中文</a> · English · <a href="docs/quickstart.en.md">5-minute quickstart</a> · <a href="docs/production.en.md">Production deployment</a> · <a href="docs/roadmap.md">Roadmap</a> (中文) · <a href="docs/faq.md">FAQ</a> (中文) · <a href="docs/self-hosting.en.md">Self-hosting</a></p>
 
-> **Latest**: autobot v0.2.96 is out ([Release v0.2.96](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.96))
+> **Latest**: autobot v0.2.97 is out ([Release v0.2.97](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.97))
 
 **autobot is a set of resident bots (long-lived assistants), not a one-shot "ask once, get one answer" agent.**
 
@@ -32,11 +32,11 @@ Each bot has its own duty, primary and subtask models, workspace and session own
 
 - **The runtime under the resident bots**: Web workbench + Go gateway + Rust headless runtime, started in one command with `./scripts/quickstart.sh` or Docker; bot sessions, channel bindings and wake records all live in the gateway and PostgreSQL (see [docs/architecture.md](docs/architecture.md)).
 - **Browser as the workbench**: multi-session chat, plugin tabs and remote control in one Web UI — no local IDE required.
-- **Bring your own models**: OpenAI / Anthropic / Cursor / Realtime protocols; configure with env vars or the UI, and default-model changes apply without a restart. API keys saved in the UI are encrypted at rest with AES-256-GCM and never echoed back as plaintext; you can switch or delete the default provider, and deleting the wrong one gives an actionable hint instead of a raw error.
+- **Bring your own models**: OpenAI / Anthropic / Cursor / Realtime protocols; model providers are supplied by deployment config (`LLM_*` environment variables) or the llm plugin (LLM Switch); the model settings page was removed in v0.2.94.
 - **Understandable failures**: model errors, empty output, over-long context and rate limiting surface as readable explanations in the conversation instead of a bare `model_error` reason code.
 - **Agents that can actually act**: Go AgentLoop with built-in tools, skills and remote MCP; attach a local or SSH workspace to run commands and drive pages remotely.
 - **Your data stays yours**: PostgreSQL + local files, no telemetry; sign in with Google, enterprise OIDC, or local dev login.
-- **One command to start**: `./scripts/quickstart.sh` checks deps, starts the database, builds and launches the gateway; you can also download prebuilt artifacts (server / web / runtime + `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/songzhang-coder/autobot/releases), use Docker Compose, or pull the prebuilt image with `docker pull ghcr.io/songzhang-coder/autobot:latest` (`linux/amd64` + `linux/arm64`, runtime baked in, so sessions work out of the box; see [§4.6](docs/self-hosting.en.md#46-deploying-with-a-prebuilt-image-ghcr)).
+- **One command to start**: `./scripts/quickstart.sh` checks deps, starts the database, builds and launches the gateway; you can also download prebuilt artifacts (server / web / runtime + `SHA256SUMS.txt`) from [GitHub Releases](https://github.com/songzhang-coder/autobot/releases), use Docker Compose (`docker compose -f docker-compose.ghcr.yml up -d` pulls the prebuilt image, or `docker compose up --build` builds locally; image `ghcr.io/songzhang-coder/autobot`, `linux/amd64` + `linux/arm64`, runtime baked in, so sessions work out of the box; see [§4.6](docs/self-hosting.en.md#46-deploying-with-a-prebuilt-image-ghcr)).
 - **Open and hackable**: MIT licensed; server, web, runtime and Flutter client in one repo with CI for Go, web, Rust and Flutter.
 
 > New here? Start with the **[5-minute quickstart](docs/quickstart.en.md)**: start the service → configure a model → add your machine → create an assistant → send the first message.
@@ -68,7 +68,7 @@ cd autobot
 ./scripts/quickstart.sh
 ```
 
-The script checks dependencies (bun / go / PostgreSQL), creates `.env` (existing files are kept), starts a script-managed local dev PostgreSQL, builds what is missing, starts the gateway in the background, and prints the URL, local login and model setup steps. Use `--dry-run` to preview actions, `--no-runtime` to skip the runtime artifact build, or `--help` for all options. It only manages the processes it starts (PID/log under `.autobot/`).
+The script checks dependencies (bun / go / PostgreSQL), creates `.env` (existing files are kept), starts a script-managed local dev PostgreSQL, builds what is missing, starts the gateway in the background, and prints the URL, local login and model setup steps. Use `--dry-run` to preview actions, `--no-runtime` to skip the runtime artifact build, or `--help` for all options. It only manages the processes it starts (PID/log under `.autobot/`). A runtime (`autoai-runtime`) is only required for "Add this machine": without Rust (cargo) the script **does not fail** — it skips the runtime build and prints the two-file download + SHA256 verification commands for the prebuilt runtime from GitHub Releases (see the [5-minute quickstart](docs/quickstart.en.md#no-rust-cargo-you-can-still-start)).
 
 ### Manual setup (advanced)
 
@@ -132,7 +132,7 @@ The related files are in `images/kylin-desktop/`. If you do not build any cloud 
 Requires Docker and Docker Compose v2. Pick either path:
 
 ```bash
-# Path 1 (recommended): pull the CI-published image, no build (defaults to stable v0.2.96)
+# Path 1 (recommended): pull the CI-published image, no build (defaults to stable v0.2.97)
 docker compose -f docker-compose.ghcr.yml up -d
 # override the image tag (track latest or pin a version)
 AUTOBOT_VERSION=latest docker compose -f docker-compose.ghcr.yml up -d

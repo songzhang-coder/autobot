@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.97] - 2026-12-25
+
+Usability and maintenance batch: README's outdated model-settings blurb is corrected and points to the GHCR Compose entry, `scripts/quickstart.sh` now degrades gracefully without Rust/cargo (synced from the v2 line), and five Go dependencies are upgraded.
+
+### Usability
+
+- **README model-settings wording (P100-1)**: `README.md` / `README.en.md` no longer claim model providers can be configured in the UI (or that UI-saved keys are encrypted at rest) — the model settings page was removed in v0.2.94; providers are configured via `LLM_*` deployment env vars or the llm plugin (LLM Switch). The top "one command to start" bullet now points to `docker compose -f docker-compose.ghcr.yml up -d` (or `docker compose up --build`) instead of `docker pull …:latest`.
+- **Quickstart without Rust/cargo (P100-4)**: `scripts/quickstart.sh` synced from the v2 line — when `cargo` is missing it no longer dies; it skips the `autoai-runtime` build (gateway and web workbench still start), prints the two-file prebuilt runtime download + SHA256 verification commands (version from `package.json`), and reminds at the end where to place the artifact. `--force-build` without cargo still fails with an actionable message. `docs/quickstart.md` / `docs/quickstart.en.md` gained a "没有 Rust（cargo）也能先跑" / "No Rust (cargo)? You can still start" section, and `README*.md` the one-line pointer.
+
+### Dependencies
+
+- Go (`apps/server/go.mod` / `go.sum`): `github.com/google/go-cmp` 0.6.0 → 0.7.0, `github.com/kr/pretty` 0.3.0 → 0.3.1, `github.com/stretchr/objx` 0.5.3 → 0.9.0, `github.com/yuin/goldmark` 1.4.13 → 1.8.8, `golang.org/x/telemetry` 20261209 → 20261221 (with transitive `kr/text`, `rogpeppe/go-internal`, `golang.org/x/sys` recorded as indirect). `webrtc` (#99) remains untouched.
+
+### Changed
+
+- Version bumps to 0.2.97 across pinned files (`pubspec.yaml` `0.2.97+91`), docs (`README*.md` latest line, `docs/quickstart*.md`, `docs/self-hosting*.md`, `docs/demo.md`, `docs/roadmap.md`, `docs/launch.md`), compose files and issue template.
+
 ## [0.2.96] - 2026-12-25
 
 Release and maintenance batch: the GHCR Compose entry and launch docs are synced from the v2 line, historical model-settings leftovers and internal host paths are cleaned from public docs, `.github/dependabot.yml` is valid YAML again, and 10 Dependabot dependency PRs are merged.

@@ -27,13 +27,41 @@ cd autobot
 
 > 脚本只管理自己启动的进程（PID / 日志在 `.autobot/`），不会停止或修改其它服务。**不要**在共享机器上执行会停掉既有 runtime 的安装脚本。
 
+#### 没有 Rust（cargo）也能先跑
+
+`quickstart.sh` 在 PATH 里找不到 `cargo` 时**不会直接报错退出**：它会跳过 `autoai-runtime` 构建（网关与 Web 工作台照常起来），并打印从 GitHub Release 下载预编译 runtime 的两文件命令与 SHA256 校验命令。只有「添加本机」需要 runtime，所以先跑通网关、之后再补 runtime 也来得及。
+
+```bash
+# 网关与 Web 先跑起来（没有 cargo 时脚本会自己走到这一步）
+./scripts/quickstart.sh
+
+# 或显式跳过 runtime 构建
+./scripts/quickstart.sh --no-runtime
+
+# 稍后补 runtime：下载与当前网关同版本的两文件（版本取仓库 package.json 的 version）
+VER=$(sed -n 's/^[[:space:]]*"version": *"\([^"]*\)".*/\1/p' package.json | head -n 1)
+BASE="https://github.com/songzhang-coder/autobot/releases/download/v${VER}"
+mkdir -p .ws-agents/runtime-artifacts && cd .ws-agents/runtime-artifacts
+curl -fsSLO "${BASE}/autoai-runtime-linux-x64"
+curl -fsSLO "${BASE}/autoai-runtime-linux-x64.json"
+
+# 校验（macOS 用 shasum -a 256）
+exp=$(sed -n 's/.*"sha256" *: *"\([0-9a-f]*\)".*/\1/p' autoai-runtime-linux-x64.json)
+got=$(sha256sum autoai-runtime-linux-x64 | awk '{print $1}')
+[ "$exp" = "$got" ] && echo 'SHA256 OK'
+chmod +x autoai-runtime-linux-x64
+./autoai-runtime-linux-x64 --version   # 验证可执行
+```
+
+> 稳定版 Release 的资产含 5 平台 runtime（`linux-x64` / `linux-arm64` / `darwin-x64` / `darwin-arm64` / `windows-x64.exe`，各带 `.json` 清单；以 [Release 资产清单](https://github.com/songzhang-coder/autobot/releases) 为准）。若某次 Release 的 `curl` 返回 404，说明该次未附对应平台资产：此时安装 Rust 1.96+ 后重跑 `./scripts/quickstart.sh` 本机编译，或先 `--no-runtime` 在「添加环境」里用另一台机器 / SSH 环境。没有 runtime 时「添加本机」会 404，这是预期行为，不代表网关不可用。
+
 ### 方式 B：Docker Compose
 
 ```bash
 docker compose up --build
 ```
 
-已有预构建镜像时可不构建（默认稳定版 v0.2.96，`linux/amd64` + `linux/arm64`，镜像内置 runtime）：
+已有预构建镜像时可不构建（默认稳定版 v0.2.97，`linux/amd64` + `linux/arm64`，镜像内置 runtime）：
 
 ```bash
 docker compose -f docker-compose.ghcr.yml up -d
@@ -67,7 +95,7 @@ set -a && source .env && set +a
 不想本地编译时可从 [GitHub Releases](https://github.com/songzhang-coder/autobot/releases) 直接下载当前版本 `vX.Y.Z` 的产物：
 
 ```bash
-VER=0.2.96
+VER=0.2.97
 BASE="https://github.com/songzhang-coder/autobot/releases/download/v${VER}"
 curl -fL -O "${BASE}/SHA256SUMS.txt"
 curl -fL -O "${BASE}/autobot-server-linux-x64"

@@ -27,13 +27,42 @@ The script checks dependencies, creates `.env` (keeps an existing one), starts a
 
 > The script only manages the processes it starts (PID/log under `.autobot/`) and never stops other services. **Do not** run install scripts that restart an existing runtime on a shared machine.
 
+#### No Rust (cargo)? You can still start
+
+If `cargo` is not on `PATH`, `quickstart.sh` **does not fail**: it skips the `autoai-runtime` build (the gateway and web workbench still come up) and prints copy-paste commands to download the prebuilt runtime (binary + matching `.json`) from GitHub Releases together with the SHA256 check. Only "Add this machine" needs a runtime, so you can start the gateway first and add the runtime later.
+
+```bash
+# Start gateway + web first (the script takes this path automatically when cargo is missing)
+./scripts/quickstart.sh
+
+# Or skip the runtime build explicitly
+./scripts/quickstart.sh --no-runtime
+
+# Add the runtime later: download both files for the same version as the gateway
+# (version = "version" in the repo's package.json)
+VER=$(sed -n 's/^[[:space:]]*"version": *"\([^"]*\)".*/\1/p' package.json | head -n 1)
+BASE="https://github.com/songzhang-coder/autobot/releases/download/v${VER}"
+mkdir -p .ws-agents/runtime-artifacts && cd .ws-agents/runtime-artifacts
+curl -fsSLO "${BASE}/autoai-runtime-linux-x64"
+curl -fsSLO "${BASE}/autoai-runtime-linux-x64.json"
+
+# Verify (use `shasum -a 256` on macOS)
+exp=$(sed -n 's/.*"sha256" *: *"\([0-9a-f]*\)".*/\1/p' autoai-runtime-linux-x64.json)
+got=$(sha256sum autoai-runtime-linux-x64 | awk '{print $1}')
+[ "$exp" = "$got" ] && echo 'SHA256 OK'
+chmod +x autoai-runtime-linux-x64
+./autoai-runtime-linux-x64 --version   # smoke check
+```
+
+> Stable releases ship runtime assets for 5 platforms (`linux-x64` / `linux-arm64` / `darwin-x64` / `darwin-arm64` / `windows-x64.exe`, each with a `.json` manifest; the [Release asset list](https://github.com/songzhang-coder/autobot/releases) is authoritative). If the `curl` above returns 404 for a given release, that release did not attach the platform asset: install Rust 1.96+ and rerun `./scripts/quickstart.sh` to build locally, or start with `--no-runtime` and use a runtime from another machine / an SSH environment. Without a runtime, "Add this machine" returns 404 by design; the gateway itself is still usable.
+
 ### Option B: Docker Compose
 
 ```bash
 docker compose up --build
 ```
 
-If you already have the prebuilt image, skip the build (defaults to stable v0.2.96, `linux/amd64` + `linux/arm64`, runtime baked in):
+If you already have the prebuilt image, skip the build (defaults to stable v0.2.97, `linux/amd64` + `linux/arm64`, runtime baked in):
 
 ```bash
 docker compose -f docker-compose.ghcr.yml up -d
@@ -67,7 +96,7 @@ set -a && source .env && set +a
 If you do not want to build locally, download the artifacts for release `vX.Y.Z` from [GitHub Releases](https://github.com/songzhang-coder/autobot/releases):
 
 ```bash
-VER=0.2.96
+VER=0.2.97
 BASE="https://github.com/songzhang-coder/autobot/releases/download/v${VER}"
 curl -fL -O "${BASE}/SHA256SUMS.txt"
 curl -fL -O "${BASE}/autobot-server-linux-x64"
