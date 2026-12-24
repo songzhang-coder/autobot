@@ -2,8 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"strconv"
 	"strings"
 	"testing"
@@ -64,7 +62,7 @@ func TestBotsCRUD(t *testing.T) {
 	}
 }
 
-func TestBotLifeClaimAndArchive(t *testing.T) {
+func TestBotLifeClaimAndWakeBlocks(t *testing.T) {
 	s := NewFromDB(testdb.OpenDB(t))
 	ctx := context.Background()
 	user := "bot-life-" + strconv.FormatInt(time.Now().UnixNano(), 36)
@@ -177,16 +175,6 @@ func TestBotLifeClaimAndArchive(t *testing.T) {
 	if _, err := s.SetBotWake(ctx, user, bot.ID, due, "下一件"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ArchiveSession(ctx, user, sessionID); err != nil {
-		t.Fatal(err)
-	}
-	cleared, err := s.GetBot(ctx, user, bot.ID)
-	if err != nil || cleared.SessionID != "" || cleared.NextWakeAt != "" || cleared.WakeText != "" || cleared.WakeCron != "" {
-		t.Fatalf("archive life=%+v err=%v", cleared, err)
-	}
-	if _, err := s.GetBotBySession(ctx, user, sessionID); !errors.Is(err, sql.ErrNoRows) {
-		t.Fatalf("archived session still bound: %v", err)
-	}
 }
 
 func TestQuerySessionSummariesExcludesBotMain(t *testing.T) {
@@ -235,7 +223,7 @@ func TestQuerySessionSummariesExcludesBotMain(t *testing.T) {
 	}
 }
 
-func TestDeleteBotArchivesTaggedSessions(t *testing.T) {
+func TestDeleteBotDetachesTaggedSessions(t *testing.T) {
 	s := NewFromDB(testdb.OpenDB(t))
 	ctx := context.Background()
 	user := "bot-arch-" + strconv.FormatInt(time.Now().UnixNano(), 36)
@@ -279,10 +267,14 @@ func TestDeleteBotArchivesTaggedSessions(t *testing.T) {
 	if _, ok, err := s.DeleteBot(ctx, user, bot.ID); err != nil || !ok {
 		t.Fatalf("delete ok=%v err=%v", ok, err)
 	}
+	// 删除助手只解绑会话（清 sessions.bot_id），会话保留且可继续使用。
 	for _, sid := range []string{mainID, taggedID} {
 		got, err := s.LiveSessionID(ctx, user, sid)
-		if err == nil || got != "" {
+		if err != nil || got != sid {
 			t.Fatalf("live after delete session=%s id=%s err=%v", sid, got, err)
+		}
+		if bound, err := s.SessionBotID(ctx, user, sid); err != nil || bound != "" {
+			t.Fatalf("session %s still bound to bot=%q err=%v", sid, bound, err)
 		}
 	}
 }

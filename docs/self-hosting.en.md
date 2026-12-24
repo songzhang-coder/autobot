@@ -71,7 +71,7 @@
 | `LLM_API_KEY` | Model API key | `<api-key>` |
 | `LLM_AUTH_TOKEN` | Bearer token alternative to `LLM_API_KEY` | `<auth-token>` |
 
-> You can also configure providers in the UI at `/settings/models` (stored encrypted in the database). The DB default provider wins over `LLM_*` and hot-reloads without restarting the gateway. Keep env secrets only in the env file — never in command-line arguments or logs.
+> **Session archive and model settings removed (models are configured by deployment config)**: as of v0.2.94 the `/settings/models` page and the `/api/llm/*` management APIs are gone. Configure models with the `LLM_*` env vars above (restart the gateway after changing them) or via the llm plugin; existing default-provider rows in deployed databases are still resolved read-only first. Keep env secrets only in the env file — never in command-line arguments or logs.
 
 ## 3. systemd unit example
 
@@ -177,7 +177,7 @@ The repository ships `docker-compose.yml` (gateway + PostgreSQL 17) and a single
 ```bash
 git clone https://github.com/songzhang-coder/autobot.git
 cd autobot
-git checkout v0.2.93            # pin the tag; omit to follow main
+git checkout v0.2.94            # pin the tag; omit to follow main
 
 # Start: first run pulls base images and builds (~10 min); maps to http://127.0.0.1:8765/
 AUTOBOT_PORT=8765 docker compose -p autobot up --build -d
@@ -221,7 +221,7 @@ docker run --rm -v autobot_agents:/data -v "$PWD":/backup alpine \
   tar -czf /backup/agents-$(date +%F).tar.gz -C /data .
 
 # Upgrade: checkout the new tag and rebuild (volumes are kept)
-git fetch --tags && git checkout v0.2.93
+git fetch --tags && git checkout v0.2.94
 AUTOBOT_PORT=8765 docker compose -p autobot up --build -d
 curl -fsS http://127.0.0.1:8765/healthz >/dev/null && echo upgrade-ok
 
@@ -241,7 +241,7 @@ AUTOBOT_PORT=8765 docker compose -p autobot up --build -d
 If you prefer not to build locally, download the release artifacts from [GitHub Releases](https://github.com/songzhang-coder/autobot/releases):
 
 ```bash
-VER=0.2.93
+VER=0.2.94
 BASE="https://github.com/songzhang-coder/autobot/releases/download/v${VER}"
 
 mkdir -p /opt/autobot/dist/server /opt/autobot/dist/web /opt/autobot/.ws-agents/runtime-artifacts
@@ -277,11 +277,11 @@ When a release tag is pushed, CI builds and pushes a container image (`linux/amd
 
 ```bash
 # Public image: pull directly. If you get 401/unauthorized, see "Package visibility" below.
-docker pull ghcr.io/songzhang-coder/autobot:0.2.93
+docker pull ghcr.io/songzhang-coder/autobot:0.2.94
 # Record the exact digest (useful for pinning upgrades/rollbacks)
-docker image inspect ghcr.io/songzhang-coder/autobot:0.2.93 --format '{{index .RepoDigests 0}}'
+docker image inspect ghcr.io/songzhang-coder/autobot:0.2.94 --format '{{index .RepoDigests 0}}'
 # Verify the manifest and platforms (GHCR serves an OCI image index: the Accept header must include application/vnd.oci.image.index.v1+json; docker v2 alone returns 404)
-bash scripts/check-ghcr-image.sh --tag 0.2.93 --expect-platforms linux/amd64,linux/arm64
+bash scripts/check-ghcr-image.sh --tag 0.2.94 --expect-platforms linux/amd64,linux/arm64
 ```
 
 > The image index should contain only `linux/amd64` + `linux/arm64`; `check-ghcr-image.sh` also asserts there is no buildx provenance `unknown/unknown` entry and fails if one appears.
@@ -291,7 +291,7 @@ Reference the image in `docker compose` (no build):
 ```yaml
 services:
   autobot:
-    image: ghcr.io/songzhang-coder/autobot:0.2.93
+    image: ghcr.io/songzhang-coder/autobot:0.2.94
 ```
 
 Or a one-shot `docker run` (with PostgreSQL, good enough for a local/small-team trial):
@@ -307,14 +307,14 @@ docker run -d --name autobot --network autobot-net -p 8765:8765 \
   -e WS_PORT=8765 -e WS_LISTEN=0.0.0.0 -e AUTH_PUBLIC_URL=http://localhost:8765 \
   -e WS_LOCAL_LOGIN=1 \
   -v autobot_agents:/app/.ws-agents \
-  ghcr.io/songzhang-coder/autobot:0.2.93
+  ghcr.io/songzhang-coder/autobot:0.2.94
 curl -fsS http://127.0.0.1:8765/healthz
 ```
 
 - **First login**: the image ships without Google/OIDC credentials; the `docker run` example above already includes `-e WS_LOCAL_LOGIN=1`, so you can open `http://127.0.0.1:8765/` and click "local login" (or hit `/api/auth/local/login` directly) right away. **Set `WS_LOCAL_LOGIN` to `0` for anything public** and configure `GOOGLE_CLIENT_*` or `SSO_OIDC_*`. For compose see [§4.4](#44-one-command-docker-compose-deployment) or the sample `docs/examples/compose.ghcr.yml`.
 - **Runtime baked in (works out of the box)**: the image ships the `linux-x64` / `linux-arm64` `autoai-runtime` plus its `.json` manifest under `/app/.ws-agents/runtime-artifacts/`, so after `docker run` the `/api/runtime/version` endpoint returns a real version and you can create sessions on "local machine" **without** running `bun run build:runtime` or copying artifacts by hand. Use the image that matches the host architecture (arm64 servers / Apple Silicon run natively; running arm64 on amd64 needs QEMU).
 - **Model**: pass `-e LLM_PROVIDER=openai -e LLM_MODEL=... -e LLM_BASE_URL=... -e LLM_API_KEY=...`, or configure it later in Models settings (hot reload).
-- **Upgrade / rollback**: bump both `0.2.93` occurrences → `docker pull` → recreate the container (compose: `up -d`); roll back to the previous tag (or digest).
+- **Upgrade / rollback**: bump both `0.2.94` occurrences → `docker pull` → recreate the container (compose: `up -d`); roll back to the previous tag (or digest).
 - **Air-gapped / internal**: each Release ships `autobot-image-<version>.tar.gz` (a `docker save` archive) plus `.sha256`; run `sha256sum -c autobot-image-<version>.tar.gz.sha256`, then `docker load -i autobot-image-<version>.tar.gz` — the image name is the same `ghcr.io/songzhang-coder/autobot:<version>`.
 - **Package visibility**: GHCR packages **start private on first push**, so anonymous `docker pull` returns 401. A maintainer flips "Packages → autobot → Package settings" to **Public** once; until then use `docker login ghcr.io -u <user> --password-stdin` (PAT needs `read:packages`) or the offline archive. Publishing and pulling never need a personal `packages:write` PAT: CI pushes with the repository's built-in `GITHUB_TOKEN`.
 
@@ -368,7 +368,7 @@ Critical: **keep `AUTOBOT_SECRET_KEY` (and old keys) separately from database ba
    scripts/smoke.sh --deploy-dir /opt/autoai-deploy --json | jq -e '.ok and .fail == 0'
    ```
    With systemd/journald you may omit `--log`/`--pidfile` (those checks report SKIP); the rest still run.
-6. Check `/settings/models` deep link, login/logout cycle, and model status in a browser.
+6. Check the `/plugin` deep link and the login/logout cycle in a browser; the removed `/settings/models` should return 404.
 
 ### 5.3 Rollback
 
@@ -396,7 +396,7 @@ Critical: **keep `AUTOBOT_SECRET_KEY` (and old keys) separately from database ba
 | Image build prints "could not download the runtime artifact" / the image has no runtime | Offline or intranet build with an empty `docker/runtime/<platform>/`, or that release does not exist yet | Pre-populate with `bash scripts/fetch-runtime-for-docker.sh --version <version>`, copy `autoai-runtime-<platform>` + `.json` there by hand, or point `RUNTIME_VERSION` at a published release. CI builds always bake the artifact in (`RUNTIME_REQUIRED=1`, missing artifact fails the build) |
 | Container starts but stays `unhealthy` | Database not ready, port taken, wrong `WS_STATIC_DIR` | `docker compose logs autobot`; confirm `db` is healthy; the container always listens on 8765 — change the host port with `AUTOBOT_PORT` |
 | Release artifact fails at start with `Permission denied` | Release assets carry no executable bit | `chmod +x dist/server/agent-go` (documented in §4.5) |
-| Gateway exits immediately with an invalid model config | No default model/key, or a placeholder key | Configure a provider at `/settings/models`, or set `LLM_*` and restart; a placeholder key surfaces as an upstream 401 |
+| Gateway exits immediately with an invalid model config | No default model/key, or a placeholder key | Set `LLM_*` and restart (the model settings page was removed in v0.2.94); a placeholder key surfaces as an upstream 401 |
 | `/healthz` not 200 | Database unreachable, port in use, static dir missing | Read the startup log via `journalctl -u autobot-gateway` or `docker compose logs` |
 | Page returns 401 / bounces back to login right after signing in | Nginx not forwarding cookies, `AUTH_PUBLIC_URL`/`AUTOAI_HTTP_ORIGIN` mismatch the domain, or production still has `WS_LOCAL_LOGIN` on and uses the wrong entry point | Align the public domain and Origin; disable `WS_LOCAL_LOGIN` in production and use Google/OIDC |
 | WebSocket keeps disconnecting | Reverse proxy missing `Upgrade`/`Connection`, or `proxy_read_timeout` too short | Configure per §4; raise timeouts on the CDN too |

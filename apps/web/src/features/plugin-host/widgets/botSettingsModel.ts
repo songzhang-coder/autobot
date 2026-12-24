@@ -150,7 +150,6 @@ export function settingHasVisibleHit(id: string, visibleIds: Set<string> | null)
 
 export function settingsDialogTitle(botId: string | undefined, tab: BotSettingsTab): string {
   if (!botId) return '新建助手'
-  if (tab === 'models') return '模型设置'
   if (tab === 'plugins') return '插件设置'
   if (tab === 'installed') return '本地'
   if (tab === 'store') return '商店'

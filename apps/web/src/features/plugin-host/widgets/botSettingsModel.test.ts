@@ -71,7 +71,6 @@ describe('botSettingsModel', () => {
 
   it('derives dialog titles and search placeholders', () => {
     expect(settingsDialogTitle('', 'bot')).toBe('新建助手')
-    expect(settingsDialogTitle('bot-1', 'models')).toBe('模型设置')
     expect(settingsDialogTitle('bot-1', 'plugins')).toBe('插件设置')
     expect(settingsDialogTitle('bot-1', 'installed')).toBe('本地')
     expect(settingsDialogTitle('bot-1', 'store')).toBe('商店')

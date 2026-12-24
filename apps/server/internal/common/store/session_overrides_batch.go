@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// ListChatSessionIDs 返回用户全部未归档会话 id（含助手本尊与长任务）。
+// ListChatSessionIDs 返回用户全部会话 id（含助手本尊与长任务）。
 func (s *Store) ListChatSessionIDs(ctx context.Context, ownerUserID string) ([]string, error) {
 	return s.listChatSessionIDs(ctx, ownerUserID, false)
 }
@@ -24,7 +24,7 @@ func (s *Store) listChatSessionIDs(ctx context.Context, ownerUserID string, user
 	}
 	q := `SELECT o.session_id FROM session_overrides o
 		LEFT JOIN sessions s ON s.id = o.session_id
-		WHERE o.owner_user_id = $1 AND COALESCE(s.archived_at, '') = ''`
+		WHERE o.owner_user_id = $1`
 	if userOnly {
 		q += ` AND BTRIM(COALESCE(s.bot_id, '')) = ''`
 	}

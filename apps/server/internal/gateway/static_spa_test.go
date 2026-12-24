@@ -27,12 +27,12 @@ func staticGet(s *Server, path, accept string) *httptest.ResponseRecorder {
 	return rec
 }
 
-func TestSPAFallbackForSettingsModelsDeepLink(t *testing.T) {
+func TestSPAFallbackForLoginDeepLink(t *testing.T) {
 	s := newStaticTestServer()
 	for _, accept := range []string{"", "text/html,application/xhtml+xml"} {
-		rec := staticGet(s, "/settings/models", accept)
+		rec := staticGet(s, "/login", accept)
 		if rec.Code != http.StatusOK {
-			t.Fatalf("GET /settings/models accept=%q status=%d body=%s", accept, rec.Code, rec.Body.String())
+			t.Fatalf("GET /login accept=%q status=%d body=%s", accept, rec.Code, rec.Body.String())
 		}
 		if rec.Body.String() != "<!doctype html><html><body><div id=\"root\"></div></body></html>" {
 			t.Fatalf("deep link should return index.html, got %q", rec.Body.String())
@@ -78,7 +78,7 @@ func TestSPAFallbackHTMLNavigationButNotMissingAssetsOrAPI(t *testing.T) {
 }
 
 func TestStaticRouteHelpers(t *testing.T) {
-	for _, p := range []string{"/", "/login", "/work", "/plugin", "/admin", "/settings/models", "/work/abc", "/plugin/x", "/admin/y"} {
+	for _, p := range []string{"/", "/login", "/work", "/plugin", "/admin", "/work/abc", "/plugin/x", "/admin/y"} {
 		if !isSpaRoute(p) {
 			t.Fatalf("isSpaRoute(%q) = false, want true", p)
 		}
@@ -88,12 +88,12 @@ func TestStaticRouteHelpers(t *testing.T) {
 			t.Fatalf("isSpaRoute(%q) = true, want false", p)
 		}
 	}
-	for _, p := range []string{"/ws", "/ws/device", "/api", "/api/llm/status"} {
+	for _, p := range []string{"/ws", "/ws/device", "/api", "/api/sessions"} {
 		if !skipStaticForPath(p) {
 			t.Fatalf("skipStaticForPath(%q) = false, want true", p)
 		}
 	}
-	for _, p := range []string{"/", "/settings/models", "/assets/app.js", "/wsx"} {
+	for _, p := range []string{"/", "/login", "/assets/app.js", "/wsx"} {
 		if skipStaticForPath(p) {
 			t.Fatalf("skipStaticForPath(%q) = true, want false", p)
 		}
@@ -116,7 +116,7 @@ func TestStaticRouteHelpers(t *testing.T) {
 			t.Fatalf("staticRelPath(%q) = (%q,%v), want (%q,%v)", c.in, got, ok, c.want, c.ok)
 		}
 	}
-	req := httptest.NewRequest(http.MethodGet, "/settings/models", nil)
+	req := httptest.NewRequest(http.MethodGet, "/login", nil)
 	if !isSPACandidate(req) {
 		t.Fatal("explicit SPA route should be candidate")
 	}

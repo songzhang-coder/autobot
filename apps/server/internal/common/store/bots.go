@@ -295,13 +295,13 @@ func (s *Store) SetSessionBotID(ctx context.Context, ownerUserID, sessionID, bot
 	return err
 }
 
-// ListLiveSessionIDsByBot 未归档且 bot_id 为该 Bot 的会话。
+// ListLiveSessionIDsByBot bot_id 为该 Bot 的会话。
 func (s *Store) ListLiveSessionIDsByBot(ctx context.Context, ownerUserID, botID string) ([]string, error) {
 	ownerUserID, botID = strings.TrimSpace(ownerUserID), strings.TrimSpace(botID)
 	if ownerUserID == "" || botID == "" {
 		return nil, errors.New("owner_user_id and bot_id are required")
 	}
-	rows, err := s.query(ctx, `SELECT id FROM sessions WHERE owner_user_id = $1 AND bot_id = $2 AND archived_at = ''`,
+	rows, err := s.query(ctx, `SELECT id FROM sessions WHERE owner_user_id = $1 AND bot_id = $2`,
 		ownerUserID, botID)
 	if err != nil {
 		return nil, err
@@ -320,14 +320,14 @@ func (s *Store) ListLiveSessionIDsByBot(ctx context.Context, ownerUserID, botID 
 	return out, rows.Err()
 }
 
-// LiveSessionID 未归档且属于该用户的会话；没有则 sql.ErrNoRows。
+// LiveSessionID 属于该用户的会话；没有则 sql.ErrNoRows。
 func (s *Store) LiveSessionID(ctx context.Context, ownerUserID, sessionID string) (string, error) {
 	ownerUserID, sessionID = strings.TrimSpace(ownerUserID), strings.TrimSpace(sessionID)
 	if ownerUserID == "" || sessionID == "" {
 		return "", sql.ErrNoRows
 	}
 	var id string
-	err := s.queryRow(ctx, `SELECT id FROM sessions WHERE id = $1 AND owner_user_id = $2 AND archived_at = ''`,
+	err := s.queryRow(ctx, `SELECT id FROM sessions WHERE id = $1 AND owner_user_id = $2`,
 		sessionID, ownerUserID).Scan(&id)
 	return strings.TrimSpace(id), err
 }
@@ -359,7 +359,7 @@ func (s *Store) ListLiveSessionIDSet(ctx context.Context, ownerUserID string, se
 		placeholders = append(placeholders, fmt.Sprintf("$%d", len(args)+1))
 		args = append(args, id)
 	}
-	rows, err := s.query(ctx, `SELECT id FROM sessions WHERE owner_user_id = $1 AND archived_at = '' AND id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	rows, err := s.query(ctx, `SELECT id FROM sessions WHERE owner_user_id = $1 AND id IN (`+strings.Join(placeholders, ",")+`)`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -376,7 +376,7 @@ func (s *Store) ListLiveSessionIDSet(ctx context.Context, ownerUserID string, se
 	return out, rows.Err()
 }
 
-// DeleteBot 删除助手行，并归档它绑定的会话。
+// DeleteBot 删除助手行，并解绑它关联的会话（清 sessions.bot_id，会话保留可继续使用）。
 func (s *Store) DeleteBot(ctx context.Context, ownerUserID, botID string) (sessionID string, ok bool, err error) {
 	ownerUserID, botID = strings.TrimSpace(ownerUserID), strings.TrimSpace(botID)
 	if ownerUserID == "" || botID == "" {
@@ -389,19 +389,11 @@ func (s *Store) DeleteBot(ctx context.Context, ownerUserID, botID string) (sessi
 		}
 		return "", false, err
 	}
-	ids := map[string]struct{}{}
-	if sid := strings.TrimSpace(b.SessionID); sid != "" {
-		ids[sid] = struct{}{}
-	}
-	live, err := s.ListLiveSessionIDsByBot(ctx, ownerUserID, botID)
-	if err != nil {
+	if _, err := s.exec(ctx, `UPDATE sessions SET bot_id = '' WHERE owner_user_id = $1 AND bot_id = $2`, ownerUserID, botID); err != nil {
 		return "", false, err
 	}
-	for _, sid := range live {
-		ids[sid] = struct{}{}
-	}
-	for sid := range ids {
-		if _, err := s.ArchiveSession(ctx, ownerUserID, sid); err != nil {
+	if sid := strings.TrimSpace(b.SessionID); sid != "" {
+		if _, err := s.exec(ctx, `UPDATE sessions SET bot_id = '' WHERE owner_user_id = $1 AND id = $2`, ownerUserID, sid); err != nil {
 			return "", false, err
 		}
 	}

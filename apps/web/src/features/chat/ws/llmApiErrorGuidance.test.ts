@@ -8,11 +8,11 @@ function apiError(message: string, status?: number) {
 }
 
 describe('llmApiErrorGuidanceText', () => {
-  test('鉴权失败（401/403）：指向模型设置检查密钥', () => {
+  test('鉴权失败（401/403）：指向部署配置检查密钥', () => {
     for (const status of [401, 403]) {
       const text = llmApiErrorGuidanceText('Incorrect API key provided', status)
-      expect(text).toContain('模型设置')
-      expect(text).toContain('API Key')
+      expect(text).toContain('LLM_')
+      expect(text).toContain('LLM_API_KEY')
       expect(text).toContain('重试')
     }
   })
@@ -26,7 +26,7 @@ describe('llmApiErrorGuidanceText', () => {
   test('额度不足：提示补充额度或换服务商', () => {
     const text = llmApiErrorGuidanceText('You exceeded your current quota, please check your plan and billing details')
     expect(text).toContain('额度')
-    expect(text).toContain('模型设置')
+    expect(text).toContain('LLM_')
   })
 
   test('上下文超长：提示缩短消息或清理历史', () => {
@@ -43,7 +43,7 @@ describe('llmApiErrorGuidanceText', () => {
 
   test('未知英文错误也给出通用下一步；已是中文则不重复提示', () => {
     const generic = llmApiErrorGuidanceText('something unexpected happened', null)
-    expect(generic).toContain('模型设置')
+    expect(generic).toContain('LLM_')
     expect(generic).toContain('重试')
     expect(llmApiErrorGuidanceText('模型服务调用失败：请检查配置', 500)).toBe('')
   })
@@ -54,7 +54,7 @@ describe('extractApiErrorText 接入中文指引', () => {
     const text = extractApiErrorText(apiError('Incorrect API key provided', 401))
     expect(text.startsWith('HTTP 401: ')).toBe(true)
     expect(text).toContain('Incorrect API key provided')
-    expect(text).toContain('模型设置')
+    expect(text).toContain('LLM_')
   })
 
   test('非 api_error 消息不产生文案', () => {

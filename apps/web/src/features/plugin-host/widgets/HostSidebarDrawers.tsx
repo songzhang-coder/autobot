@@ -15,7 +15,7 @@ type HostSidebarDrawersProps = {
   onActivateBot?: (sessionId: string) => void
   onBotsChange?: (state: HostBotsChange) => void
   botEditRef?: MutableRefObject<HostBotEditHandle | null>
-  onSessionArchived?: (sessionId: string) => void
+  onSessionRemoved?: (sessionId: string) => void
   onOpenBotSettingsTab?: (info: HostBotSettingsOpen) => void
   onCloseBotSettingsTab?: () => void
 }
@@ -27,7 +27,7 @@ export function HostSidebarDrawers({
   onActivateBot,
   onBotsChange,
   botEditRef,
-  onSessionArchived,
+  onSessionRemoved,
   onOpenBotSettingsTab,
   onCloseBotSettingsTab,
 }: HostSidebarDrawersProps) {
@@ -38,7 +38,7 @@ export function HostSidebarDrawers({
     currentSessionId,
     onActivateBot,
     onBotsChange,
-    onSessionArchived,
+    onSessionRemoved,
     onOpenSettingsTab: onOpenBotSettingsTab,
     onCloseSettingsTab: onCloseBotSettingsTab,
   })

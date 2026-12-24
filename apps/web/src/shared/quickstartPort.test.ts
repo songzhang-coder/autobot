@@ -26,10 +26,10 @@ describe('quickstart 网关端口选择', () => {
   })
 })
 
-describe('quickstart 首次上手提示（P39-B）', () => {
-  test('模型配置优先指向页面设置（热生效，无需重启）', () => {
-    expect(quickstart).toContain('/settings/models')
-    expect(quickstart).toContain('无需重启')
+describe('quickstart 首次上手提示（P97：模型改由部署配置）', () => {
+  test('模型配置指向 .env 的 LLM_* 环境变量', () => {
+    expect(quickstart).not.toContain('/settings/models')
     expect(quickstart).toContain('LLM_PROVIDER')
+    expect(quickstart).toContain('LLM_API_KEY')
   })
 })

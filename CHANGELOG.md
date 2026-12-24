@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.94] - 2026-12-24
+
+Removal batch (user decision): session archiving and the model-settings / LLM-config page are removed from the codebase (UI, routes, APIs, store writers, tests, docs), while the agent model resolution path stays read-only compatible with existing databases. Models are configured by deployment env (`LLM_*`) or the llm plugin.
+
+### Removed
+
+- **Session archive**: `/api/sessions/archive` route and handler (`session/module.go`); `ArchiveSession` / `RestoreSession` / `setSessionArchived` and archive status branches in `common/store` (`session_lifecycle.go`, `session_status.go`, `session_events.go`, `session_overrides_batch.go`, `session_code_changes_backfill.go`); `bots.go` no longer filters `archived_at` and `DeleteBot` detaches tagged sessions (`UPDATE sessions SET bot_id = '' ...`) instead of archiving them. Web: `sessionArchiveStore.ts`, `sessionArchiveError.ts`, `HostSessionArchiveControls.tsx`, `hostSessionArchiveModel.ts`, `sessionArchiveFailureText.ts` (+ tests), composer archive button and sidebar archived-sessions drawer; archive CSS blocks removed. Migration `005_session_archive.sql` is kept (no DROP, existing data stays as read-only legacy).
+- **Model settings / LLM config page**: whole `apps/web/src/features/llm-config/` directory (25 files: `ModelSettingsPanel`, `ModelSettingsDialog`, `ModelStatusBanner`, `ProviderPresets`, onboarding card and their tests); `/settings/models` SPA route; sidebar gear entry, settings-modal "models" tab, onboarding card; `apps/server/internal/llmconfig` package (4 files) and its registration in `cmd/agent/main.go`; `/api/llm/providers*`, `/api/llm/status` routes; write-side CRUD in `common/store/llm_providers.go` (`ListLLMProviders`, `CreateLLMProvider`, `UpdateLLMProvider`, `DeleteLLMProvider`, `SetDefaultLLMProvider`, `sealProviderSecrets`).
+- Tests: `session_archive_test.go`; archive cases in `bots_test.go`, `session_status_test.go`, `access/isolation_test.go`; `botSettingsModel.test.ts` "models" tab case.
+
+### Kept (read-only legacy, model path intact)
+
+- `common/store/llm_providers.go` keeps `LLMProvider`, `scanLLMProvider`, `GetLLMProvider`, `DefaultLLMProvider` and `openProviderSecrets` so `kernel.defaultBinding()` and `bots.modelPatchFromDBProvider()` still resolve an existing DB default provider read-only; `LLM_*` env fallback unchanged. `llmenv/complete.go` is kept (used by the agent loop / llm plugin, not page-specific).
+- Default-model error messages now point to gateway environment variables (`LLM_PROVIDER` / `LLM_MODEL` / `LLM_*`) instead of the removed settings page.
+- Web model-provider pickers inside bot settings keep working with the llm plugin (`loadModelProviderOptions` lists plugin providers only) and fall back to the gateway default model.
+
+### Changed
+
+- `scripts/smoke.sh`: SPA step `/settings/models` → `/plugin`; unauthenticated 401 step `/api/llm/status` → `/api/sessions`. `scripts/quickstart.sh`, `.github/workflows/arm64-verify.yml` login cycle, `docker-compose.yml` comment updated accordingly.
+- Docs: README (zh/en), `docs/faq.md` (zh/en), `docs/quickstart*.md`, `docs/demo.md`, `docs/launch.md`, `docs/production*.md`, `docs/release-checklist.md`, `docs/self-hosting*.md`, `docs/roadmap.md` updated; `docs/llm-config.md` and `docs/llm-providers-secrets.md` carry a removal header and remain as historical design notes. Replacement line: 已移除会话归档与模型设置（改由部署配置模型）.
+- Version bumps to 0.2.94 across the 22 pinned files, `pubspec.yaml` `0.2.94+88`, docs and issue template.
+
+### Tests
+
+- New guards: `apps/server/internal/common/store/p97_removed_features_test.go` (69 lines; reflection asserts removed store methods are gone, `GetLLMProvider` / `DefaultLLMProvider` remain, `internal/llmconfig` dir absent, routes/imports absent from source) and `apps/web/src/p97RemovedFeatures.test.ts` (71 lines; deleted files/dir absent, routes and plugin-host/chat sources free of removed identifiers and endpoints). Both went red against the pre-change tree (see `p97-evidence/red-guard-*.log`) and green after removal.
+- Go: 46 packages (35 ok, 11 no test files), 0 fail (was 47 with `internal/llmconfig`).
+- Web: `bun test` 712 pass / 9 skip / 0 fail (721 tests, 131 files, 2255 expects).
+
 ## [0.2.93] - 2026-12-24
 
 Usability and structure batch: the desk-worker one-line install script endpoint (`/api/desk/worker/install.sh`) now answers missing/expired/invalid join tokens and an unavailable node store with an actionable Chinese cause plus next step instead of raw English, and `internal/linuxhost/host.go` was split with a lifecycle sibling while its symbol set stayed unchanged.

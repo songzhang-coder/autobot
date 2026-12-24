@@ -351,7 +351,7 @@ fi
 
 step "7/7 下一步"
 say "1. 打开 http://127.0.0.1:${PORT}/ 并登录。"
-say "2. 配置模型：打开 http://127.0.0.1:${PORT}/settings/models 添加模型服务商并设为默认（热生效，无需重启）；也可以编辑 .env 中 LLM_PROVIDER / LLM_MODEL / LLM_BASE_URL / LLM_API_KEY（需自备 Key），然后重启网关："
+say "2. 配置模型：编辑 .env 中 LLM_PROVIDER / LLM_MODEL / LLM_BASE_URL / LLM_API_KEY（需自备 Key），然后重启网关："
 say "   $(if [ -f "$PID_FILE" ]; then echo "停止：kill -TERM \"\$(cat \"$PID_FILE\")\"；"; else echo "停止：结束对应 agent-go 进程；"; fi)再执行 ./scripts/quickstart.sh"
 say "3. 新建助手后，在「新建助手」弹窗或助手设置 →「插件设置」→「远控」→「添加环境」中按「添加本机」注册并上线 runtime，再新建会话。"
 if [ "$PG_MODE" = "local" ]; then

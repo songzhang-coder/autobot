@@ -110,7 +110,7 @@ For containers, mount `AUTOAI_RUNTIME_ARTIFACTS` and **never** pass `WS_LOCAL_LO
 1. Open `https://autobot.example.com/` — only Google sign-in is offered.
 2. Sign in with Google and enter the workbench; `/api/auth/me` reports `cloudDesktopEnabled: false` (with `WS_CLOUD_DESKTOP=0`).
 3. Use "Add local machine" to get the install command; run it on a user machine and see the device online.
-4. Create an assistant bound to that machine, configure a model (`/settings/models`), and send the first message.
+4. Create an assistant bound to that machine, configure the model via `LLM_*` in your deployment config and restart the gateway (session archive and model settings were removed in v0.2.94), and send the first message.
 5. A Google account outside the allowlist gets the 403 Chinese page and no `agent.users` row is created.
 
 ## 8. Backup and upgrade

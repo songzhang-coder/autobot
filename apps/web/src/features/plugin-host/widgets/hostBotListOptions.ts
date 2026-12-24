@@ -1,4 +1,3 @@
-import { listLLMProviders } from '@/features/llm-config/api'
 import {
   contributionsTerminal,
   fetchPluginContributions,
@@ -81,27 +80,11 @@ export async function loadProviderOptions(
 export async function loadModelProviderOptions(sessionId?: string): Promise<HostBotModelOption[]> {
   const out: HostBotModelOption[] = []
   const seen = new Set<string>()
-  let dbOk = false
-  try {
-    const rows = await listLLMProviders()
-    dbOk = true
-    for (const p of rows) {
-      if (!p.id || seen.has(p.id)) continue
-      seen.add(p.id)
-      out.push({ value: p.id, label: `${p.name} · ${p.protocol} / ${p.model}${p.isDefault ? '（默认）' : ''}` })
-    }
-  } catch {
-    /* 设置页 API 不可用时回落到旧的 llm 插件目录 */
-  }
-  try {
-    const pluginRows = await loadProviderOptions('llm', sessionId)
-    for (const row of pluginRows) {
-      if (!row.value || seen.has(row.value)) continue
-      seen.add(row.value)
-      out.push(row)
-    }
-  } catch (err) {
-    if (!dbOk && out.length === 0) throw err
+  const pluginRows = await loadProviderOptions('llm', sessionId)
+  for (const row of pluginRows) {
+    if (!row.value || seen.has(row.value)) continue
+    seen.add(row.value)
+    out.push(row)
   }
   return out
 }

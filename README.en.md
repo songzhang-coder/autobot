@@ -12,7 +12,7 @@
 
 <p align="center"><a href="README.md">简体中文</a> · English · <a href="docs/quickstart.en.md">5-minute quickstart</a> · <a href="docs/production.en.md">Production deployment</a> · <a href="docs/roadmap.md">Roadmap</a> (中文) · <a href="docs/faq.md">FAQ</a> (中文) · <a href="docs/self-hosting.en.md">Self-hosting</a></p>
 
-> **Latest**: autobot v0.2.93 is out ([Release v0.2.93](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.93))
+> **Latest**: autobot v0.2.94 is out ([Release v0.2.94](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.94))
 
 **autobot is a set of resident bots (long-lived assistants), not a one-shot "ask once, get one answer" agent.**
 
@@ -31,7 +31,7 @@ Each bot has its own duty, primary and subtask models, workspace and session own
 **autobot in 30 seconds**
 
 - **The runtime under the resident bots**: Web workbench + Go gateway + Rust headless runtime, started in one command with `./scripts/quickstart.sh` or Docker; bot sessions, channel bindings and wake records all live in the gateway and PostgreSQL (see [docs/architecture.md](docs/architecture.md)).
-- **Browser as the workbench**: multi-session chat, plugin tabs, model settings and remote control in one Web UI — no local IDE required.
+- **Browser as the workbench**: multi-session chat, plugin tabs and remote control in one Web UI — no local IDE required.
 - **Bring your own models**: OpenAI / Anthropic / Cursor / Realtime protocols; configure with env vars or the UI, and default-model changes apply without a restart. API keys saved in the UI are encrypted at rest with AES-256-GCM and never echoed back as plaintext; you can switch or delete the default provider, and deleting the wrong one gives an actionable hint instead of a raw error.
 - **Understandable failures**: model errors, empty output, over-long context and rate limiting surface as readable explanations in the conversation instead of a bare `model_error` reason code.
 - **Agents that can actually act**: Go AgentLoop with built-in tools, skills and remote MCP; attach a local or SSH workspace to run commands and drive pages remotely.
@@ -149,7 +149,7 @@ docker compose down        # add -v to remove the data volume
 
 Build toolchain versions stay pinned to CI: the `oven/bun:<version>` tag in `Dockerfile`, `packageManager` in `package.json`, and `bun-version` in the workflows all match (currently 1.4.5; enforced by `scripts/check-docker-config.sh` and a unit test). The container installs workspace dependencies once at the root, and `build:web` skips its inner install via `AUTOBOT_BUILD_WEB_SKIP_INSTALL=1`.
 
-For local demos the compose file enables `WS_LOCAL_LOGIN=1` and auto-provisions the `local-dev` session; **do not use this for production** — disable `WS_LOCAL_LOGIN` and configure Google/OIDC login instead. Configure the default model from the Models settings after login, or pass `LLM_*` env vars. The image ships the matching `autoai-runtime` (`linux-x64` / `linux-arm64`), so after `docker run` you can create sessions on "local machine" without installing the runtime by hand.
+For local demos the compose file enables `WS_LOCAL_LOGIN=1` and auto-provisions the `local-dev` session; **do not use this for production** — disable `WS_LOCAL_LOGIN` and configure Google/OIDC login instead. Pass `LLM_*` env vars to configure the default model (the model settings page was removed; models are configured by deployment config). The image ships the matching `autoai-runtime` (`linux-x64` / `linux-arm64`), so after `docker run` you can create sessions on "local machine" without installing the runtime by hand.
 
 For a long-running Compose deployment (ports, env vars, backup/upgrade/rollback, troubleshooting) see [docs/self-hosting.en.md §4.4](docs/self-hosting.en.md#44-one-command-docker-compose-deployment); for the prebuilt image (GHCR) and the offline archive see [§4.6](docs/self-hosting.en.md#46-deploying-with-a-prebuilt-image-ghcr).
 
@@ -181,7 +181,7 @@ Local login is for local development only; do not enable it on a publicly reacha
 
 **Model:** the assistant needs a model before it can reply; the `LLM_*` lines in `env.example` are commented out by default. Without a model, the assistant's first turn fails with "任务已中断：未配置模型…" (task interrupted: no model configured). Uncomment and fill in these lines in `.env`, then restart the gateway:
 
-When no default model is configured, a banner above the composer says "尚未配置默认模型：现在发送会失败" with a **去配置** (configure) shortcut to Models settings; it disappears on its own once a default provider is set (the onboarding card also refreshes model status read-only every 5 seconds, no page reload needed). If only some `LLM_*` variables are set (for example `LLM_PROVIDER` / `LLM_MODEL` without `LLM_BASE_URL`, or a non-`cursor` protocol without `LLM_API_KEY` / `LLM_AUTH_TOKEN`, or an invalid protocol or missing model name), the gateway validates the default model at startup, logs `default model config invalid`, and exits with status 1; fix the reported setting and restart. When all `LLM_*` variables are empty, the gateway starts normally and the assistant's first turn fails with "未配置模型…". The `cursor` protocol does not require `LLM_BASE_URL` or an API key.
+When no default model is configured, a banner above the composer says "尚未配置默认模型：现在发送会失败"; set the `LLM_*` variables in your deployment config and restart the gateway. If only some `LLM_*` variables are set (for example `LLM_PROVIDER` / `LLM_MODEL` without `LLM_BASE_URL`, or a non-`cursor` protocol without `LLM_API_KEY` / `LLM_AUTH_TOKEN`, or an invalid protocol or missing model name), the gateway validates the default model at startup, logs `default model config invalid`, and exits with status 1; fix the reported setting and restart. When all `LLM_*` variables are empty, the gateway starts normally and the assistant's first turn fails with "未配置模型…". The `cursor` protocol does not require `LLM_BASE_URL` or an API key.
 
 ```env
 LLM_PROVIDER=openai          # protocol: openai / anthropic / cursor, or a realtime protocol
@@ -192,7 +192,7 @@ LLM_API_KEY=                 # API key for that service
 
 These variables are the gateway's default model, used when a session has not selected a model provider of its own. Providers can also come from the llm plugin (LLM Switch) in the plugin store and be picked under "主 bot 模型" (main bot model) in the assistant settings. Without `GITLAB_*` there is no plugin store, so use the environment variables above.
 
-A database-backed default model can also be managed from the **Models** tab in any assistant's settings (or the `/settings/models` deep link; API: `/api/llm/providers`, `/api/llm/status`); the DB default takes precedence over `LLM_*` and applies without restarting the gateway. Keys are written only on save and never returned in plaintext by the list/status APIs; the default provider card carries a "当前默认" (current default) badge, and deleting it requires another provider as default first (deleting the only default clears the selection with a warning). See [docs/llm-config.md](docs/llm-config.md) (中文) for the UI/API contract and security boundaries, and [docs/llm-providers-secrets.md](docs/llm-providers-secrets.md) (中文) for the encryption design.
+> **Session archive and model settings removed (models are configured by deployment config)**: as of v0.2.94 the code no longer ships session archiving or the model settings / LLM configuration page (`/settings/models`, `/api/llm/providers`, `/api/llm/status` and `/api/sessions/archive` are gone). Models are still configured through the `LLM_*` gateway environment variables or the llm plugin; existing default-provider rows and archived sessions in deployed databases are kept as read-only legacy data (no table drops, no destructive migration). Historical notes: [docs/llm-config.md](docs/llm-config.md), [docs/llm-providers-secrets.md](docs/llm-providers-secrets.md).
 
 When a model call fails, the conversation appends a readable Chinese explanation (no model configured, upstream connection failure, empty output, over-long context, rate limited) while keeping the original reason code for debugging; the same error is not inserted twice.
 
@@ -232,10 +232,6 @@ Screenshots below are from a real local isolated deployment (its own port `8765`
 |---|---|---|
 | ![Login](docs/images/login.png) | ![Empty workbench](docs/images/workbench-empty.png) | ![New assistant](docs/images/new-assistant.png) |
 
-| First-run onboarding | Models settings | Add provider |
-|---|---|---|
-| ![First-run onboarding](docs/images/onboarding.png) | ![Models settings](docs/images/model-settings.png) | ![Add provider](docs/images/model-provider-form.png) |
-
 For reproducible local steps and expected outputs see [docs/demo.md](docs/demo.md) (中文); architecture diagrams are in [docs/architecture.md](docs/architecture.md) (中文).
 
 ## Project layout
@@ -259,7 +255,7 @@ Most documentation under [docs/](docs/) is written in Chinese, and links marked 
 
 ## Roadmap
 
-Start with the 5-minute guide in [docs/quickstart.en.md](docs/quickstart.en.md). For team deployments, see the [production deployment checklist](docs/production.en.md) (Google-only sign-in, cloud desktop disabled, Caddy reverse proxy, backup/upgrade). See [docs/self-hosting.en.md](docs/self-hosting.en.md) for long-term self-hosting — start with §1.1 "Choosing a deployment path" (Docker Compose §4.4, prebuilt release artifacts §4.5, prebuilt container image §4.6, source + systemd §3/§5.2; plus Nginx+HTTPS, backup/upgrade/rollback and §7 common deployment problems). Also see [docs/faq.md](docs/faq.md) (中文) for frequently asked questions, [docs/release-checklist.md](docs/release-checklist.md) (中文) for the release/deploy/rollback checklist (`scripts/smoke.sh` is a read-only post-deploy smoke check), [docs/roadmap.md](docs/roadmap.md) (中文) for the public roadmap and current status, [docs/launch.md](docs/launch.md) (中文) for the public launch overview, and [docs/llm-providers-secrets.md](docs/llm-providers-secrets.md) (中文) for the provider secret encryption design.
+Start with the 5-minute guide in [docs/quickstart.en.md](docs/quickstart.en.md). For team deployments, see the [production deployment checklist](docs/production.en.md) (Google-only sign-in, cloud desktop disabled, Caddy reverse proxy, backup/upgrade). See [docs/self-hosting.en.md](docs/self-hosting.en.md) for long-term self-hosting — start with §1.1 "Choosing a deployment path" (Docker Compose §4.4, prebuilt release artifacts §4.5, prebuilt container image §4.6, source + systemd §3/§5.2; plus Nginx+HTTPS, backup/upgrade/rollback and §7 common deployment problems). Also see [docs/faq.md](docs/faq.md) (中文) for frequently asked questions, [docs/release-checklist.md](docs/release-checklist.md) (中文) for the release/deploy/rollback checklist (`scripts/smoke.sh` is a read-only post-deploy smoke check), [docs/roadmap.md](docs/roadmap.md) (中文) for the public roadmap and current status, [docs/launch.md](docs/launch.md) (中文) for the public launch overview, and [docs/llm-providers-secrets.md](docs/llm-providers-secrets.md) (中文) for the historical provider secret encryption design.
 
 ## Contributing
 

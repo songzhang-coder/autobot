@@ -55,7 +55,7 @@ func (k *Kernel) sessionModel(stored map[string]string) (modelBinding, error) {
 }
 
 func (k *Kernel) defaultBinding() (modelBinding, error) {
-	// 设置页保存的数据库默认模型优先于网关环境变量；每次解析现查，切换默认无需重启网关。
+	// 既有数据库默认模型记录优先于网关环境变量；每次解析现查（兼容旧库已保存的默认服务商，P97 起无 UI 写入）。
 	if k.store != nil {
 		rec, ok, err := k.store.DefaultLLMProvider(context.Background())
 		if err != nil {
@@ -70,10 +70,10 @@ func (k *Kernel) defaultBinding() (modelBinding, error) {
 				AuthToken: strings.TrimSpace(rec.AuthToken),
 			}
 			if err := b.check(); err != nil {
-				return modelBinding{}, ErrModel{Msg: "数据库默认模型（设置页）" + err.Msg}
+				return modelBinding{}, ErrModel{Msg: "数据库默认模型" + err.Msg}
 			}
 			if b.Protocol != "cursor" && b.APIKey == "" && b.AuthToken == "" {
-				return modelBinding{}, ErrModel{Msg: "数据库默认模型缺少 API Key 或 Auth Token，请在设置页补全，或在网关环境变量中配置 LLM_*"}
+				return modelBinding{}, ErrModel{Msg: "数据库默认模型缺少 API Key 或 Auth Token，请在网关环境变量中配置 LLM_*"}
 			}
 			return b, nil
 		}
@@ -81,7 +81,7 @@ func (k *Kernel) defaultBinding() (modelBinding, error) {
 
 	m := k.defaultModel
 	if m == (config.Model{}) {
-		return modelBinding{}, ErrModel{Msg: "未配置模型：会话没有选择模型服务商，网关也没有配置默认模型。请在设置页配置默认模型，或设置网关环境变量 LLM_PROVIDER、LLM_MODEL、LLM_BASE_URL（cursor 协议除外）和 LLM_API_KEY 后重启网关"}
+		return modelBinding{}, ErrModel{Msg: "未配置模型：会话没有选择模型服务商，网关也没有配置默认模型。请在网关环境变量设置 LLM_PROVIDER、LLM_MODEL、LLM_BASE_URL（cursor 协议除外）和 LLM_API_KEY 后重启网关"}
 	}
 	b := modelBinding{Protocol: m.Protocol, BaseURL: strings.TrimRight(m.BaseURL, "/"), Model: m.Model, APIKey: m.APIKey, AuthToken: m.AuthToken}
 	if err := b.check(); err != nil {
@@ -89,7 +89,7 @@ func (k *Kernel) defaultBinding() (modelBinding, error) {
 	}
 	// 默认模型缺少凭据时在上游请求前就给出明确错误，避免用户发消息后只看到上游 401。
 	if b.Protocol != "cursor" && b.APIKey == "" && b.AuthToken == "" {
-		return modelBinding{}, ErrModel{Msg: "未配置 API Key：部署配置的默认模型（LLM_*）缺少 LLM_API_KEY 或 LLM_AUTH_TOKEN，请在网关环境变量中设置，或在设置页配置默认模型"}
+		return modelBinding{}, ErrModel{Msg: "未配置 API Key：部署配置的默认模型（LLM_*）缺少 LLM_API_KEY 或 LLM_AUTH_TOKEN，请在网关环境变量中设置"}
 	}
 	return b, nil
 }

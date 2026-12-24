@@ -1,5 +1,4 @@
 import { Codicon } from '@/shared/ui'
-import { OnboardingCard } from '@/features/llm-config/OnboardingCard'
 import { dutyBrief } from '../autoAIHostAppModel'
 import {
   botAvatarOf,
@@ -20,29 +19,16 @@ export function HostHome({
   onOpen,
   onCreate,
   onOpenSettings,
-  onOpenModelSettings,
-  onboardingDismissed,
-  onDismissOnboarding,
 }: {
   title: string
   bots?: BotListItem[]
   onOpen?: (sessionId: string) => void
   onCreate?: () => void
   onOpenSettings?: (botId: string) => void
-  onOpenModelSettings?: () => void
-  onboardingDismissed?: boolean
-  onDismissOnboarding?: () => void
 }) {
   return (
     <div className="host-home">
       <h1 className="host-home-title">{title}</h1>
-      {bots.length === 0 && onOpenModelSettings && !onboardingDismissed ? (
-        <OnboardingCard
-          onOpenModelSettings={onOpenModelSettings}
-          onCreateAssistant={() => onCreate?.()}
-          onDismiss={() => onDismissOnboarding?.()}
-        />
-      ) : null}
       <ul className="host-home-list">
         {bots.map((item) => {
           const sid = botSessionIdOf(item)
@@ -79,22 +65,6 @@ export function HostHome({
                 <Codicon name="add" size={18} />
               </span>
               <span className="host-home-row-title">新建助手</span>
-            </button>
-          </li>
-        ) : null}
-        {onOpenModelSettings ? (
-          <li>
-            <button
-              type="button"
-              className="host-home-row is-model-settings"
-              onClick={onOpenModelSettings}
-              aria-label="打开模型设置"
-            >
-              <span className="host-bot-rail-add-face" aria-hidden>
-                <Codicon name="settings-gear" size={18} />
-              </span>
-              <span className="host-home-row-title">模型设置</span>
-              <span className="host-home-row-duty">配置默认模型与连通性测试</span>
             </button>
           </li>
         ) : null}

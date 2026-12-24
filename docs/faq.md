@@ -20,22 +20,24 @@ A：这是预期结果，不是统计 bug。`agent.web_sessions` 记录的是**�
 
 ### 2. 模型配置与密钥加密
 
-**Q：没有配置模型会怎样？**
-A：助手会返回结构化的 `session.error`（提示未配置模型），不会静默失败。配置方式二选一：
-1. 环境变量：`LLM_PROVIDER`、`LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`（与 `LLM_AUTH_TOKEN`）；
-2. 页面「模型设置」（任意助手设置里的「模型」页签、侧栏底部齿轮，或直接打开 `/settings/models`），通过 `/api/llm/providers` 管理多个服务商并设为默认。
+> **已移除会话归档与模型设置（改由部署配置模型）**：v0.2.94 起代码里彻底删除了会话归档与模型设置（`/settings/models`、`/api/llm/providers`、`/api/llm/status`、`/api/sessions/archive` 均不再提供）；已有部署库中的归档会话与默认服务商行保留为只读遗留（不删表、不写 DROP）。
 
-**Q：页面配置和 `LLM_*` 谁优先？**
-A：数据库里的默认服务商优先于环境变量 `LLM_*`；在页面上切换默认或改配置后**热生效，无需重启网关**。`/api/llm/status` 会显示当前 `source`（`db` 或 `env`）。
+**Q：没有配置模型会怎样？**
+A：助手会返回结构化的 `session.error`（提示未配置模型），不会静默失败。配置方式：
+1. 环境变量：`LLM_PROVIDER`、`LLM_BASE_URL`、`LLM_MODEL`、`LLM_API_KEY`（与 `LLM_AUTH_TOKEN`）；
+2. 或通过插件商店的 llm 插件（LLM Switch）添加服务商，再在助手设置的「主 bot 模型」中选择。
+
+**Q：数据库里的旧默认服务商和 `LLM_*` 谁优先？**
+A：已有部署库里若存在历史写入的数据库默认服务商行，运行路径仍只读优先解析它，其次才是环境变量 `LLM_*`；v0.2.94 起已移除模型设置页与写接口，不能再通过页面或 API 修改数据库默认服务商，请改用 `LLM_*` 或 llm 插件。
 
 **Q：密钥会回显或落日志吗？**
 A：API 响应只返回 `hasApiKey` / `hasAuthToken` 布尔值，不回显明文；密钥写入数据库前用 AES-256-GCM 加密（主密钥由 `AUTOBOT_SECRET_KEY` 提供，支持 `AUTOBOT_SECRET_KEY_VERSION` / `AUTOBOT_SECRET_KEYS` 多版本轮换）。注意：**备份数据库时要同时妥善保管主密钥**，否则密文无法解密；丢失主密钥无法恢复已保存的 key。
 
-**Q：模型连通性怎么测？**
-A：在「模型设置」里保存后可点击测试（`POST /api/llm/providers/{id}/test`，8 秒超时，返回脱敏后的结果）。也可以先用环境变量配置并重启网关验证。
+**Q：模型连通性怎么验证？**
+A：用环境变量配置好 `LLM_*` 并重启网关后直接发一条消息验证；失败时对话里会追加中文下一步说明。
 
-**Q：测试连通性失败了，先改哪里？**
-A：页面会在原始错误下方给出下一步提示：401/403 先核对 API Key 与模型权限；404 检查 Base URL 是否带 `/v1` 以及模型名；超时/域名解析失败检查网络与代理；TLS 证书错误需确认服务商证书或网关信任链。原始错误仍保留在同一行，便于对照服务商文档。
+**Q：调用模型报 401/403 或连接失败，先改哪里？**
+A：401/403 先核对部署配置的 `LLM_API_KEY` / `LLM_BASE_URL` 与模型权限；404 检查 Base URL 是否带 `/v1` 以及模型名；超时/域名解析失败检查网络与代理；TLS 证书错误需确认服务商证书或网关信任链。原始错误仍保留在同一行，便于对照服务商文档。
 
 ### 3. 添加本机与 runtime
 
@@ -80,9 +82,9 @@ A：不会全局 `pkill`/`systemctl stop`。它只管理自己在 `.autobot/` �
 |---|---|---|
 | 打开 `/` 是登录页 | 未登录，或 `WS_LOCAL_LOGIN` 未开且未配 Google 登录 | 访问 `/api/auth/local/login`（仅本机），或配置 Google 登录 |
 | 接口 401 | 没带 `ws_auth` Cookie / 代理剥离 Cookie | 确认同源与代理头；`/api/auth/me` 自检 |
-| `session.error` 提示未配置模型 | 无 `LLM_*` 且数据库无默认服务商 | 配环境变量或到 `/settings/models` 添加并设为默认 |
+| `session.error` 提示未配置模型 | 无 `LLM_*` 且数据库无默认服务商 | 在部署配置（`.env`）中配 `LLM_*` 后重启网关 |
 | `/api/version` 或 `/api/health` 404 | 这些路径不存在 | 用 `GET /healthz`；runtime 版本用 `/api/runtime/version?os=…&arch=…` |
-| `/settings/models` 直接访问 404 | 使用了旧版本网关 | 升级到 v0.2.1+（已支持 SPA 深链回退） |
+| `/settings/models` 或 `/api/llm/status` 返回 404 | v0.2.94+ 已移除模型设置 | 预期行为：模型改由部署配置（`LLM_*`）或 llm 插件提供 |
 | 新建助手报 400（缺 workspaceDevice） | 没有在线工作环境 | 先「添加本机」并等 runtime 上线 |
 | runtime 一直离线 | token 失效、网络/代理不通、`AUTOAI_CONFIG` 路径错误 | 看 runtime 日志；重新生成设备票据；确认 `url` 指向 `/ws/device` |
 | 端口被占用 | 18080/8765/15432 已被其它进程使用 | 改 `WS_PORT` / `AUTOBOT_PORT` / `DATABASE_URL` 端口 |
@@ -111,22 +113,24 @@ A: That is expected, not a bug. `agent.web_sessions` tracks **browser login stat
 
 ### 2. Model configuration and secret encryption
 
-**Q: What happens if no model is configured?**
-A: The assistant returns a structured `session.error` saying no model is configured (it fails loudly, not silently). Configure either:
-1. Environment: `LLM_PROVIDER`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` (or `LLM_AUTH_TOKEN`); or
-2. The **Models** settings UI (any assistant's settings → Models, the gear in the sidebar, or `/settings/models`), backed by `/api/llm/providers`.
+> **Session archive and model settings removed (models are configured by deployment config)**: as of v0.2.94 the code no longer ships session archiving or the model settings page (`/settings/models`, `/api/llm/providers`, `/api/llm/status`, `/api/sessions/archive` are gone). Existing archived sessions and default-provider rows in deployed databases stay as read-only legacy data (no drops, no destructive migration).
 
-**Q: Which wins, the UI/DB setting or `LLM_*`?**
-A: The DB default provider takes precedence over `LLM_*`, and switching/applying changes takes effect immediately **without restarting the gateway**. `/api/llm/status` reports the active `source` (`db` or `env`).
+**Q: What happens if no model is configured?**
+A: The assistant returns a structured `session.error` saying no model is configured (it fails loudly, not silently). Configure it via:
+1. Environment: `LLM_PROVIDER`, `LLM_BASE_URL`, `LLM_MODEL`, `LLM_API_KEY` (or `LLM_AUTH_TOKEN`); or
+2. The llm plugin (LLM Switch) from the plugin store, then pick it under "主 bot 模型" in the assistant settings.
+
+**Q: Which wins, an existing DB default provider or `LLM_*`?**
+A: If a deployed database still holds a legacy default-provider row, the read-only runtime path prefers it over `LLM_*`; since v0.2.94 the page and write APIs are gone, so configure models through `LLM_*` or the llm plugin instead.
 
 **Q: Are API keys echoed back or logged?**
 A: Responses only expose `hasApiKey` / `hasAuthToken` booleans. Secrets are encrypted at rest with AES-256-GCM before hitting the database, using a master key from `AUTOBOT_SECRET_KEY` (with `AUTOBOT_SECRET_KEY_VERSION` / `AUTOBOT_SECRET_KEYS` for rotation). **Back up the master key together with your database** — losing it means stored keys cannot be decrypted.
 
-**Q: How do I test connectivity?**
-A: Use the test button in Model settings (`POST /api/llm/providers/{id}/test`, 8s timeout, redacted result), or configure `LLM_*` and restart the gateway.
+**Q: How do I verify connectivity?**
+A: Configure `LLM_*` in the deployment config, restart the gateway, and send a message; failures append a Chinese next-step hint in the conversation.
 
-**Q: The connectivity test failed — what should I check first?**
-A: The page now shows a next-step hint under the raw error: for 401/403 check the API key and model permissions; for 404 check whether the Base URL includes `/v1` and whether the model name is valid; for timeouts/DNS failures check network and proxy; for TLS certificate errors verify the provider certificate or the gateway trust chain. The raw error stays on the same row for cross-checking provider docs.
+**Q: Model calls fail with 401/403 or connection errors — what should I check first?**
+A: For 401/403 check `LLM_API_KEY` / `LLM_BASE_URL` and model permissions in your deployment config; for 404 check whether the Base URL includes `/v1` and whether the model name is valid; for timeouts/DNS failures check network and proxy; for TLS certificate errors verify the provider certificate or the gateway trust chain. The raw error stays on the same row for cross-checking provider docs.
 
 ### 3. Adding a machine and the runtime
 
@@ -171,9 +175,9 @@ A: No global `pkill` or `systemctl stop`. It only manages the processes it recor
 |---|---|---|
 | `/` shows the login page | Not logged in, or `WS_LOCAL_LOGIN` disabled without Google login | Open `/api/auth/local/login` (local only) or configure Google login |
 | API returns 401 | Missing `ws_auth` cookie / proxy strips cookies | Check origin and proxy headers; verify with `/api/auth/me` |
-| `session.error` says no model configured | No `LLM_*` and no DB default provider | Set env vars or add a provider at `/settings/models` and make it default |
+| `session.error` says no model configured | No `LLM_*` and no DB default provider | Set `LLM_*` in the deployment config (`.env`) and restart the gateway |
 | `/api/version` or `/api/health` returns 404 | Those routes do not exist | Use `GET /healthz`; runtime version via `/api/runtime/version?os=…&arch=…` |
-| Direct `/settings/models` returns 404 | Old gateway build | Upgrade to v0.2.1+ (SPA deep-link fallback) |
+| `/settings/models` or `/api/llm/status` returns 404 | Model settings were removed in v0.2.94 | Expected: models come from deployment config (`LLM_*`) or the llm plugin |
 | Creating an assistant returns 400 (missing workspaceDevice) | No online workspace | Add your machine and wait for the runtime to come online |
 | Runtime stays offline | Expired ticket, blocked network/proxy, wrong `AUTOAI_CONFIG` | Check runtime logs; regenerate the device ticket; ensure `url` points to `/ws/device` |
 | Port already in use | 18080/8765/15432 taken | Change `WS_PORT` / `AUTOBOT_PORT` / `DATABASE_URL` port |

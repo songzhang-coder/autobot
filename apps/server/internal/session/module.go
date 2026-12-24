@@ -39,7 +39,6 @@ func (m *Module) Init(ctx *app.AppContext) error {
 // RegisterRoutes 注册会话及系统配置相关路由。
 func (m *Module) RegisterRoutes(mux *http.ServeMux) error {
 	access.Handle(m.ctx, mux, "/api/sessions", access.Kinds(access.Web), m.handleSessions)
-	access.Handle(m.ctx, mux, "/api/sessions/archive", access.Kinds(access.Web), m.handleSessionArchive)
 	access.Handle(m.ctx, mux, "/api/sessions/recall", access.Kinds(access.Web), m.handleRecall)
 	access.Handle(m.ctx, mux, "/api/sessions/replay", access.Kinds(access.Web, access.Runner), m.handleReplay)
 	access.Handle(m.ctx, mux, "/api/sessions/overrides", access.Kinds(access.Web), m.handleOverrides)
@@ -176,39 +175,6 @@ func (m *Module) closeSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.NoContent(w)
-}
-
-// handleSessionArchive 归档 / 取消归档会话。
-//
-// 归档只写 sessions.archived_at：事件、标题、覆盖配置全部保留，列表查询过滤掉，
-// 与 DELETE /api/sessions 的物理删除区分开（左栏按钮已改为「归档」）。
-// POST = 归档，DELETE = 取消归档。
-func (m *Module) handleSessionArchive(w http.ResponseWriter, r *http.Request) {
-	if !httpx.Method(w, r, http.MethodPost, http.MethodDelete) {
-		return
-	}
-	scope, ok := access.RequireSession(m.ctx, w, r, r.URL.Query().Get("sessionId"), access.Web)
-	if !ok {
-		return
-	}
-	sessionID, owner := scope.SessionID, scope.UserID
-	archived := r.Method != http.MethodDelete
-	var changed bool
-	var err error
-	if archived {
-		changed, err = m.ctx.Store.ArchiveSession(r.Context(), owner, sessionID)
-	} else {
-		changed, err = m.ctx.Store.RestoreSession(r.Context(), owner, sessionID)
-	}
-	if err != nil {
-		httpx.Error(w, http.StatusInternalServerError, err)
-		return
-	}
-	if !changed {
-		httpx.Error(w, http.StatusNotFound, errors.New("session not found"))
-		return
-	}
-	httpx.Success(w, map[string]any{"sessionId": sessionID, "archived": archived})
 }
 
 // handleRecall 撤回用户输入：main run 从 body.index 起的消息移出时间线与模型上下文，正在进行的 turn 一并停下。

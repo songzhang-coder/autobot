@@ -12,7 +12,7 @@
 
 <p align="center">简体中文 · <a href="README.en.md">English</a> · <a href="docs/quickstart.md">5 分钟上手</a> · <a href="docs/production.md">正式环境部署</a> · <a href="docs/roadmap.md">路线图</a> · <a href="docs/faq.md">FAQ</a> · <a href="docs/self-hosting.md">自托管</a></p>
 
-> **最新动态**：autobot v0.2.93 已发布（[Release v0.2.93](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.93)）
+> **最新动态**：autobot v0.2.94 已发布（[Release v0.2.94](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.94)）
 
 **autobot 是一组常驻的 bot（长期助手），不是「你问一句、它答一句」的一次性 agent。**
 
@@ -31,7 +31,7 @@
 **30 秒了解 autobot**
 
 - **常驻 bot 的运行底座**：Web 工作台 + Go 网关 + Rust 无头 runtime，`./scripts/quickstart.sh` 或 Docker 一条命令跑起来；bot 的会话、通道绑定与唤醒记录都在网关与 PostgreSQL 里（架构见 [docs/architecture.md](docs/architecture.md)）。
-- **浏览器即工作台**：多会话、插件页签、模型设置、远程操作都在一个 Web UI 里，无需本地 IDE。
+- **浏览器即工作台**：多会话、插件页签、远程操作都在一个 Web UI 里，无需本地 IDE。
 - **多模型、可自带 Key**：OpenAI / Anthropic / Cursor / Realtime 等协议；环境变量或 UI 配置均可，改默认模型热生效。UI 里保存的 API Key 用 AES-256-GCM 加密落库、不再回显明文，可随时切换或删除默认服务商（删错时会提示先把另一个设为默认）。
 - **报错看得懂**：模型调用失败、输出为空、上下文超长、限流等中断会在对话里给出中文可读原因，而不是只显示 `model_error` 之类的原因码。
 - **Agent 真的能动手**：Go AgentLoop 内置工具、技能、远程 MCP；配「本机 / SSH 工作环境」后可远程执行与操作页面。
@@ -83,7 +83,7 @@ psql "$DATABASE_URL" -c "INSERT INTO agent.web_sessions (token, user_id, provide
 
 **模型：** 助手要回复消息，需要先配置一个模型；`env.example` 里的 `LLM_*` 默认都注释掉了。没有模型时，助手的第一轮会失败，提示「任务已中断：未配置模型…」。在 `.env` 中取消注释并填写下面几项，然后重启网关：
 
-未配置默认模型时，输入框上方会常驻提示「尚未配置默认模型：现在发送会失败」并提供「去配置」直达「模型设置」；配好后提示会自动消失，无需刷新页面（首次引导卡片也会每 5 秒只读刷新模型状态）。如果 `LLM_*` 只填了一部分（例如写了 `LLM_PROVIDER` / `LLM_MODEL` 但没填 `LLM_BASE_URL`，或非 `cursor` 协议没有 `LLM_API_KEY` / `LLM_AUTH_TOKEN`，或协议、模型名无效），网关启动时会校验默认模型，打印 `default model config invalid` 并以 exit 1 退出；按提示补齐后重启即可。`LLM_*` 全都不填时网关可以正常启动，但助手首轮会报「未配置模型…」。`cursor` 协议不需要 `LLM_BASE_URL` 和 API Key。
+未配置默认模型时，输入框上方会常驻提示「尚未配置默认模型：现在发送会失败」，请在部署配置（`.env` 的 `LLM_*` 环境变量）中补齐后重启网关。如果 `LLM_*` 只填了一部分（例如写了 `LLM_PROVIDER` / `LLM_MODEL` 但没填 `LLM_BASE_URL`，或非 `cursor` 协议没有 `LLM_API_KEY` / `LLM_AUTH_TOKEN`，或协议、模型名无效），网关启动时会校验默认模型，打印 `default model config invalid` 并以 exit 1 退出；按提示补齐后重启即可。`LLM_*` 全都不填时网关可以正常启动，但助手首轮会报「未配置模型…」。`cursor` 协议不需要 `LLM_BASE_URL` 和 API Key。
 
 ```env
 LLM_PROVIDER=openai          # 协议：openai / anthropic / cursor，或 realtime 类协议
@@ -128,7 +128,7 @@ docker compose down        # 加 -v 同时删除数据卷
 
 构建工具链与 CI 保持一致：`Dockerfile` 的 `oven/bun:<版本>` 与 `package.json` 的 `packageManager`、`.github/workflows` 里的 `bun-version` 相同（当前 1.4.5，`scripts/check-docker-config.sh` 与单测会校验）；容器内已在 workspace 根完成 `bun install`，`build:web` 通过 `AUTOBOT_BUILD_WEB_SKIP_INSTALL=1` 跳过内层安装。
 
-`docker compose` 会为本地体验启用 `WS_LOCAL_LOGIN=1` 并自动创建 `local-dev` 登录态；**仅限本机体验，生产部署请关闭 `WS_LOCAL_LOGIN` 并配置 Google/OIDC 登录**。默认模型可在登录后打开「模型设置」配置，或通过 `.env`/compose 的 `LLM_*` 环境变量提供。容器内已内置对应架构的 `autoai-runtime`（`linux-x64` / `linux-arm64`），`docker run` 后即可在「本机环境」新建会话，无需再手工安装 runtime。
+`docker compose` 会为本地体验启用 `WS_LOCAL_LOGIN=1` 并自动创建 `local-dev` 登录态；**仅限本机体验，生产部署请关闭 `WS_LOCAL_LOGIN` 并配置 Google/OIDC 登录**。默认模型通过 `.env`/compose 的 `LLM_*` 环境变量提供（模型设置页已移除，改由部署配置模型）。容器内已内置对应架构的 `autoai-runtime`（`linux-x64` / `linux-arm64`），`docker run` 后即可在「本机环境」新建会话，无需再手工安装 runtime。
 
 长期跑 Compose 的端口、环境变量、备份/升级/回滚与常见问题见 [docs/self-hosting.md §4.4 Docker Compose 一键部署](docs/self-hosting.md#44-docker-compose-一键部署)；预构建镜像（GHCR）与离线 tar 见 [§4.6](docs/self-hosting.md#46-用预构建镜像部署ghcr)。
 
@@ -141,10 +141,6 @@ docker compose down        # 加 -v 同时删除数据卷
 | 登录页 | 工作台空状态 | 新建助手弹窗 |
 |---|---|---|
 | ![登录页](docs/images/login.png) | ![工作台空状态](docs/images/workbench-empty.png) | ![新建助手](docs/images/new-assistant.png) |
-
-| 三步首次引导 | 模型设置 | 添加服务商 |
-|---|---|---|
-| ![三步首次引导](docs/images/onboarding.png) | ![模型设置](docs/images/model-settings.png) | ![添加服务商](docs/images/model-provider-form.png) |
 
 可复现的本机步骤与预期输出见 [docs/demo.md](docs/demo.md)；组件拓扑与数据流见 [docs/architecture.md](docs/architecture.md)。
 
@@ -184,7 +180,7 @@ autobot 是以 **Go WebSocket 网关**（`agent-go`）为核心的 Agent 运行�
 
 用网关环境变量 `LLM_PROVIDER`、`LLM_MODEL`、`LLM_BASE_URL`、`LLM_API_KEY`（可选 `LLM_AUTH_TOKEN`）配置默认模型，见[快速开始](#快速开始)。配置了插件商店时，也可以用 llm 插件（LLM Switch）添加服务商，再在助手设置的「主 bot 模型」中选择；选中后由网关写入会话的 `LLM_*`。
 
-也可以由设置页/后端 API 管理数据库默认模型（`/api/llm/providers`、`/api/llm/status`）；数据库默认模型优先于网关环境变量 `LLM_*`，切换后无需重启网关即热生效。「添加服务商」表单顶部提供 OpenAI 兼容 / DeepSeek / Anthropic / 自定义 快捷预设（只填协议、Base URL 与建议模型名，不填 Key、不自动保存）。登录后打开任意助手的「助手设置」→「模型」页即可配置（也可直接访问 `/settings/models` 深链）。密钥只在保存时写入，列表与状态接口不回显明文；默认服务商卡片带「当前默认」标记，要删除时需要先把另一个设为默认（唯一的默认服务商删除会清空默认并提示）。API 约定与安全边界见 [docs/llm-config.md](docs/llm-config.md)，静态加密设计见 [docs/llm-providers-secrets.md](docs/llm-providers-secrets.md)。
+> **已移除会话归档与模型设置（改由部署配置模型）**：自 v0.2.94 起，代码里删除了会话归档与模型设置/LLM 配置页（`/settings/models`、`/api/llm/providers`、`/api/llm/status` 与 `/api/sessions/archive` 均不再提供）。模型仍通过网关环境变量 `LLM_*` 或 llm 插件配置；已有部署库中既有的默认服务商行与归档会话数据保留为只读遗留（不删表、不写 DROP）。历史设计说明见 [docs/llm-config.md](docs/llm-config.md) 与 [docs/llm-providers-secrets.md](docs/llm-providers-secrets.md)。
 
 模型调用失败时，对话里会追加一条可读的中文说明（例如未配置模型、上游连接失败、输出为空、上下文超长、限流），保留原始原因码便于排查；同一错误不会重复插入。
 
@@ -370,7 +366,7 @@ scripts/                   # 构建脚本（build:web / build:server / build:run
 
 ## 路线图
 
-5 分钟上手指南见 [docs/quickstart.md](docs/quickstart.md)；公开路线图与当前进展见 [docs/roadmap.md](docs/roadmap.md)；常见问题见 [docs/faq.md](docs/faq.md)；面向团队的正式环境清单（只开 Google 登录、关闭平台云桌面、Caddy 反代与备份升级）见 [docs/production.md](docs/production.md)；长期自助部署见 [docs/self-hosting.md](docs/self-hosting.md)（先看 §1.1「三条部署路径怎么选」：Docker Compose 一键部署 §4.4、Release 预编译产物手动部署 §4.5、预构建镜像（GHCR）§4.6、源码 + systemd §3/§5.2；含 Nginx+HTTPS、备份升级回滚与 §7 常见部署问题）；部署/发布流程与回滚见 [docs/release-checklist.md](docs/release-checklist.md)（部署后可用 `scripts/smoke.sh` 做只读自检）；对外发布介绍见 [docs/launch.md](docs/launch.md)；模型服务商密钥静态加密设计见 [docs/llm-providers-secrets.md](docs/llm-providers-secrets.md)。
+5 分钟上手指南见 [docs/quickstart.md](docs/quickstart.md)；公开路线图与当前进展见 [docs/roadmap.md](docs/roadmap.md)；常见问题见 [docs/faq.md](docs/faq.md)；面向团队的正式环境清单（只开 Google 登录、关闭平台云桌面、Caddy 反代与备份升级）见 [docs/production.md](docs/production.md)；长期自助部署见 [docs/self-hosting.md](docs/self-hosting.md)（先看 §1.1「三条部署路径怎么选」：Docker Compose 一键部署 §4.4、Release 预编译产物手动部署 §4.5、预构建镜像（GHCR）§4.6、源码 + systemd §3/§5.2；含 Nginx+HTTPS、备份升级回滚与 §7 常见部署问题）；部署/发布流程与回滚见 [docs/release-checklist.md](docs/release-checklist.md)（部署后可用 `scripts/smoke.sh` 做只读自检）；对外发布介绍见 [docs/launch.md](docs/launch.md)；模型服务商密钥静态加密设计（历史说明）见 [docs/llm-providers-secrets.md](docs/llm-providers-secrets.md)。
 
 ---
 

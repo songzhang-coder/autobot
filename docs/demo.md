@@ -18,7 +18,7 @@ curl -sS http://127.0.0.1:8765/healthz
 {"data":{"modules":[{"name":"auth","ok":true},{"name":"bots","ok":true},{"name":"session","ok":true},{"name":"runtimepkg","ok":true},{"name":"runtime","ok":true},{"name":"channel","ok":true}]},"ok":true}
 ```
 
-真实健康检查路由是 `/healthz`；`/api/version`、`/api/health` 不存在（404）。`/api/runtime/version` 需要带 `?os=linux&arch=x64` 才会读取 runtime 制品并返回 `version`（本仓库 v0.2.93 为 `0.2.93`）；无参数时返回 `ok:true` 且 `version` 为空字符串，属正常现象。
+真实健康检查路由是 `/healthz`；`/api/version`、`/api/health` 不存在（404）。`/api/runtime/version` 需要带 `?os=linux&arch=x64` 才会读取 runtime 制品并返回 `version`（本仓库 v0.2.94 为 `0.2.94`）；无参数时返回 `ok:true` 且 `version` 为空字符串，属正常现象。
 
 ## 2. 本地开发登录（仅本机）
 
@@ -52,7 +52,7 @@ curl -sS -b /tmp/autoai-cookies.txt http://127.0.0.1:8765/api/auth/me
    bun run build:runtime
    ```
 
-   它生成当前平台的 `autoai-runtime` 并复制到 `{WS_AGENTS_ROOT}/runtime-artifacts`（或 `AUTOAI_RUNTIME_ARTIFACTS`），例如 `autoai-runtime-linux-x64` 与同名 `.json` 清单（`version` 为 `0.2.93`）。
+   它生成当前平台的 `autoai-runtime` 并复制到 `{WS_AGENTS_ROOT}/runtime-artifacts`（或 `AUTOAI_RUNTIME_ARTIFACTS`），例如 `autoai-runtime-linux-x64` 与同名 `.json` 清单（`version` 为 `0.2.94`）。
 
 2. 在界面点「添加本机」，按提示复制安装命令到目标机执行（命令包含一次性 token，请勿公开分享）。Linux 安装脚本支持经 `bash -s --` 传入 `--dry-run`（只打印检测结果与目标路径，不下载不写入）、`--no-restart`（只更新二进制与配置，不停/不重启旧 runtime）和 `--config PATH`（独立配置文件路径）：
 
@@ -112,20 +112,15 @@ WebSocket 入口为 `/ws?channel=web&userId=<用户>&sessionId=<会话>`。发�
 |---|---|---|
 | ![登录页](images/login.png) | ![工作台空状态](images/workbench-empty.png) | ![新建助手](images/new-assistant.png) |
 
-| 三步首次引导 | 模型设置 | 添加服务商 |
-|---|---|---|
-| ![三步首次引导](images/onboarding.png) | ![模型设置](images/model-settings.png) | ![添加服务商](images/model-provider-form.png) |
-
-整页截图（登录/工作台/新建助手）为 1440×900，弹窗截图（三步引导/模型设置/添加服务商）为 1042×661 PNG；已检查不包含 token/密钥/内网信息。
+整页截图（登录/工作台/新建助手）为 1440×900 PNG；已检查不包含 token/密钥/内网信息。**已移除会话归档与模型设置（改由部署配置模型）**：v0.2.94 起首登引导卡片与模型设置页已删除，`docs/images/` 中 `onboarding.png`、`model-settings.png`、`model-provider-form.png` 仅作历史留档。
 
 截图对应的真实界面要素（可用它核对文档是否过期）：
 
 - 登录页：未配置 Google/OIDC 时只有「本地登录」入口，不展示任何账号；
-- 工作台空状态：三步首次引导卡片（配置模型 → 添加本机 → 新建助手）；
+- 工作台空状态：助手列表与「新建助手」入口（历史截图中的三步引导卡片已在 v0.2.94 移除）；
 - 新建助手弹窗：工作环境是**必选**下拉框（无可用设备时显示「必选：选择工作环境」），旁边是「添加本机 / 新建 Ubuntu 云桌面 / 刷新」；
-- 三步引导第 2 步点「添加本机」时先**只读检查 runtime 制品**，显示「已就绪（含版本）」或缺失提示，制品缺失时不会生成安装命令；
-- 模型设置：无服务商时显示「尚未配置默认模型」并有「去配置」入口；未配置主密钥时明确提示「密钥以明文兼容模式存储」。
+- 新建助手弹窗里点「添加本机」时先**只读检查 runtime 制品**，显示「已就绪（含版本）」或缺失提示，制品缺失时不会生成安装命令。
 
 ## English summary
 
-This demo covers the real, reproducible local flow: `GET /healthz` health check; local development login with `WS_LOCAL_LOGIN=1`; adding a local machine runtime via the install command (`bun run build:runtime`, with installer `--dry-run` / `--no-restart` / `--config` flags); creating a session and exercising the runtime PTY data plane over HTTP; and the `/ws` prompt flow. Screenshots in [docs/images](images/) come from a fresh isolated deployment (gateway on port 8765, its own PostgreSQL data directory, no assistants and no usable workspace device) and show the real login page, empty workbench, new-assistant dialog, first-run onboarding card, model settings and the add-provider form; no AI conversation is shown. Real AI replies require a valid `LLM_API_KEY` / `LLM_AUTH_TOKEN` — without one, model calls stop at upstream HTTP 401, which is a documented limitation rather than a verified success.
+This demo covers the real, reproducible local flow: `GET /healthz` health check; local development login with `WS_LOCAL_LOGIN=1`; adding a local machine runtime via the install command (`bun run build:runtime`, with installer `--dry-run` / `--no-restart` / `--config` flags); creating a session and exercising the runtime PTY data plane over HTTP; and the `/ws` prompt flow. Screenshots in [docs/images](images/) come from a fresh isolated deployment (gateway on port 8765, its own PostgreSQL data directory, no assistants and no usable workspace device) and show the real login page, empty workbench and new-assistant dialog (the old first-run onboarding card and model settings screenshots are kept as historical archives); session archive and model settings were removed in v0.2.94 and models are configured by deployment config; no AI conversation is shown. Real AI replies require a valid `LLM_API_KEY` / `LLM_AUTH_TOKEN` — without one, model calls stop at upstream HTTP 401, which is a documented limitation rather than a verified success.

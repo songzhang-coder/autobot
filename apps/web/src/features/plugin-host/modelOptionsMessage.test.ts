@@ -21,9 +21,8 @@ describe('modelOptionsEmptyText', () => {
     expect(text).not.toContain('终端')
   })
 
-  it('asks to add a provider when the list is simply empty', () => {
+  it('explains the gateway default model when the list is simply empty', () => {
     const text = modelOptionsEmptyText('')
-    expect(text).toContain('模型设置')
     expect(text).toContain('LLM_*')
     expect(text).not.toContain('LLM Switch')
   })

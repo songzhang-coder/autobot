@@ -71,7 +71,7 @@ func (s *Server) tryStatic(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // trySpaFallback 对 SPA 路由返回 index.html，支持 History API。
-// 显式前端路由（如 /settings/models）始终回退；其余仅接受无扩展名且 Accept 含 text/html 的路径，
+// 显式前端路由（/、/login、/work、/plugin、/admin 及其子路径）始终回退；其余仅接受无扩展名且 Accept 含 text/html 的路径，
 // 避免把缺失的静态资源 / API 路径误判成 200。
 func (s *Server) trySpaFallback(w http.ResponseWriter, r *http.Request) bool {
 	if !isSPACandidate(r) {
@@ -152,7 +152,7 @@ func (s *Server) serveStaticFile(w http.ResponseWriter, r *http.Request, name st
 }
 
 func isSpaRoute(pathname string) bool {
-	if pathname == "/" || pathname == "/login" || pathname == "/work" || pathname == "/plugin" || pathname == "/admin" || pathname == "/settings/models" {
+	if pathname == "/" || pathname == "/login" || pathname == "/work" || pathname == "/plugin" || pathname == "/admin" {
 		return true
 	}
 	if strings.HasPrefix(pathname, "/work/") || strings.HasPrefix(pathname, "/plugin/") || strings.HasPrefix(pathname, "/admin/") {

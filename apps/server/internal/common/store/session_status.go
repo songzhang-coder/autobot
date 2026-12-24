@@ -72,13 +72,13 @@ func (s *Store) SessionHasTurn(ctx context.Context, sessionID string) (bool, err
 	return count > 0 || strings.TrimSpace(first) != "", nil
 }
 
-// ListRunningSessions 未归档且仍标为 running 的会话，网关启动时据此续跑。
+// ListRunningSessions 仍标为 running 的会话，网关启动时据此续跑。
 func (s *Store) ListRunningSessions(ctx context.Context) ([]SessionOwner, error) {
 	if s == nil {
 		return nil, nil
 	}
 	rows, err := s.query(ctx, `SELECT id, owner_user_id FROM sessions
-		WHERE status = $1 AND archived_at = ''
+		WHERE status = $1
 		ORDER BY updated_at ASC`, SessionStatusRunning)
 	if err != nil {
 		return nil, err

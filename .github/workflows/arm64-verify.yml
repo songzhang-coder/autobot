@@ -131,13 +131,13 @@ jobs:
           code="$(curl -sS -b "${JAR}" -o /tmp/arm64-me.json -w '%{http_code}' "http://127.0.0.1:${PORT}/api/auth/me")"
           [ "${code}" = "200" ]
           jq -e '.data.localLogin == true' /tmp/arm64-me.json
-          code="$(curl -sS -b "${JAR}" -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/api/llm/status")"
+          code="$(curl -sS -b "${JAR}" -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/api/sessions")"
           [ "${code}" = "200" ]
           code="$(curl -sS -b "${JAR}" -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:${PORT}/api/auth/logout")"
           [ "${code}" = "200" ]
           code="$(curl -sS -b "${JAR}" -o /dev/null -w '%{http_code}' "http://127.0.0.1:${PORT}/api/auth/me")"
           [ "${code}" = "401" ]
-          echo "login cycle: login -> me(localLogin) -> llm/status -> logout -> me 401 PASS"
+          echo "login cycle: login -> me(localLogin) -> sessions -> logout -> me 401 PASS"
 
           # 全链路：Web 登录 -> 创建设备令牌 -> 容器内启动镜像内置 arm64 runtime 注册 -> 建会话。
           # token 只经 stdin 写入容器配置文件，不出现在命令行/日志。

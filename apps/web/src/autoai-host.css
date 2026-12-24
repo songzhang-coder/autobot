@@ -563,7 +563,7 @@ a.host-sidebar-brand:hover .autoai-brand-lockup-word {
   cursor: default;
 }
 
-.host-bot-rail-card-action.is-archive:hover:not(:disabled) {
+.host-bot-rail-card-action.is-danger:hover:not(:disabled) {
   color: #8f1d1d;
 }
 
@@ -3399,12 +3399,6 @@ img.host-bot-im-media,
   background: rgba(0, 0, 0, 0.06);
 }
 
-/* 归档不是删除：中性 hover，不给红色危险暗示。 */
-.host-agent-row-icon-btn.is-archive:hover {
-  color: #111;
-  background: rgba(0, 0, 0, 0.06);
-}
-
 /* 会话行只留标题：标题占满整行，时间/条数等详情移到悬浮气泡。 */
 .host-agent-row .host-session-row-main {
   display: flex;
@@ -5720,126 +5714,6 @@ a.host-login-primary:focus-visible {
   }
 }
 
-
-/* P48-A：会话归档/恢复入口（composer meta 与左栏已归档弹层）。 */
-.host-session-archive-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 26px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ds-muted, #666);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.host-session-archive-btn:hover:not(:disabled) {
-  color: #141414;
-  background: #ffffff;
-  border-color: #d9d9d9;
-}
-
-.host-session-archive-btn:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.host-archived-anchor {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.host-archived-popover {
-  position: absolute;
-  left: calc(100% + 8px);
-  bottom: 0;
-  z-index: 40;
-  width: 260px;
-  max-height: 320px;
-  overflow-y: auto;
-  padding: 8px;
-  border: 1px solid #d9d9d9;
-  border-radius: 8px;
-  background: #ffffff;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
-}
-
-.host-archived-popover-title {
-  padding: 2px 4px 8px;
-  color: #141414;
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.host-archived-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 4px;
-  border-top: 1px solid #f0f0f0;
-}
-
-.host-archived-row-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  color: #333;
-}
-
-.host-archived-restore-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  flex: 0 0 auto;
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid #d9d9d9;
-  border-radius: 5px;
-  background: #ffffff;
-  color: #141414;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.host-archived-restore-btn:hover:not(:disabled) {
-  background: #f5f5f5;
-}
-
-.host-archived-restore-btn:disabled {
-  opacity: 0.5;
-  cursor: default;
-}
-
-.host-archived-item + .host-archived-item {
-  border-top: 1px solid #f0f0f0;
-}
-
-.host-archived-item .host-archived-row {
-  border-top: 0;
-}
-
-.host-archived-row-error {
-  padding: 0 4px 6px;
-  color: #c62828;
-  font-size: 12px;
-  line-height: 1.5;
-}
-
-.host-archived-empty {
-  padding: 6px 4px 4px;
-  border-top: 1px solid #f0f0f0;
-  color: #555;
-  font-size: 12px;
-  line-height: 1.6;
-}
 
 /* P62-A：内联加载失败（变更页签 / 帮助插件文档）：中文原因 + 重试按钮 */
 .host-inline-error {

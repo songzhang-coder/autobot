@@ -8,8 +8,7 @@
 
 ### v0.2.20 亮点
 
-- **建模更顺手**：「模型设置」支持服务商增删改、默认切换与连通性测试；数据库默认优先于 `LLM_*`，切换无需重启网关；密钥用 AES-256-GCM 加密落库、列表与状态接口不回显明文。
-- **删默认服务商不再卡住**：多服务商时删除默认项会提示「先把另一个设为默认」，唯一的默认项可删除并清空默认（前端拦下无效请求，后端允许并返回 `configured:false`）。
+- **模型配置**：模型通过部署配置的 `LLM_*` 环境变量或 llm 插件提供（v0.2.94 起已移除会话归档与模型设置，改由部署配置模型）。
 - **报错看得懂**：`turn.terminal` 的 `model_error` / `empty_output` / `prompt_too_long` / `rate_limited` 在对话里给出可读中文原因并保留原因码，重复错误不重复插入。
 - **添加本机先自检**：点「添加本机」前只读检查对应平台 runtime 制品（`GET /api/runtime/version?os=…&arch=…`），缺失时直接给可操作指引（`bun run build:runtime` 或放好 Release 制品），不再让人复制一条注定 404 的命令。
 - **CI 更稳**：runtime 制品由 GitHub Actions 在 ubuntu-22.04 构建（glibc 2.35），Release 5 个资产全部来自 CI；Flutter CI 加缓存与重试，降低镜像 502 导致的失败。

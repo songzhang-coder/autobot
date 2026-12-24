@@ -27,7 +27,6 @@ import {
   type BotPluginTocItem,
   type BotSettingsTab,
 } from '@/features/plugin-center/BotPluginSections'
-import { ModelSettingsPanel } from '@/features/llm-config/ModelSettingsPanel'
 import {
   BASE_TOC,
   buildSettingsCatalog,
@@ -262,9 +261,8 @@ export function HostBotSettingsModal({
   )
 
   const botTab = !botId || tab === 'bot'
-  const modelTab = tab === 'models'
   const pluginTab = tab === 'plugins'
-  const directory = (botTab || pluginTab) && !modelTab
+  const directory = botTab || pluginTab
   const noHits = noSettingsSearchHits(query, botTab, pluginTab, visibleSettingIds, extraToc.length)
 
   if (open && botId) setPluginRequestScope(botId, workspaceDevice || currentWorkspaceDevice)
@@ -288,7 +286,7 @@ export function HostBotSettingsModal({
     setTab('plugins')
   }, [])
 
-  const searchVisible = query.length > 0 && !modelTab
+  const searchVisible = query.length > 0
   const searchPlaceholder = settingsSearchPlaceholder(tab)
   const dialogTitle = settingsDialogTitle(botId, tab)
 
@@ -309,7 +307,6 @@ export function HostBotSettingsModal({
             {(
               [
                 ['bot', 'bot设置'],
-                ['models', '模型'],
                 ['plugins', '插件设置'],
                 ['installed', '本地'],
                 ['store', '商店'],
@@ -472,7 +469,7 @@ export function HostBotSettingsModal({
                     主 bot 模型
                   </div>
                   <div className="host-bot-setting-desc">
-                    可选的模型服务商来自「模型设置」（或 llm 插件）；不选择时使用网关默认模型（数据库默认或环境变量 LLM_*）。Realtime 协议同时用于通话与快速模式
+                    可选的模型服务商来自 llm 插件；不选择时使用网关默认模型（部署配置的环境变量 LLM_*）。Realtime 协议同时用于通话与快速模式
                   </div>
                   <div className="host-bot-setting-control">
                     <Combobox
@@ -550,8 +547,7 @@ export function HostBotSettingsModal({
             </section>
           ) : null}
           </>) : null}
-          {modelTab ? <ModelSettingsPanel /> : null}
-          {botId && !modelTab ? (
+          {botId ? (
             <BotPluginSections
               botId={botId}
               terminal={workspaceDevice || currentWorkspaceDevice}

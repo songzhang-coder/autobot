@@ -73,7 +73,6 @@ func TestCrossUserSessionIsolation(t *testing.T) {
 		{http.MethodPut, "/api/sessions/overrides?" + q, `{"env":{"WS_PERMISSION_MODE":"plan"}}`},
 		{http.MethodDelete, "/api/sessions/overrides?" + q, ""},
 		{http.MethodDelete, "/api/sessions?" + q, ""},
-		{http.MethodPost, "/api/sessions/archive?" + q, ""},
 		{http.MethodGet, "/api/sessions/replay?" + q, ""},
 		{http.MethodGet, "/api/sessions/context?" + q, ""},
 		{http.MethodGet, "/api/sessions/plugin-calls?plugin=files&" + q, ""},

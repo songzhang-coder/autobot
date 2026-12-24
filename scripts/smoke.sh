@@ -204,12 +204,12 @@ else
   fi
 fi
 
-# 3. /settings/models 200
-code="$(http_get "${BASE_URL}/settings/models" "${TMP_DIR}/models.html")"
+# 3. /plugin 200（SPA 深链路由；模型设置页已移除）
+code="$(http_get "${BASE_URL}/plugin" "${TMP_DIR}/plugin.html")"
 if [ "$code" = "200" ]; then
-  pass "/settings/models 200"
+  pass "/plugin 200"
 else
-  fail "/settings/models http=${code}"
+  fail "/plugin http=${code}"
 fi
 
 # 4. /api/nope 404
@@ -244,12 +244,12 @@ else
   fi
 fi
 
-# 6. /api/llm/status 未登录 401（不带任何 Cookie）
-code="$(http_get "${BASE_URL}/api/llm/status" "${TMP_DIR}/status.json")"
+# 6. /api/sessions 未登录 401（不带任何 Cookie）
+code="$(http_get "${BASE_URL}/api/sessions" "${TMP_DIR}/sessions.json")"
 if [ "$code" = "401" ]; then
-  pass "/api/llm/status 未登录 401"
+  pass "/api/sessions 未登录 401"
 else
-  fail "/api/llm/status 未登录 http=${code}（期望 401）"
+  fail "/api/sessions 未登录 http=${code}（期望 401）"
 fi
 
 # 7. pidfile 进程存活且 cmdline 含 agent-go

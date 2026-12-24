@@ -19,8 +19,8 @@ export function botRailLoadErrorText(error: unknown): string {
   if (/403|forbidden|permission denied|access denied|无权限/i.test(raw)) {
     return `${prefix}当前账号没有查看该会话时间线的权限，请确认会话归属。`
   }
-  if (/404|not found|no such|不存在|已归档|已删除/i.test(raw)) {
-    return `${prefix}会话不存在或已被归档，请从左侧重新选择会话或刷新页面。`
+  if (/404|not found|no such|不存在|已删除/i.test(raw)) {
+    return `${prefix}会话不存在或已被删除，请从左侧重新选择会话或刷新页面。`
   }
   if (/429|too many requests|rate limit|请求过于频繁/i.test(raw)) {
     return `${prefix}请求过于频繁，请稍等片刻后重试。`

@@ -57,7 +57,7 @@ set -a && source .env && set +a
 不想本地编译时可从 [GitHub Releases](https://github.com/songzhang-coder/autobot/releases) 直接下载当前版本 `vX.Y.Z` 的产物：
 
 ```bash
-VER=0.2.93
+VER=0.2.94
 BASE="https://github.com/songzhang-coder/autobot/releases/download/v${VER}"
 curl -fL -O "${BASE}/SHA256SUMS.txt"
 curl -fL -O "${BASE}/autobot-server-linux-x64"
@@ -91,27 +91,27 @@ mv autoai-runtime-linux-x64.json .ws-agents/runtime-artifacts/autoai-runtime-lin
 
 ## 3. 配置模型（约 1 分钟）
 
-助手要回复消息，必须先有可用模型。两种方式任选：
+> **已移除会话归档与模型设置（改由部署配置模型）**：v0.2.94 起不再有模型设置页（`/settings/models`）与 `/api/llm/providers`、`/api/llm/status`；模型改由部署配置（`LLM_*` 环境变量）或 llm 插件提供。
 
-**UI（推荐）**：工作台空状态或侧栏「模型设置」→「添加服务商」→ 填协议（openai / anthropic / cursor / realtime）、Base URL、模型名、API Key（可选）→ 保存并可点「测试」→ 设为默认。修改热生效，**无需重启网关**。密钥只保存在服务端（v0.2.3 起静态加密），接口与页面都不会回显。
+助手要回复消息，必须先有可用模型：
 
 **环境变量**：在 `.env` 中填写 `LLM_PROVIDER`、`LLM_MODEL`、`LLM_BASE_URL`、`LLM_API_KEY`（`cursor` 协议不需要 Base URL / Key），然后重启网关。
 
-- 已配置环境变量时，UI 状态卡会显示「当前默认来自环境变量 LLM_*」，新增服务商并设为默认即可覆盖。
-- 完全没有模型时，输入框上方会出现「尚未配置默认模型：现在发送会失败」提示条（带「去配置」按钮），首轮也会提示「未配置模型…」；配好后提示条自动消失（引导卡片每 5 秒只读刷新，无需刷新页面）。
+- 也可以配置插件商店后用 llm 插件（LLM Switch）添加服务商，再在助手设置的「主 bot 模型」中选择。
+- 完全没有模型时，输入框上方会出现「尚未配置默认模型：现在发送会失败」提示条，首轮也会提示「未配置模型…」；在部署配置中补好 `LLM_*` 并重启网关后提示条自动消失。
 
 ## 4. 添加本机工作环境（约 1 分钟）
 
 Agent 需要一台能执行命令的机器（本机或 SSH 主机）：
 
-1. 空工作台的首次引导卡片第 2 步点 **「添加本机」**（已有助手时：助手设置 →「插件设置」→「远控」→「添加环境」→「添加本机」）。弹窗会先只读检查当前平台的 runtime 制品，显示「正在检查 / 已就绪（含版本）/ 缺失」；缺失时先按提示运行 `bun run build:runtime`，或从 [GitHub Release](https://github.com/songzhang-coder/autobot/releases) 下载 `autoai-runtime-<os>-<arch>` 与同名 `.json` 放到制品目录，制品就绪后才会生成安装命令。
+1. 在空工作台点 **「新建助手」**，在弹窗的工作环境区域点 **「添加本机」**（已有助手时：助手设置 →「插件设置」→「远控」→「添加环境」→「添加本机」，或在助手设置 →「工作环境」里添加）。弹窗会先只读检查当前平台的 runtime 制品，显示「正在检查 / 已就绪（含版本）/ 缺失」；缺失时先按提示运行 `bun run build:runtime`，或从 [GitHub Release](https://github.com/songzhang-coder/autobot/releases) 下载 `autoai-runtime-<os>-<arch>` 与同名 `.json` 放到制品目录，制品就绪后才会生成安装命令。
 2. 在**目标机器**上执行页面给出的安装命令（Linux / macOS / Windows 各有对应命令）。若该机器已装有被其它服务管理的 runtime，命令里请保留 `--no-restart`，避免中断既有运行。
-3. 生成安装命令后，引导卡片会自动只读轮询检测设备上线（每 3 秒，最长 5 分钟）；出现「已检测到设备上线」即可点「去新建助手」（也可随时「停止检测」或直接点「我已执行，去新建助手」）。
+3. 在目标机执行生成的安装命令后，回到「新建助手」弹窗点「刷新」，工作环境下拉框出现该设备并显示在线后即可完成新建。
 4. 等待该机器显示「在线 / 工作区可用」；一直离线时见 [常见问题](#常见问题) 与 [faq.md](faq.md)。
 
 ## 5. 新建助手并发送第一条消息（约 1 分钟）
 
-1. 空工作台点「新建助手」，或在引导卡片点「我已执行，去新建助手」。
+1. 空工作台点「新建助手」。
 2. 选择刚添加的工作环境，填写名称/岗位职责（可留默认），模型选择默认服务商。
 3. 打开该助手，输入一句话（例如「用三句话介绍你自己」）发送。
 4. 首次回合会创建会话并调用模型；看到流式回复即表示整条链路打通。
@@ -122,14 +122,14 @@ Agent 需要一台能执行命令的机器（本机或 SSH 主机）：
 |---|---|
 | 助手回复「未配置模型」 | 回到第 3 步配置服务商或 `LLM_*`；环境变量需重启网关。 |
 | 登录页没有「本地登录」 | `.env` 里 `WS_LOCAL_LOGIN=1` 后重启网关；生产环境请改用 Google/OIDC。 |
-| 「添加本机」后环境一直离线 | 引导卡片会自动轮询终端上线（每 3 秒、最长 5 分钟）；一直未出现「已检测到设备上线」时，在目标机检查 runtime 进程与网络出站，确认安装命令在该机器完整执行、未被防火墙拦截，票据过期则重新生成。 |
+| 「添加本机」后环境一直离线 | 在目标机检查 runtime 进程与网络出站，确认安装命令在该机器完整执行、未被防火墙拦截，票据过期则重新生成安装命令；上线后在工作环境下拉框点「刷新」。 |
 | 端口 8765 被占用 | 设 `AUTOBOT_PORT`（Docker）或 `WS_LISTEN`/端口相关 env；或先释放端口。 |
 | 构建 runtime 失败 | 检查 Rust ≥ 1.96、`build-essential`、`pkg-config`、`libasound2-dev`；运行预编译 runtime 需 glibc ≥ 2.35（Ubuntu 22.04+）。 |
 | 「添加本机」提示 runtime 制品缺失 | 先在仓库根执行 `bun run build:runtime`（生成 `autoai-runtime-<os>-<arch>` 与 `.json`），或从 GitHub Release 下载同名两文件放入 `{WS_AGENTS_ROOT}/runtime-artifacts`；弹窗显示「已就绪」后重新点「添加本机」。 |
 
 ## 下一步
 
-- 模型与密钥：[llm-config.md](llm-config.md)、[llm-providers-secrets.md](llm-providers-secrets.md)
+- 模型与密钥（历史说明，已移除页面/接口）：[llm-config.md](llm-config.md)、[llm-providers-secrets.md](llm-providers-secrets.md)
 - 架构与协议：[architecture.md](architecture.md)、[ws-v4-protocol.md](ws-v4-protocol.md)
 - 运行时与远程执行：[runtime-host.md](runtime-host.md)、[remote-control-v2.md](remote-control-v2.md)
 - 路线图与参与方式：[roadmap.md](roadmap.md)、[CONTRIBUTING.md](../CONTRIBUTING.md)

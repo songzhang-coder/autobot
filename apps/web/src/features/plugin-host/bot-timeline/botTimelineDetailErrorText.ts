@@ -20,7 +20,7 @@ export function botTimelineDetailErrorText(error: unknown): string {
     return `${prefix}当前账号没有查看该条目的权限，请确认会话归属。`
   }
   if (/404|not found|no such|不存在/i.test(raw)) {
-    return `${prefix}条目可能已被归档或清理，请关闭对话框后刷新时间线。`
+    return `${prefix}条目可能已被删除或清理，请关闭对话框后刷新时间线。`
   }
   if (/429|too many requests|rate limit|请求过于频繁/i.test(raw)) {
     return `${prefix}请求过于频繁，请稍等片刻再重试。`

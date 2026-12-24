@@ -27,7 +27,7 @@ import './app.css'
 
 export type BotPluginTocItem = { id: string; title: string }
 
-export type BotSettingsTab = 'bot' | 'models' | 'plugins' | 'installed' | 'store' | 'mrs'
+export type BotSettingsTab = 'bot' | 'plugins' | 'installed' | 'store' | 'mrs'
 
 type BotPluginSectionsProps = {
   botId: string

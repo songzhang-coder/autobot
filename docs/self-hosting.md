@@ -72,7 +72,7 @@
 | `LLM_API_KEY` | 模型服务 API Key | `<api-key>` |
 | `LLM_AUTH_TOKEN` | 以 Bearer Token 方式鉴权时的 token（与 `LLM_API_KEY` 二选一） | `<auth-token>` |
 
-> 也可以在页面「模型设置」/`/settings/models` 里配置服务商（写入数据库并加密）；数据库默认服务商优先于 `LLM_*`，切换后热生效、无需重启。环境变量里的密钥只放在 env 文件，**不要写进命令行参数或日志**。
+> **已移除会话归档与模型设置（改由部署配置模型）**：v0.2.94 起模型设置页（`/settings/models`）与 `/api/llm/*` 管理接口已移除，模型通过上面的 `LLM_*` 环境变量（改后需重启网关）或 llm 插件提供；已有部署库中的默认服务商行仍被只读优先解析。环境变量里的密钥只放在 env 文件，**不要写进命令行参数或日志**。
 
 ## 3. systemd unit 示例
 
@@ -180,7 +180,7 @@ server {
 ```bash
 git clone https://github.com/songzhang-coder/autobot.git
 cd autobot
-git checkout v0.2.93            # 建议锁定 tag；也可省略以用 main
+git checkout v0.2.94            # 建议锁定 tag；也可省略以用 main
 
 # 起服务：首次会拉基础镜像并构建，约 10 分钟；默认映射到 http://127.0.0.1:8765/
 AUTOBOT_PORT=8765 docker compose -p autobot up --build -d
@@ -211,7 +211,7 @@ docker compose -p autobot ps --format '{{.Name}} {{.Status}}'
 | 静态/数据目录 | `WS_STATIC_DIR=/app/dist/web`、`WS_AGENTS_ROOT=/app/.ws-agents` | 助手工作区在容器内，长期使用请给 `/app/.ws-agents` 挂卷 |
 | 本地登录 | `WS_LOCAL_LOGIN: "1"` | **生产改成 `0`**，改用 Google/OIDC（见 [§2](#2-环境变量参考)） |
 | 对外地址 | `AUTH_PUBLIC_URL` | 改成实际域名，否则登录回跳会用 `localhost` |
-| 模型 | `LLM_*` 注释块或页面「模型设置」 | 页面配置写入数据库并加密，热生效、无需重启 |
+| 模型 | `LLM_*` 注释块 | v0.2.94 起模型设置页已移除，模型由部署配置（`LLM_*`）或 llm 插件提供 |
 | 密钥 | `AUTOBOT_SECRET_KEY` 等 | 通过 `.env`（compose 自动读取）或 `environment:` 注入，**不要写进命令行** |
 
 **备份 / 升级 / 回滚**
@@ -224,7 +224,7 @@ docker run --rm -v autobot_agents:/data -v "$PWD":/backup alpine \
   tar -czf /backup/agents-$(date +%F).tar.gz -C /data .
 
 # 升级：切到新 tag 后重建（数据卷保持）
-git fetch --tags && git checkout v0.2.93
+git fetch --tags && git checkout v0.2.94
 AUTOBOT_PORT=8765 docker compose -p autobot up --build -d
 curl -fsS http://127.0.0.1:8765/healthz >/dev/null && echo upgrade-ok
 
@@ -244,7 +244,7 @@ AUTOBOT_PORT=8765 docker compose -p autobot up --build -d
 不想在本机编译时，可直接从 [GitHub Releases](https://github.com/songzhang-coder/autobot/releases) 下载对应版本：
 
 ```bash
-VER=0.2.93
+VER=0.2.94
 BASE="https://github.com/songzhang-coder/autobot/releases/download/v${VER}"
 
 mkdir -p /opt/autobot/dist/server /opt/autobot/dist/web /opt/autobot/.ws-agents/runtime-artifacts
@@ -280,11 +280,11 @@ tar -xzf /tmp/autobot-web.tar.gz -C /opt/autobot/dist/web
 
 ```bash
 # 公开镜像可直接拉取；如果提示 unauthorized，见本节末尾「包可见性」
-docker pull ghcr.io/songzhang-coder/autobot:0.2.93
+docker pull ghcr.io/songzhang-coder/autobot:0.2.94
 # 记录实际 digest（升级/回滚时可用 digest 精确锁定）
-docker image inspect ghcr.io/songzhang-coder/autobot:0.2.93 --format '{{index .RepoDigests 0}}'
+docker image inspect ghcr.io/songzhang-coder/autobot:0.2.94 --format '{{index .RepoDigests 0}}'
 # 校验 manifest 与平台（GHCR 返回 OCI image index；Accept 必须含 application/vnd.oci.image.index.v1+json，只带 docker v2 会 404）
-bash scripts/check-ghcr-image.sh --tag 0.2.93 --expect-platforms linux/amd64,linux/arm64
+bash scripts/check-ghcr-image.sh --tag 0.2.94 --expect-platforms linux/amd64,linux/arm64
 ```
 
 > 镜像 index 只应包含 `linux/amd64` + `linux/arm64`；`check-ghcr-image.sh` 会额外断言 manifest 中不含 buildx provenance 的 `unknown/unknown` 附属项，出现即失败。
@@ -294,7 +294,7 @@ bash scripts/check-ghcr-image.sh --tag 0.2.93 --expect-platforms linux/amd64,lin
 ```yaml
 services:
   autobot:
-    image: ghcr.io/songzhang-coder/autobot:0.2.93
+    image: ghcr.io/songzhang-coder/autobot:0.2.94
 ```
 
 或一次性 `docker run`（含 PostgreSQL，够本机/小团队验证用）：
@@ -310,14 +310,14 @@ docker run -d --name autobot --network autobot-net -p 8765:8765 \
   -e WS_PORT=8765 -e WS_LISTEN=0.0.0.0 -e AUTH_PUBLIC_URL=http://localhost:8765 \
   -e WS_LOCAL_LOGIN=1 \
   -v autobot_agents:/app/.ws-agents \
-  ghcr.io/songzhang-coder/autobot:0.2.93
+  ghcr.io/songzhang-coder/autobot:0.2.94
 curl -fsS http://127.0.0.1:8765/healthz
 ```
 
 - **首次登录**：镜像默认不带 Google/OIDC 凭据；上面的 `docker run` 示例已带 `-e WS_LOCAL_LOGIN=1`（照抄即可打开 `http://127.0.0.1:8765/` 点「本地登录」，或直接访问 `/api/auth/local/login`）。**对外部署务必把 `WS_LOCAL_LOGIN` 改成 `0`** 并配置 `GOOGLE_CLIENT_*` 或 `SSO_OIDC_*`。用 compose 的话见 [§4.4](#44-docker-compose-一键部署) 或示例文件 `docs/examples/compose.ghcr.yml`。
 - **内置 runtime（开箱即用）**：镜像已带 `linux-x64` / `linux-arm64` 的 `autoai-runtime` 与 `.json` 清单（位于 `/app/.ws-agents/runtime-artifacts/`），`docker run` 后 `/api/runtime/version` 直接返回版本，可在「本机环境」新建会话，**无需**再执行 `bun run build:runtime` 或手工放制品。amd64 与 arm64 机器分别使用对应架构镜像（arm64 服务器 / Apple Silicon 原生运行；在 amd64 上跑 arm64 需 QEMU）。
-- **模型**：可加 `-e LLM_PROVIDER=openai -e LLM_MODEL=... -e LLM_BASE_URL=... -e LLM_API_KEY=...`，也可登录后在「模型设置」中配置（热生效）。
-- **升级/回滚**：把两处 `0.2.93` 换成新版本号 → `docker pull` → 重建容器（compose 用 `up -d`）；回滚换回旧 tag（或旧 digest）。
+- **模型**：可加 `-e LLM_PROVIDER=openai -e LLM_MODEL=... -e LLM_BASE_URL=... -e LLM_API_KEY=...`（v0.2.94 起模型设置页已移除，模型由部署配置或 llm 插件提供；改后需重启网关）。
+- **升级/回滚**：把两处 `0.2.94` 换成新版本号 → `docker pull` → 重建容器（compose 用 `up -d`）；回滚换回旧 tag（或旧 digest）。
 - **离线/内网**：每个 Release 附带 `autobot-image-<version>.tar.gz`（`docker save` 产物）与 `.sha256`；`sha256sum -c autobot-image-<version>.tar.gz.sha256` 校验后 `docker load -i autobot-image-<version>.tar.gz`，镜像名同为 `ghcr.io/songzhang-coder/autobot:<version>`。
 - **包可见性**：GHCR 包**首次推送默认为私有**，匿名 `docker pull` 会返回 401。维护者在 GitHub「Packages → autobot → Package settings」把可见性改为 **Public** 后即可匿名拉取；在改之前请 `docker login ghcr.io -u <user> --password-stdin`（PAT 需 `read:packages`）或使用上面的离线 tar。发布与拉取都不依赖个人 PAT 的 `packages:write`：CI 用仓库内置 `GITHUB_TOKEN` 推送。
 
@@ -370,7 +370,7 @@ tar -czf "/var/backups/autobot/dist-$(date +%F).tar.gz" -C /opt/autobot dist
    ```bash
    scripts/smoke.sh --deploy-dir /opt/autoai-deploy --json | jq -e '.ok and .fail == 0'
    ```
-6. 浏览器核对 `/settings/models` 深链、登录/登出周期与模型状态。
+6. 浏览器核对 `/plugin` 深链、登录/登出周期；已移除的 `/settings/models` 应返回 404。
 
 ### 5.3 回滚
 
@@ -398,7 +398,7 @@ tar -czf "/var/backups/autobot/dist-$(date +%F).tar.gz" -C /opt/autobot dist
 | 构建镜像时提示「未能下载 runtime 制品」/ 镜像里没有 runtime | 离线或内网，且 `docker/runtime/<platform>/` 未预置；该版本 Release 尚未发布 | 有网时先 `bash scripts/fetch-runtime-for-docker.sh --version <版本>` 预置 `docker/runtime/<platform>/`，或手工把 `autoai-runtime-<platform>` 与 `.json` 放进去；也可把 `RUNTIME_VERSION` 指到已发布版本。CI 构建始终内置制品（`RUNTIME_REQUIRED=1`，缺制品直接失败） |
 | 容器起来但一直 `unhealthy` | 数据库未就绪、端口被占、`WS_STATIC_DIR` 指错 | `docker compose logs autobot`；确认 `db` healthy；容器内固定 8765，宿主端口用 `AUTOBOT_PORT` 改 |
 | Release 产物启动报 `Permission denied` | 资产不带可执行位 | `chmod +x dist/server/agent-go`（§4.5 已写明） |
-| 网关启动即退出并提示模型配置无效 | 未配置默认模型/Key，或占位 Key | 页面 `/settings/models` 配置服务商，或 `LLM_*` 后重启；占位 Key 会走到上游 401 |
+| 网关启动即退出并提示模型配置无效 | 未配置默认模型/Key，或占位 Key | 配置 `LLM_*` 后重启（v0.2.94 起模型设置页已移除）；占位 Key 会走到上游 401 |
 | `/healthz` 非 200 | 数据库连不上、端口占用、静态目录不存在 | 看 `journalctl -u autobot-gateway` 或 `docker compose logs` 启动日志 |
 | 页面 401 / 登录后立刻跳回登录页 | Nginx 未转发 Cookie，`AUTH_PUBLIC_URL`/`AUTOAI_HTTP_ORIGIN` 与域名不一致，生产仍开 `WS_LOCAL_LOGIN` 且用错入口 | 统一对外域名与 Origin；生产关 `WS_LOCAL_LOGIN`，用 Google/OIDC |
 | WebSocket 频繁断连 | 反代缺 `Upgrade`/`Connection`，或 `proxy_read_timeout` 太短 | 按 §4 配置；CDN 也要放长超时 |

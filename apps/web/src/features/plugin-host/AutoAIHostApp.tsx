@@ -11,9 +11,7 @@ import {
 import { chatSessions } from '@/features/chat/session/chatSessions'
 import { useChatSession } from '@/features/chat/session/hooks'
 import { setCurrentSessionId } from '@/features/workbench/WorkbenchRuntime'
-import { ModelSettingsDialog } from '@/features/llm-config/ModelSettingsDialog'
 import { LOCAL_LOGIN_NOTICE_DISMISS_KEY, LocalLoginNotice } from './LocalLoginNotice'
-import { isModelSettingsPath } from '@/features/llm-config/modelSettings'
 import { setOpenPluginViewHandler } from './openPluginView'
 import { redirectToLogin } from '@/shared/loginRedirect'
 import {
@@ -176,12 +174,6 @@ export function AutoAIHostApp() {
   const pendingPermBySessionRef = useRef<Record<string, HostPermissionRequest>>({})
   const mainSidRef = useRef('')
   const botEditRef = useRef<HostBotEditHandle | null>(null)
-  const [modelSettingsOpen, setModelSettingsOpen] = useState(() => isModelSettingsPath(window.location.pathname))
-  const closeModelSettings = useCallback(() => {
-    setModelSettingsOpen(false)
-    if (isModelSettingsPath(window.location.pathname)) window.history.replaceState(null, '', '/')
-  }, [])
-  const [onboardingDismissed, dismissOnboarding] = useDismissibleFlag('autobot.onboarding.dismissed')
   const [localLoginNoticeDismissed, dismissLocalLoginNotice] = useDismissibleFlag(
     LOCAL_LOGIN_NOTICE_DISMISS_KEY,
   )
@@ -580,27 +572,27 @@ export function AutoAIHostApp() {
   const closeBotSettingsTab = pruneBotSettingsTab
 
   /**
-   * 助手删除 / 会话归档：丢掉本地转录 / bucket / 挂起权限 / listen。
-   * 所属助手的页签架子一并清掉。若归档的是当前主会话：清空 mainSessionId。
+   * 助手删除：丢掉本地转录 / bucket / 挂起权限 / listen。
+   * 所属助手的页签架子一并清掉。若删的是当前主会话对应的助手：清空 mainSessionId。
    */
-  const handleSessionArchived = useCallback(
+  const handleSessionRemoved = useCallback(
     (sessionId: string) => {
       const sid = String(sessionId || '').trim()
       if (!sid) return
       const wasMain = mainChatSessionId(layoutRef.current) === sid
       let next = layoutRef.current
-      const archivedBotId =
+      const removedBotId =
         botIdForSession(botsRef.current, sid) ||
         (wasMain ? String(next.activeBotId || '').trim() : '')
       if (wasMain) {
         next = { ...next, mainSessionId: '' }
       }
-      if (archivedBotId) {
-        next = dropBotShelf(next, archivedBotId)
+      if (removedBotId) {
+        next = dropBotShelf(next, removedBotId)
       }
       commitLayout(next)
       closeHostChatSession(sid)
-      // 关闭当前活跃会话窗口：清空 sessionId，避免左栏仍高亮已归档项。
+      // 关闭当前活跃会话窗口：清空 sessionId，避免左栏仍高亮已删除项。
       if (wasMain) {
         window.autoaiChatState?.({ sessionId: '' })
       }
@@ -904,16 +896,12 @@ export function AutoAIHostApp() {
   const openBotDesktop = (botId: string) => {
     botEditRef.current?.openBot(botId, 'desktop')
   }
-  const openModelSettings = () => setModelSettingsOpen(true)
   const pickWorkspacePage = (
     <HostHome
       title="先给助手选工作环境"
       bots={bots}
       onOpenSettings={openBotDesktop}
       onCreate={() => botEditRef.current?.openCreate()}
-      onOpenModelSettings={openModelSettings}
-      onboardingDismissed={onboardingDismissed}
-      onDismissOnboarding={dismissOnboarding}
     />
   )
   const pickBotPage = !hasUsableWorkspace ? (
@@ -924,9 +912,6 @@ export function AutoAIHostApp() {
       bots={bots}
       onOpen={handleActivateBot}
       onCreate={() => botEditRef.current?.openCreate()}
-      onOpenModelSettings={openModelSettings}
-      onboardingDismissed={onboardingDismissed}
-      onDismissOnboarding={dismissOnboarding}
     />
   )
 
@@ -953,11 +938,9 @@ export function AutoAIHostApp() {
         onActivateBot={handleActivateBot}
         onBotsChange={onBotsChange}
         botEditRef={botEditRef}
-        onSessionArchived={handleSessionArchived}
-        onSessionRestored={handleActivateBot}
+        onSessionRemoved={handleSessionRemoved}
         onOpenBotSettingsTab={openBotSettingsTab}
         onCloseBotSettingsTab={closeBotSettingsTab}
-        onOpenModelSettings={openModelSettings}
         onOpenHelp={openHelp}
       />
       </div>
@@ -1032,7 +1015,6 @@ export function AutoAIHostApp() {
                             cancellingWake={cancellingWake}
                             deletingCronId={deletingCronId}
                             isBuiltinTabActive={isBuiltinTabActive}
-                            onOpenModelSettings={openModelSettings}
                             onDraftChange={(text) => patchBucket(sid, { draft: text })}
                             onSend={handleSend}
                             onCloseWake={() => setWakeOpen(false)}
@@ -1062,7 +1044,6 @@ export function AutoAIHostApp() {
                               setWakeOpen(false)
                               openSessionDetail(sid, '执行', { toggle: true })
                             }}
-                            onSessionArchived={handleSessionArchived}
                           />
                         ) : null}
                       </div>
@@ -1121,7 +1102,6 @@ export function AutoAIHostApp() {
           onAllow={(updatedInput) => finishHostPermission('allow', updatedInput)}
         />
       ) : null}
-      <ModelSettingsDialog open={modelSettingsOpen} onClose={closeModelSettings} />
     </div>
   )
 }

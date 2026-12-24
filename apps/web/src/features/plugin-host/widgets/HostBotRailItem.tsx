@@ -245,7 +245,7 @@ export function HostBotRailItem({
                 </button>
                 <button
                   type="button"
-                  className="host-bot-rail-card-action is-archive"
+                  className="host-bot-rail-card-action is-danger"
                   disabled={busy}
                   onClick={() => {
                     onRemove()

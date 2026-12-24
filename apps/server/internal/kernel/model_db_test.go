@@ -12,21 +12,22 @@ import (
 	"autoai/agent/internal/testdb"
 )
 
+func insertDBProvider(t *testing.T, st *store.Store, id, model, apiKey, authToken string, isDefault bool) {
+	t.Helper()
+	if _, err := st.DB().ExecContext(context.Background(), `INSERT INTO agent.llm_providers (id, name, protocol, base_url, model, api_key, auth_token, is_default)
+VALUES ($1, 'db default', 'openai', 'https://db.example/v1', $2, $3, $4, $5)`, id, model, apiKey, authToken, isDefault); err != nil {
+		t.Fatalf("insert provider: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = st.DB().ExecContext(context.Background(), `DELETE FROM agent.llm_providers WHERE id = $1`, id)
+	})
+}
+
 func TestDefaultBindingPrefersDBAndHotReloads(t *testing.T) {
 	st := store.NewFromDB(testdb.OpenDB(t))
 	ctx := context.Background()
 	id := fmt.Sprintf("test-llm-%d", time.Now().UnixNano())
-	p := store.LLMProvider{
-		ID: id, Name: "db default", Protocol: "openai",
-		BaseURL: "https://db.example/v1", Model: "db-model-1", APIKey: "db-key", IsDefault: true,
-	}
-	if err := st.CreateLLMProvider(ctx, p); err != nil {
-		t.Fatalf("create provider: %v", err)
-	}
-	defer func() { _ = st.DeleteLLMProvider(ctx, id) }()
-	if err := st.SetDefaultLLMProvider(ctx, id); err != nil {
-		t.Fatalf("set default: %v", err)
-	}
+	insertDBProvider(t, st, id, "db-model-1", "db-key", "", true)
 
 	env := config.Model{Protocol: "anthropic", BaseURL: "https://env.example/v1", Model: "env-model", APIKey: "env-key"}
 	k := New(st, nil, testTerminals, env)
@@ -41,9 +42,8 @@ func TestDefaultBindingPrefersDBAndHotReloads(t *testing.T) {
 		t.Fatalf("check default model with db provider: %v", err)
 	}
 
-	// Update the DB row and re-resolve without rebuilding the kernel (hot effect).
-	p.Model = "db-model-2"
-	if err := st.UpdateLLMProvider(ctx, p); err != nil {
+	// 既有 DB 行更新后重新解析无需重启（只读热生效）。
+	if _, err := st.DB().ExecContext(ctx, `UPDATE agent.llm_providers SET model = 'db-model-2' WHERE id = $1`, id); err != nil {
 		t.Fatalf("update provider: %v", err)
 	}
 	b, err = k.defaultBinding()
@@ -51,8 +51,8 @@ func TestDefaultBindingPrefersDBAndHotReloads(t *testing.T) {
 		t.Fatalf("db default should reload without restart: binding=%+v err=%v", b, err)
 	}
 
-	// Deleting the DB default falls back to the environment default.
-	if err := st.DeleteLLMProvider(ctx, id); err != nil {
+	// 删除 DB 默认行后回落到环境变量默认。
+	if _, err := st.DB().ExecContext(ctx, `DELETE FROM agent.llm_providers WHERE id = $1`, id); err != nil {
 		t.Fatalf("delete provider: %v", err)
 	}
 	b, err = k.defaultBinding()
@@ -65,17 +65,7 @@ func TestCheckDefaultModelAllowsDBDefaultWithoutEnv(t *testing.T) {
 	st := store.NewFromDB(testdb.OpenDB(t))
 	ctx := context.Background()
 	id := fmt.Sprintf("test-llm-nokey-%d", time.Now().UnixNano())
-	p := store.LLMProvider{
-		ID: id, Name: "db only", Protocol: "openai",
-		BaseURL: "https://db.example/v1", Model: "db-model", APIKey: "db-key", IsDefault: true,
-	}
-	if err := st.CreateLLMProvider(ctx, p); err != nil {
-		t.Fatalf("create provider: %v", err)
-	}
-	defer func() { _ = st.DeleteLLMProvider(ctx, id) }()
-	if err := st.SetDefaultLLMProvider(ctx, id); err != nil {
-		t.Fatalf("set default: %v", err)
-	}
+	insertDBProvider(t, st, id, "db-model", "db-key", "", true)
 	k := New(st, nil, testTerminals, config.Model{})
 	if err := k.CheckDefaultModel(); err != nil {
 		t.Fatalf("db-only default should be accepted: %v", err)
@@ -84,14 +74,12 @@ func TestCheckDefaultModelAllowsDBDefaultWithoutEnv(t *testing.T) {
 		t.Fatalf("db-only default binding: %v", err)
 	}
 
-	// A default DB provider without credentials is rejected with a settings-page hint.
-	p.APIKey = ""
-	p.AuthToken = ""
-	if err := st.UpdateLLMProvider(ctx, p); err != nil {
+	// DB 默认行缺凭据时给出部署环境变量指引（不再指向已移除的设置页）。
+	if _, err := st.DB().ExecContext(ctx, `UPDATE agent.llm_providers SET api_key = '', auth_token = '' WHERE id = $1`, id); err != nil {
 		t.Fatalf("clear provider credentials: %v", err)
 	}
 	_, err := k.defaultBinding()
-	if err == nil || !strings.Contains(err.Error(), "设置页") {
-		t.Fatalf("missing settings-page hint for credentialless default: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "网关环境变量") {
+		t.Fatalf("missing env hint for credentialless default: %v", err)
 	}
 }

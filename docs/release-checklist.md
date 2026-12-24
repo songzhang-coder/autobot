@@ -56,14 +56,14 @@
     --runtime-file /path/to/autoai-check/.ws-agents/runtime-artifacts/autoai-runtime-linux-x64 \
     --log /path/to/gateway.log --pidfile /path/to/gateway.pid
   ```
-  （应 PASS `/healthz`、`/` 哈希一致、`/settings/models` 200、`/api/nope` 404、runtime version/sha 一致、未登录 401、pidfile 进程存活；日志错误计数仅报告）
+  （应 PASS `/healthz`、`/` 哈希一致、`/plugin` 200、`/api/nope` 404、runtime version/sha 一致、未登录 401、pidfile 进程存活；日志错误计数仅报告；v0.2.94 起 `/settings/models` 已移除）
 - [ ] 若部署目录固定为 `autoai-deploy`（含 `gateway.pid` 与 `logs/gateway.log`），可简化成：
   ```bash
   scripts/smoke.sh --deploy-dir /path/to/autoai-deploy
   ```
   脚本会从 `$DEPLOY_DIR/../autoai-check` 读取 server/web/runtime；也可用环境变量 `AUTOBOT_DEPLOY_DIR`。
-- [ ] 浏览器/脚本核对 `/settings/models` 深链 200，登录周期 `login → me → logout → 再 login` 通过
-- [ ] `/api/llm/status`：未登录 401；登录后 200、`source` 符合预期、加密状态启用、响应无密钥泄漏；`/api/llm/providers` 无脏数据
+- [ ] 浏览器/脚本核对 SPA 深链（如 `/plugin`）200，登录周期 `login → me → logout → 再 login` 通过；已移除的 `/settings/models`、`/api/llm/providers`、`/api/llm/status`、`/api/sessions/archive` 返回 404
+- [ ] 已移除功能接口（`/api/llm/status`、`/api/llm/providers`、`/api/sessions/archive`）均 404；模型改由部署配置（`LLM_*`）提供
 - [ ] DB 只读核对：`agent.llm_providers` 0 行（或预期值）、`agent.web_sessions` 本机会话行存在
 - [ ] 日志自 marker 起 `level=ERROR|panic|FATAL` 为 0；旧 PID 已退出、新 PID/PG/宿主 runtime 存活
 - [ ] Release assets 可下载：`curl -fL` 或 `python urllib` 下载 `SHA256SUMS.txt` 与至少一个制品，size 与 GitHub API 一致，sha256 与 `SHA256SUMS.txt` 一致

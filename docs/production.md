@@ -113,7 +113,7 @@ systemd、Docker Compose、GHCR 镜像部署见 [self-hosting.md](self-hosting.m
 1. 打开 `https://autobot.example.com/`，只看到 Google 登录入口。
 2. Google 登录后进入工作台；`/api/auth/me` 里 `cloudDesktopEnabled` 为 `false`（设置 `WS_CLOUD_DESKTOP=0` 时）。
 3. 在「添加本机」拿到安装命令，在用户机器上执行后设备在线。
-4. 新建助手并选择该机器 → 配置模型（`/settings/models`）→ 发第一条消息。
+4. 新建助手并选择该机器 → 在部署配置中配好 `LLM_*` 并重启网关（v0.2.94 起已移除会话归档与模型设置，改由部署配置模型）→ 发第一条消息。
 5. 不在白名单的 Google 账号登录时看到 403 中文提示，数据库 `agent.users` 不新增该用户。
 
 ## 8. 备份与升级

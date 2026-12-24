@@ -25,16 +25,16 @@ export function llmApiErrorGuidanceText(message: unknown, status: number | null 
     code === 403 ||
     /invalid api key|incorrect api key|invalid_api_key|unauthorized|authentication|api key/.test(lower)
   ) {
-    return '下一步：请到「模型设置」核对当前服务商的主机地址与 API Key 是否正确、是否已过期，保存后重试发送；若仍返回 401/403，请确认该密钥已开通对应模型的调用权限。'
+    return '下一步：请检查部署配置的模型服务商（LLM_BASE_URL / LLM_API_KEY）主机地址与密钥是否正确、是否已过期，调整后重启网关重试发送；若仍返回 401/403，请确认该密钥已开通对应模型的调用权限。'
   }
   if (/quota|billing|insufficient|balance|余额|额度/.test(lower)) {
-    return '下一步：该服务商额度不足，请到「模型设置」补充额度或账单，或切换到其他已配置的服务商后重试。'
+    return '下一步：该服务商额度不足，请补充额度或账单，或改用部署配置的其他模型服务商（LLM_*）后重启网关重试。'
   }
   if (code === 429 || /rate limit|too many requests|请求过于频繁/.test(lower)) {
-    return '下一步：请求过于频繁，请稍后重试并降低并发（少开并行会话），或到「模型设置」换用限额更高的服务商。'
+    return '下一步：请求过于频繁，请稍后重试并降低并发（少开并行会话），或改用部署配置的限额更高的模型服务商（LLM_*）。'
   }
   if (/context length|maximum context|too many tokens|token limit/.test(lower)) {
-    return '下一步：本次会话上下文超出模型上限，请缩短消息或清理历史后重试，也可在「模型设置」换用上下文更大的模型。'
+    return '下一步：本次会话上下文超出模型上限，请缩短消息或清理历史后重试，也可改用部署配置的上下文更大的模型（LLM_MODEL）。'
   }
   if (
     (code != null && code >= 500) ||
@@ -42,5 +42,5 @@ export function llmApiErrorGuidanceText(message: unknown, status: number | null 
   ) {
     return '下一步：模型服务暂时不可用，请稍后重试；若持续失败请查看网关日志并确认服务商地址可达。'
   }
-  return '下一步：请到「模型设置」核对该服务商的地址、密钥与额度后重试；若持续失败请查看网关日志。'
+  return '下一步：请检查部署配置的模型服务商（LLM_*）地址、密钥与额度后重试；若持续失败请查看网关日志。'
 }

@@ -24,7 +24,7 @@ services:
       args:
         # 镜像内置 runtime 的版本（默认与仓库版本一致）；离线/内网可先用
         # scripts/fetch-runtime-for-docker.sh 预置 docker/runtime/<platform>/ 再 build。
-        RUNTIME_VERSION: "${AUTOBOT_RUNTIME_VERSION:-0.2.93}"
+        RUNTIME_VERSION: "${AUTOBOT_RUNTIME_VERSION:-0.2.94}"
     ports:
       - "${AUTOBOT_PORT:-8765}:8765"
     environment:
@@ -37,7 +37,7 @@ services:
       WS_LOCAL_LOGIN: "1"
       AUTH_PUBLIC_URL: http://localhost:${AUTOBOT_PORT:-8765}
       LOG_LEVEL: info
-      # 默认模型可按需注入（也可登录后在「模型设置」中配置，热生效）：
+      # 默认模型通过 LLM_* 环境变量注入（模型设置页已移除，改由部署配置模型）：
       # LLM_PROVIDER: openai
       # LLM_MODEL: gpt-4o-mini
       # LLM_BASE_URL: https://api.openai.com/v1

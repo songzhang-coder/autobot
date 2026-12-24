@@ -1,5 +1,4 @@
 import type { RefObject } from 'react'
-import { ModelStatusBanner } from '@/features/llm-config/ModelStatusBanner'
 import type { ContextUsage } from '@/features/chat/contextUsage'
 import type { ChatTurnStage } from '@/features/chat/turnStage'
 import { HostComposer } from './widgets/HostChat'
@@ -8,7 +7,6 @@ import { HostContextRingButton } from './widgets/HostContextUsage'
 import { HostWakePanel, HostWakeRingButton } from './widgets/HostWakeUsage'
 import { HostLongTasksButton } from './widgets/HostLongTasks'
 import { HostBotEventDetailButton } from './widgets/HostBotEventDetail'
-import { HostSessionArchiveButton } from './widgets/HostSessionArchiveControls'
 import { HostVoiceCallButton, voiceCallTypeId } from './widgets/HostVoiceCall'
 import { sessionDetailTypeId } from './widgets/HostSessionDetailTab'
 import { CONTEXT_USAGE_TAB_TYPE_ID, LONG_TASKS_TAB_TYPE_ID } from './widgets/HostMetaTabs'
@@ -34,7 +32,6 @@ export type HostComposerAreaProps = {
   cancellingWake: boolean
   deletingCronId: string | null
   isBuiltinTabActive: (typeId: string) => boolean
-  onOpenModelSettings: () => void
   onDraftChange: (text: string) => void
   onSend: (text: string) => void
   onCloseWake: () => void
@@ -45,7 +42,6 @@ export type HostComposerAreaProps = {
   onOpenVoiceCall: () => void
   onOpenLongTasks: (bot: BotListItem) => void
   onOpenSessionDetail: () => void
-  onSessionArchived?: (sessionId: string) => void
 }
 
 export function HostComposerArea({
@@ -63,7 +59,6 @@ export function HostComposerArea({
   cancellingWake,
   deletingCronId,
   isBuiltinTabActive,
-  onOpenModelSettings,
   onDraftChange,
   onSend,
   onCloseWake,
@@ -74,7 +69,6 @@ export function HostComposerArea({
   onOpenVoiceCall,
   onOpenLongTasks,
   onOpenSessionDetail,
-  onSessionArchived,
 }: HostComposerAreaProps) {
   const { ownerBot, activeBot, ownerTasks, wakeParts, migratingLocked } = buildComposerMetaState(
     bots,
@@ -84,7 +78,6 @@ export function HostComposerArea({
   )
   return (
     <div className="composer-wrap">
-      <ModelStatusBanner onOpenModelSettings={onOpenModelSettings} />
       <HostFormSlot
         leading={
           wakeOpen && activeBot && !migratingLocked ? (
@@ -138,7 +131,6 @@ export function HostComposerArea({
               active={isBuiltinTabActive(sessionDetailTypeId(sid))}
               onClick={onOpenSessionDetail}
             />
-            <HostSessionArchiveButton sessionId={sid} onArchived={onSessionArchived} />
           </div>
         </div>
         <HostComposer

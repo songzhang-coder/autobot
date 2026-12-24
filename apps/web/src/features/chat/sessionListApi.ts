@@ -1,13 +1,11 @@
 /**
- * 会话列表 REST 客户端：列历史会话、新建会话、归档会话。
+ * 会话列表 REST 客户端：列历史会话、新建会话。
  *
  * 后端契约（apps/server/internal/session/module.go）：
  *   agent 概念已移除：归属按 cookie 里的登录用户单租户过滤。
  *   GET    /api/sessions?limit=&offset=        → 列表（data 数组；botId 为空的普通会话）
  *   POST   /api/sessions   body { userId, sessionId?, firstPrompt? } → { sessionId }
  *   DELETE /api/sessions?sessionId=<id>         → 204
- *   POST   /api/sessions/archive?sessionId=<id> → { sessionId, archived: true }
- *   DELETE /api/sessions/archive?sessionId=<id> → { sessionId, archived: false }
  *
  * 列表项字段见 sessionListItemFromDB：
  *   id / userId / summary / lastModified(ms) / eventCount / customTitle / aiTitle /
@@ -15,7 +13,6 @@
  */
 
 import { httpOriginForApi, parseApiResponse, parseApiList } from '@/shared/api'
-import { sessionArchiveError } from './sessionArchiveError'
 import { notifySessionListChanged } from '@/shared/sessionListEvents'
 
 export type SessionListItem = {
@@ -155,40 +152,4 @@ export async function createSession(
   if (!sid) throw new Error('未返回 sessionId')
   notifySessionListChanged()
   return sid
-}
-
-/**
- * 归档会话（按 sessionId）：后端只置 archived_at，事件/标题/覆盖全部保留，列表不再返回。
- * 宿主聊天 composer 的「归档当前会话」按钮与左栏「已归档」恢复弹层走这里——
- * 不可见但可恢复，不是物理删除；失败经 sessionArchiveError 转成可操作中文。
- */
-export async function archiveSession(sessionId: string): Promise<void> {
-  const sid = String(sessionId || '').trim()
-  if (!sid) throw new Error('sessionId 为空')
-  const url = new URL('/api/sessions/archive', httpOriginForApi() + '/')
-  url.searchParams.set('sessionId', sid)
-  const res = await fetch(url.toString(), {
-    method: 'POST',
-    credentials: 'include',
-  })
-  if (!res.ok && res.status !== 204) {
-    const payload = (await res.json().catch(() => null)) as { message?: string } | null
-    throw new Error(sessionArchiveError('归档会话', res, payload))
-  }
-}
-
-/** 取消归档，便于从 Bot 任务卡重新打开已结束的本轮会话。 */
-export async function restoreSession(sessionId: string): Promise<void> {
-  const sid = String(sessionId || '').trim()
-  if (!sid) throw new Error('sessionId 为空')
-  const url = new URL('/api/sessions/archive', httpOriginForApi() + '/')
-  url.searchParams.set('sessionId', sid)
-  const res = await fetch(url.toString(), {
-    method: 'DELETE',
-    credentials: 'include',
-  })
-  if (!res.ok && res.status !== 204) {
-    const payload = (await res.json().catch(() => null)) as { message?: string } | null
-    throw new Error(sessionArchiveError('恢复会话', res, payload))
-  }
 }

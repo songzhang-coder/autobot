@@ -24,7 +24,6 @@ import (
 	"autoai/agent/internal/install"
 	"autoai/agent/internal/kernel"
 	"autoai/agent/internal/live"
-	"autoai/agent/internal/llmconfig"
 	"autoai/agent/internal/plugingit"
 	"autoai/agent/internal/runtimepkg"
 	"autoai/agent/internal/secretbox"
@@ -87,14 +86,12 @@ func main() {
 		return runtimeMod.StartListenAction(ctx, req.User, req.SessionID, req.Plugin, req.Action, string(channelRaw), string(wakeRaw), req.BotID)
 	})
 	authMod := auth.NewModule()
-	llmConfigMod := llmconfig.NewModule()
 	deskMod := desktop.NewModule(deskManager, runtimeManager)
 	deskMod.SetFleetHost(runtimeManager.LinuxHost())
 	deskMod.SetBuildVersion(version)
 	authMod.SetOnUserReady(deskMod.OnUserReady)
 	modules := []app.AppModule{
 		authMod,
-		llmConfigMod,
 		botsMod,
 		session.NewModule(pluginKernel),
 		runtimeMod,

@@ -88,7 +88,7 @@ type UseHostBotListOptions = {
   currentSessionId?: string
   onActivateBot?: (sessionId: string) => void
   onBotsChange?: (state: HostBotsChange) => void
-  onSessionArchived?: (sessionId: string) => void
+  onSessionRemoved?: (sessionId: string) => void
   /** 打开助手设置时顺带收掉旧页签（若布局里还有）。 */
   onOpenSettingsTab?: (info: HostBotSettingsOpen) => void
   /** 关闭助手设置时顺带收掉旧页签（若布局里还有）。 */
@@ -101,7 +101,7 @@ export function useHostBotList({
   currentSessionId,
   onActivateBot,
   onBotsChange,
-  onSessionArchived,
+  onSessionRemoved,
   onOpenSettingsTab,
   onCloseSettingsTab,
 }: UseHostBotListOptions) {
@@ -566,11 +566,11 @@ export function useHostBotList({
         setBusyId('')
         return
       }
-      if (sid) onSessionArchived?.(sid)
+      if (sid) onSessionRemoved?.(sid)
       notifySessionListChanged()
       setBusyId('')
     },
-    [busyId, onSessionArchived, refresh, toast],
+    [busyId, onSessionRemoved, refresh, toast],
   )
 
   const workspaceLabelOf = useCallback(

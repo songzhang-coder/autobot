@@ -6,7 +6,6 @@ import type { ContentContext } from '../contentFetch'
 import type { HostChatState } from './HostChat'
 import type { HostBotEditHandle, HostBotsChange, HostBotSettingsOpen } from './HostBotList'
 import { HostSidebarDrawers } from './HostSidebarDrawers'
-import { HostArchivedSessionsButton } from './HostSessionArchiveControls'
 
 export type HostSidebarRailProps = {
   nativeHost: boolean
@@ -16,15 +15,13 @@ export type HostSidebarRailProps = {
   onActivateBot?: (sessionId: string) => void
   onBotsChange?: (state: HostBotsChange) => void
   botEditRef?: MutableRefObject<HostBotEditHandle | null>
-  onSessionArchived?: (sessionId: string) => void
-  onSessionRestored?: (sessionId: string) => void
+  onSessionRemoved?: (sessionId: string) => void
   onOpenBotSettingsTab?: (info: HostBotSettingsOpen) => void
   onCloseBotSettingsTab?: () => void
-  onOpenModelSettings: () => void
   onOpenHelp: () => void
 }
 
-/** 左侧窄栏：品牌标 + 助手头像轨（HostSidebarDrawers） + 底部「模型设置 / 帮助 / 退出登录」。 */
+/** 左侧窄栏：品牌标 + 助手头像轨（HostSidebarDrawers） + 底部「帮助 / 退出登录」。 */
 export function HostSidebarRail({
   nativeHost,
   collapsedWidth,
@@ -33,11 +30,9 @@ export function HostSidebarRail({
   onActivateBot,
   onBotsChange,
   botEditRef,
-  onSessionArchived,
-  onSessionRestored,
+  onSessionRemoved,
   onOpenBotSettingsTab,
   onCloseBotSettingsTab,
-  onOpenModelSettings,
   onOpenHelp,
 }: HostSidebarRailProps) {
   return (
@@ -65,23 +60,13 @@ export function HostSidebarRail({
           onActivateBot={onActivateBot}
           onBotsChange={onBotsChange}
           botEditRef={botEditRef}
-          onSessionArchived={onSessionArchived}
+          onSessionRemoved={onSessionRemoved}
           onOpenBotSettingsTab={onOpenBotSettingsTab}
           onCloseBotSettingsTab={onCloseBotSettingsTab}
         />
       </div>
       <div className="host-sidebar-foot">
         <div className="host-sidebar-foot-actions">
-          <HostArchivedSessionsButton onRestored={onSessionRestored} />
-          <IconButton
-            className="host-sidebar-foot-btn"
-            label="模型设置"
-            title="模型设置"
-            tooltipPlacement="right"
-            onClick={onOpenModelSettings}
-          >
-            <Codicon name="settings-gear" size={DS_ICON_MD} />
-          </IconButton>
           <IconButton
             className="host-sidebar-foot-btn"
             label="帮助"

@@ -117,7 +117,7 @@ func (s *Store) ListLiveBotWorkSessions(ctx context.Context, ownerUserID string)
 		return out, nil
 	}
 	rows, err := s.query(ctx, `SELECT id, owner_user_id, COALESCE(bot_id, ''), created_at, updated_at, event_count, title, COALESCE(title_source, ''), first_prompt, status, last_error
-		FROM sessions WHERE owner_user_id = $1 AND archived_at = '' AND BTRIM(COALESCE(bot_id, '')) <> ''
+		FROM sessions WHERE owner_user_id = $1 AND BTRIM(COALESCE(bot_id, '')) <> ''
 		ORDER BY created_at DESC, id DESC`, ownerUserID)
 	if err != nil {
 		return nil, err
@@ -283,9 +283,8 @@ func (s *Store) QuerySessionSummaries(ctx context.Context, ownerUserID string, q
 	}
 	limit, offset := q.Limit, q.Offset
 	merged := map[string]SessionSummaryRecord{}
-	// 归档会话（archived_at <> ''）不出现在列表里：左栏「归档」= 隐藏，不删数据。
 	// bot_id 为空是普通会话，有值是助手名下会话（本尊或长任务），不出现在会话列表。
-	sessionRows, err := s.query(ctx, `SELECT id, owner_user_id, COALESCE(bot_id, ''), created_at, updated_at, event_count, title, COALESCE(title_source, ''), first_prompt, status, last_error FROM sessions WHERE owner_user_id = $1 AND archived_at = '' AND BTRIM(COALESCE(bot_id, '')) = ''`, ownerUserID)
+	sessionRows, err := s.query(ctx, `SELECT id, owner_user_id, COALESCE(bot_id, ''), created_at, updated_at, event_count, title, COALESCE(title_source, ''), first_prompt, status, last_error FROM sessions WHERE owner_user_id = $1 AND BTRIM(COALESCE(bot_id, '')) = ''`, ownerUserID)
 	if err != nil {
 		return nil, err
 	}
@@ -301,10 +300,10 @@ func (s *Store) QuerySessionSummaries(ctx context.Context, ownerUserID string, q
 	if err := sessionRows.Close(); err != nil {
 		return nil, err
 	}
-	// overrides 里的会话可能没有 sessions 行（只写过覆盖配置）；已归档的会话同样不出现。
+	// overrides 里的会话可能没有 sessions 行（只写过覆盖配置）；已删除的会话同样不出现。
 	overrideRows, err := s.query(ctx, `SELECT o.session_id, o.owner_user_id, o.created_at, o.updated_at FROM session_overrides o
 		LEFT JOIN sessions s ON s.id = o.session_id
-		WHERE o.owner_user_id = $1 AND COALESCE(s.archived_at, '') = ''
+		WHERE o.owner_user_id = $1 
 			AND BTRIM(COALESCE(s.bot_id, '')) = ''`, ownerUserID)
 	if err != nil {
 		return nil, err
@@ -337,7 +336,7 @@ func (s *Store) QuerySessionSummaries(ctx context.Context, ownerUserID string, q
 	// 走 sessions.owner_user_id 索引，避免百万级 session_events 全表 JSONB 扫描。
 	eventRows, err := s.query(ctx, `SELECT se.session_id, MIN(se.created_at), MAX(se.created_at), COUNT(*) FROM session_events se
 		JOIN sessions s ON s.id = se.session_id
-		WHERE s.owner_user_id = $1 AND s.archived_at = '' AND BTRIM(COALESCE(s.bot_id, '')) = '' GROUP BY se.session_id`, ownerUserID)
+		WHERE s.owner_user_id = $1 AND BTRIM(COALESCE(s.bot_id, '')) = '' GROUP BY se.session_id`, ownerUserID)
 	if err != nil {
 		return nil, err
 	}

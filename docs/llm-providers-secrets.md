@@ -1,5 +1,7 @@
 # 模型服务商密钥静态加密设计（`agent.llm_providers`）
 
+> **历史说明：已移除（v0.2.94）**。模型设置页与 `/api/llm/*` 管理接口已删除，`/api/llm/status` 不再提供，Web 模型设置状态卡已移除；`secretbox` 仍在运行路径中只读解密既有 `agent.llm_providers` 行，表结构不变、不做破坏性迁移。本文仅作历史设计记录。
+
 状态：**已实现（2026-12-19）**。实现位于 `apps/server/internal/secretbox`、`apps/server/internal/common/store/llm_providers.go`（写入 Seal / 读取 Open）与 `apps/server/cmd/llm-secrets-migrate`（回填/轮换/回滚工具）；`GET /api/llm/status` 附带 `encryption` 状态对象（仅配置形态，不含任何密钥或密文），Web 模型设置状态卡据此展示一行加密状态；启动时 `secretbox.InitFromEnv()` 解析主密钥（配置无效则 fail closed），未配置主密钥时保持明文兼容并打印一次 warning。表结构未变（仍为 `TEXT` 列），不需要新迁移。
 
 ## 1. 现状与风险
