@@ -99,7 +99,7 @@ jobs:
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
       # 把两个平台的 runtime 二进制 + .json 放进 Docker 构建上下文（Dockerfile 的“离线/可复现”路径）。
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: docker/runtime
           pattern: runtime-*
