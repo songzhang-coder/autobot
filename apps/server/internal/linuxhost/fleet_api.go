@@ -248,15 +248,19 @@ func (h *Host) handleWorkerInstallSH(publicOrigin func() string) http.HandlerFun
 	return func(w http.ResponseWriter, r *http.Request) {
 		token := strings.TrimSpace(r.URL.Query().Get("token"))
 		if token == "" {
-			http.Error(w, "token required", http.StatusBadRequest)
+			http.Error(w, WorkerInstallFailureText("token_missing"), http.StatusBadRequest)
 			return
 		}
 		if h.nodes == nil {
-			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			http.Error(w, WorkerInstallFailureText("unavailable"), http.StatusServiceUnavailable)
 			return
 		}
 		if _, err := h.nodes.PeekJoinToken(token); err != nil {
-			http.Error(w, err.Error(), http.StatusUnauthorized)
+			kind := "token_invalid"
+			if strings.Contains(err.Error(), "expired") {
+				kind = "token_expired"
+			}
+			http.Error(w, WorkerInstallFailureText(kind), http.StatusUnauthorized)
 			return
 		}
 		origin := ""

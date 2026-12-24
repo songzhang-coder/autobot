@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.93] - 2026-12-24
+
+Usability and structure batch: the desk-worker one-line install script endpoint (`/api/desk/worker/install.sh`) now answers missing/expired/invalid join tokens and an unavailable node store with an actionable Chinese cause plus next step instead of raw English, and `internal/linuxhost/host.go` was split with a lifecycle sibling while its symbol set stayed unchanged.
+
+### Usability
+
+- `WorkerInstallFailureText()` (`apps/server/internal/linuxhost/worker_install_failure.go`, new 18 lines) maps install-script failure kinds to a Chinese cause plus next step: `token_missing` → 缺少加入令牌：请回到「工作环境」页点「添加本机」，重新复制完整安装命令（含 token 参数）后再执行。; `token_expired` → 加入令牌已过期：请在「工作环境」页点「添加本机」重新生成安装命令后再执行。; `token_invalid` → 加入令牌无效：请确认复制的是最新一条完整安装命令，或在「工作环境」页重新生成后再执行。; `unavailable` → 机群服务尚未就绪：请确认网关已启动且节点表可用（必要时重启网关），然后重新生成安装命令。; unknown → 生成安装脚本失败：请稍后重试；若持续失败请查看网关日志（logs/gateway.log）中安装脚本相关报错。
+- `fleet_api.go` (`handleWorkerInstallSH`) now routes `token required`, `unavailable` and the raw `invalid join token` / `join token expired` errors through `WorkerInstallFailureText()`; HTTP status codes are unchanged (400 / 503 / 401) and a valid token still returns the bash installer.
+- Tests: `worker_install_failure_text_test.go` (new 115 lines / 2 tests: 5-kind text table + 5 handler subtests) went red first (`undefined: WorkerInstallFailureText`) then green (`ok autoai/agent/internal/linuxhost 0.018s`).
+
+### Changed
+
+- Structure: `apps/server/internal/linuxhost/host.go` **483 → 369 lines**; `Owns`, `flavorOfDevice`, `Release`, `Destroy`, `clearState`, `removeWorkspace`, `Close` and `MigrateDeviceID` moved to `host_lifecycle.go` (124 lines, same package `linuxhost`). Behavior unchanged: top-level declaration set diff 0 (28 = 28), no added or removed symbols, `gofmt -l` empty, `go vet` ok, and `go test -count=1 ./internal/linuxhost/` ok.
+- Dependencies: no upgrades this batch. `bun audit` reports no vulnerabilities (180 packages); open issues 4 (#14–#17) / open PR 0 untouched; Dependabot alerts and traffic APIs returned 403 and are reported as-is.
+- Docs: version pins, quickstart / self-hosting / demo / roadmap examples and README (zh/en) updated to v0.2.93 (`pubspec.yaml` is `0.2.93+87`); bug report template placeholder bumped to `v0.2.93`.
+
 ## [0.2.92] - 2026-12-24
 
 Usability and structure batch: terminal (PTY) HTTP/WebSocket failures now return an actionable Chinese cause plus next step instead of raw English, and `internal/desktop/terminals.go` was split with a platform-implementation sibling while its symbol set stayed unchanged.
