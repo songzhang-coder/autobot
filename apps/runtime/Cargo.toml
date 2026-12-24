@@ -44,7 +44,7 @@ tokio = { version = "1", features = ["full"], optional = true }
 # 连接时跳过证书校验（自签网关）；不用 native-tls/SChannel（Windows 上 danger_accept 无效）。
 tokio-tungstenite = { version = "0.26", optional = true, features = ["rustls-tls-webpki-roots"] }
 rustls = { version = "0.23", optional = true, default-features = false, features = ["aws-lc-rs", "std"] }
-webrtc = { version = "0.12", optional = true }
+webrtc = { version = "0.21", optional = true }
 bytes = { version = "1", optional = true }
 tokio-util = { version = "0.7", optional = true, features = ["rt"] }
 
