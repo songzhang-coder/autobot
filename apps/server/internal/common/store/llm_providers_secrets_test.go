@@ -17,8 +17,25 @@ import (
 func insertLLMProviderRow(t *testing.T, st *Store, id, apiKey, authToken string, isDefault bool) {
 	t.Helper()
 	if _, err := st.DB().ExecContext(context.Background(), `INSERT INTO agent.llm_providers (id, name, protocol, base_url, model, api_key, auth_token, is_default)
-VALUES ($1, 'legacy', 'openai', 'http://127.0.0.1:9/v1', 'm', $2, $3, $4)`, id, apiKey, authToken, isDefault); err != nil {
+VALUES ($1, 'legacy', 'openai', 'http://127.0.0.1:9/v1', 'm', $2, $3, FALSE)`, id, apiKey, authToken); err != nil {
 		t.Fatalf("insert provider row: %v", err)
+	}
+	if isDefault {
+		tx, err := st.DB().BeginTx(context.Background(), nil)
+		if err != nil {
+			t.Fatalf("begin set default: %v", err)
+		}
+		if _, err := tx.ExecContext(context.Background(), `UPDATE agent.llm_providers SET is_default = FALSE WHERE is_default = TRUE`); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("clear old default: %v", err)
+		}
+		if _, err := tx.ExecContext(context.Background(), `UPDATE agent.llm_providers SET is_default = TRUE WHERE id = $1`, id); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("set default: %v", err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatalf("commit set default: %v", err)
+		}
 	}
 	t.Cleanup(func() {
 		_, _ = st.DB().ExecContext(context.Background(), `DELETE FROM agent.llm_providers WHERE id = $1`, id)
@@ -149,10 +166,10 @@ func TestLLMProviderKeyRotationReadOnly(t *testing.T) {
 		t.Fatalf("old v1 ciphertext must remain readable: ok=%v err=%v", ok, err)
 	}
 
-	// Phase 3: 去掉旧 v1 key → 仍可读。
+	// Phase 3: 去掉旧 v1 key → fail closed（显式报未知密钥版本，不静默降级/不返回密文）。
 	initKeys(map[string]string{"AUTOBOT_SECRET_KEY": "", "AUTOBOT_SECRET_KEYS": "v2:" + k2, "AUTOBOT_SECRET_KEY_VERSION": "v2"})
-	if got3, ok, err := st.GetLLMProvider(ctx, id); err != nil || !ok || got3.APIKey != "sk-rotate-1" {
-		t.Fatalf("after dropping v1: ok=%v err=%v", ok, err)
+	if _, _, err := st.GetLLMProvider(ctx, id); err == nil || !strings.Contains(err.Error(), "未知密钥版本") {
+		t.Fatalf("after dropping v1 must fail closed with unknown key version, err=%v", err)
 	}
 
 	// Phase 4: keyring 不匹配 → 解密显式报错，不静默降级。

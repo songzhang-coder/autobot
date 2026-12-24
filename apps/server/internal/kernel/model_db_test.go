@@ -15,8 +15,25 @@ import (
 func insertDBProvider(t *testing.T, st *store.Store, id, model, apiKey, authToken string, isDefault bool) {
 	t.Helper()
 	if _, err := st.DB().ExecContext(context.Background(), `INSERT INTO agent.llm_providers (id, name, protocol, base_url, model, api_key, auth_token, is_default)
-VALUES ($1, 'db default', 'openai', 'https://db.example/v1', $2, $3, $4, $5)`, id, model, apiKey, authToken, isDefault); err != nil {
+VALUES ($1, 'db default', 'openai', 'https://db.example/v1', $2, $3, $4, FALSE)`, id, model, apiKey, authToken); err != nil {
 		t.Fatalf("insert provider: %v", err)
+	}
+	if isDefault {
+		tx, err := st.DB().BeginTx(context.Background(), nil)
+		if err != nil {
+			t.Fatalf("begin set default: %v", err)
+		}
+		if _, err := tx.ExecContext(context.Background(), `UPDATE agent.llm_providers SET is_default = FALSE WHERE is_default = TRUE`); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("clear old default: %v", err)
+		}
+		if _, err := tx.ExecContext(context.Background(), `UPDATE agent.llm_providers SET is_default = TRUE WHERE id = $1`, id); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("set default: %v", err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatalf("commit set default: %v", err)
+		}
 	}
 	t.Cleanup(func() {
 		_, _ = st.DB().ExecContext(context.Background(), `DELETE FROM agent.llm_providers WHERE id = $1`, id)
