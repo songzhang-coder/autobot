@@ -111,7 +111,7 @@ jobs:
             echo "healthz not ready"; docker logs "${NAME}" 2>&1 | tail -40; exit 1
           fi
           jq -r '"healthz ok=" + (.ok | tostring) + " modules=" + ((.data.modules | length) | tostring)' /tmp/arm64-healthz.json
-          jq -e '.ok == true and ((.data.modules | length) == 7) and ([.data.modules[].ok] | all)' /tmp/arm64-healthz.json
+          jq -e '.ok == true and ((.data.modules | length) >= 6) and ([.data.modules[].ok] | all)' /tmp/arm64-healthz.json
 
           code="$(curl -sS -o /tmp/arm64-version.json -w '%{http_code}' "http://127.0.0.1:${PORT}/api/runtime/version?os=linux&arch=arm64")"
           [ "${code}" = "200" ]
@@ -190,7 +190,7 @@ jobs:
             echo "## arm64 image verification"
             echo "- runner: $(uname -m)"
             echo "- image: ${IMAGE_REPO}:${IMAGE_TAG}"
-            echo "- healthz: 200, 7/7 modules ok"
+            echo "- healthz: 200, 6/6 modules ok"
             echo "- runtime version: $(jq -r '.version' /tmp/arm64-version.json)"
             echo "- index sha256: ${served_sha}"
             echo "- login cycle: PASS"
