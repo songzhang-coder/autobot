@@ -63,7 +63,7 @@ describe('Docker 构建配置一致性', () => {
   test('docker-image 工作流构建并推送 amd64 + arm64 manifest list', () => {
     expect(imageWorkflow).toMatch(/platforms:\s*linux\/amd64,linux\/arm64/)
     expect(imageWorkflow).toMatch(/runs-on:\s*ubuntu-22\.04-arm/)
-    expect(imageWorkflow).toContain('docker/setup-qemu-action@v3')
+    expect(imageWorkflow).toMatch(/docker\/setup-qemu-action@v(3|4)\b/)
     // 兼容 v6/v7：dependabot 升级 major 时同步更新依赖与断言。
     expect(imageWorkflow).toMatch(/docker\/build-push-action@v(6|7)\b/)
     // runtime 以原生 runner 构建后放进 docker/runtime/<platform>/，由 Dockerfile 内置。
