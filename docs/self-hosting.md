@@ -234,7 +234,7 @@ AUTOBOT_PORT=8765 docker compose -p autobot up --build -d
 # docker compose -p autobot exec -T db pg_restore -U autoai -d autoai --clean < autobot-2026-12-19.dump
 ```
 
-> 已实测（P23/P24，2026-12-19）：在打包机（CentOS 7 + Docker）`git clone` v0.2.22 后一次 `up --build -d` 构建成功，`/healthz` 七模块 ok、首页 sha256 与 Release 一致、登录周期通过、容器日志 0 条 ERROR；用完 `down -v` + `rmi` 清理。报告见仓库外 `/home/autoai/autobot-p23-docker-report.md`、`/home/autoai/autobot-p24-docker-report.md`。
+> 已实测（P23/P24，2026-12-19）：在打包机（CentOS 7 + Docker）`git clone` v0.2.22 后一次 `up --build -d` 构建成功，`/healthz` 七模块 ok、首页 sha256 与 Release 一致、登录周期通过、容器日志 0 条 ERROR；用完 `down -v` + `rmi` 清理。报告留存于内部部署机（未入库）。
 > 受限网络拉不到基础镜像时：先 `docker pull postgres:17-alpine oven/bun:1.4.5 golang:1.26 debian:bookworm-slim`，若镜像站 DNS 不通就换可用的 registry 前缀再构建。
 
 **容器镜像已发布（GHCR）**：发布 tag 时 CI 的 `docker-image` 工作流会构建仓库 `Dockerfile` 并推送 `ghcr.io/songzhang-coder/autobot`（`vX.Y.Z` / `X.Y.Z` / `latest`，`linux/amd64` + `linux/arm64`，镜像内置对应架构 runtime），同时把 `autobot-image-<version>.tar.gz` 与 `.sha256` 附到同一个 Release；工作流使用内置 `GITHUB_TOKEN`（`permissions: contents: read, packages: write`），不依赖个人 PAT。部署方式见 §4.6。

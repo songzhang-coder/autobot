@@ -231,7 +231,7 @@ AUTOBOT_PORT=8765 docker compose -p autobot up --build -d
 # docker compose -p autobot exec -T db pg_restore -U autoai -d autoai --clean < autobot-2026-12-19.dump
 ```
 
-> Measured (P23/P24, 2026-12-19): on the packaging host (CentOS 7 + Docker), cloning tag v0.2.22 and running one `up --build -d` built successfully; `/healthz` reported all seven modules ok, the `/` sha256 matched the release, the login cycle passed, and container logs had 0 ERROR lines. Cleanup was `down -v` + `rmi`. Reports (outside the repo): `/home/autoai/autobot-p23-docker-report.md`, `/home/autoai/autobot-p24-docker-report.md`.
+> Measured (P23/P24, 2026-12-19): on the packaging host (CentOS 7 + Docker), cloning tag v0.2.22 and running one `up --build -d` built successfully; `/healthz` reported all seven modules ok, the `/` sha256 matched the release, the login cycle passed, and container logs had 0 ERROR lines. Cleanup was `down -v` + `rmi`. Reports are kept on the internal deployment host (not committed).
 > If the network can't pull base images: pre-pull `postgres:17-alpine oven/bun:1.4.5 golang:1.26 debian:bookworm-slim`; if the mirror's DNS fails, switch to a reachable registry prefix and rebuild.
 
 **Container images are published (GHCR)**: on every release tag, the CI `docker-image` workflow builds the repository `Dockerfile`, pushes `ghcr.io/songzhang-coder/autobot` (`vX.Y.Z` / `X.Y.Z` / `latest`, `linux/amd64` + `linux/arm64` with the matching runtime baked in), and attaches `autobot-image-<version>.tar.gz` (+ `.sha256`) to the same Release. It authenticates with the built-in `GITHUB_TOKEN` (`permissions: contents: read, packages: write`) and needs no personal PAT. See §4.6 for deployment.

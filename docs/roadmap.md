@@ -140,7 +140,7 @@
 - ✅ Docker 一键体验修复：`Dockerfile` 删 `# syntax=docker/dockerfile:1`、补 `COPY scripts scripts`、`oven/bun:1.4.5`，`build:web` 支持 `AUTOBOT_BUILD_WEB_SKIP_INSTALL=1`/`--skip-install` 跳过内层安装；CI/packageManager/文档统一 Bun 1.4.5；新增 `scripts/check-docker-config.sh`（接入 CI）与 `dockerConfig.test.ts` 静态校验。
 - ✅ 结构治理第十八批：Go `internal/agentloop/compact.go` 887 → 761 行（`compact_messages.go` + 单测）；Web `features/chat/session/ChatSession.ts` 971 → 916 行（`chatSessionEvents.ts` + 单测）。
 - ✅ v0.2.22：版本统一、CHANGELOG（compare 链接）、tag 与 GitHub Release；部署 CI 资产后 `scripts/smoke.sh` 7/7、`scripts/verify-release-assets.sh --tag v0.2.22` 6/6 PASS。
-- ✅ Docker 镜像实跑复测：在打包机 pkg100v（10.16.211.44）用 v0.2.22 原样仓库 `docker compose up --build -d` 一次构建成功（镜像 `sha256:21f913d5…b1af4`，≈108.8 MB），healthz 7 模块、首页哈希、模型设置页、登录周期与日志 0 ERROR 全过，随后 `down -v` 全量清理（报告 `autobot-p24-docker-report.md`）。（R41 已移除模型设置页，见文首说明）
+- ✅ Docker 镜像实跑复测：在独立打包机（CentOS 7 + Docker）用 v0.2.22 原样仓库 `docker compose up --build -d` 一次构建成功（镜像 `sha256:21f913d5…b1af4`，≈108.8 MB），healthz 7 模块、首页哈希、模型设置页、登录周期与日志 0 ERROR 全过，随后 `down -v` 全量清理（报告 `autobot-p24-docker-report.md`）。（R41 已移除模型设置页，见文首说明）
 
 ## P25 易用性批次（2026-12-19）
 
@@ -161,7 +161,7 @@
 ## P27 GitHub 分发补齐批次（2026-12-19）
 
 - ✅ GHCR 镜像发布：新增 `.github/workflows/docker-image.yml`，tag `v*` 时用仓库根 `Dockerfile` 构建 `linux/amd64` 镜像并推送 `ghcr.io/songzhang-coder/autobot`（`:vX.Y.Z` / `:X.Y.Z` / `:latest`，`permissions: contents: read, packages: write`，`docker/login-action` 用内置 `GITHUB_TOKEN`），摘要打印到 job summary，并把 `autobot-image-<version>.tar.gz` + `.sha256` 挂到同一个 Release 供离线/内网使用。
-- ✅ 镜像部署验收：在打包机（pkg100v）用 `docker load` 离线 tar（匿名拉取受限时）或 `docker pull` 起临时项目名 + 临时端口，验收 `/healthz` 七模块、首页哈希与发布 index 一致、本地登录周期、容器日志 0 ERROR，随后 `down -v` / `rmi` / 删目录与远端 sudo 密码文件。
+- ✅ 镜像部署验收：在打包机用 `docker load` 离线 tar（匿名拉取受限时）或 `docker pull` 起临时项目名 + 临时端口，验收 `/healthz` 七模块、首页哈希与发布 index 一致、本地登录周期、容器日志 0 ERROR，随后 `down -v` / `rmi` / 删目录与远端 sudo 密码文件。
 - ✅ 多平台 runtime：`release-assets` 的 runtime 作业改为 matrix（`ubuntu-22.04`→linux-x64、`macos-26-intel`→darwin-x64、`macos-latest`→darwin-arm64、`windows-latest`→windows-x64），各平台产物经 `upload-artifact`/`download-artifact` 汇总后一次性合并进 `SHA256SUMS.txt`；`scripts/upload-release-assets.sh` 支持可重复的 `--runtime-file`。
 - ✅ 文档与易用性：`docs/self-hosting` 中英新增 §4.6「用预构建镜像部署（GHCR）」（拉取/digest/`docker run`/升级回滚/离线 tar/包可见性），§1.1 部署路径表加一行；README 中英快速开始加 `docker pull` 选项；`scripts/check-docker-config.sh` 增加镜像工作流权限/tag 与文档拉取命令校验；网关「制品缺失」错误提示当前已就位平台。
 - ✅ v0.2.25：版本统一、CHANGELOG、tag 与 GitHub Release（含多平台 runtime 与镜像归档）；部署后 `scripts/smoke.sh` 7/7、`scripts/verify-release-assets.sh --tag v0.2.25` 6/6 PASS。
@@ -170,7 +170,7 @@
 
 - ✅ 镜像内置 runtime：构建期把 `autoai-runtime-<platform>` 与 `.json` 清单放进 `/app/.ws-agents/runtime-artifacts/`（`amd64→linux-x64`、`arm64→linux-arm64`），用清单 `sha256` 与 `version` 双重校验；`docker run` 后 `/api/runtime/version` 直接返回版本、可直接新建会话，不必再 `bun run build:runtime`。
 - ✅ 镜像运行依赖：最终镜像安装 `libasound2`（runtime 二进制链接 `libasound.so.2`，Debian slim 默认没有；缺失时 runtime 起不来，安装脚本的 ALSA 步骤还会因镜像里没有 `sudo` 失败），`check-docker-config.sh` 与 `dockerConfig.test.ts` 增加门禁。
-- ✅ 容器内「添加本机」：镜像增加 `docker/entrypoint.sh`（`ENTRYPOINT`）在启动前补 `/etc/machine-id`（容器内没有 systemd，runtime 会因「缺少机器标识」算不出 deviceId），`check-docker-config.sh` 与 `dockerConfig.test.ts` 增加门禁；pkg100v 实测镜像内 runtime 注册 + 建会话通过（容器内测试时把 install.sh 生成的 `localhost:18767` 改为容器回环 `127.0.0.1:8765`，宿主机正常流程用默认地址即可）。
+- ✅ 容器内「添加本机」：镜像增加 `docker/entrypoint.sh`（`ENTRYPOINT`）在启动前补 `/etc/machine-id`（容器内没有 systemd，runtime 会因「缺少机器标识」算不出 deviceId），`check-docker-config.sh` 与 `dockerConfig.test.ts` 增加门禁；打包机实测镜像内 runtime 注册 + 建会话通过（容器内测试时把 install.sh 生成的 `localhost:18767` 改为容器回环 `127.0.0.1:8765`，宿主机正常流程用默认地址即可）。
 - ✅ 多架构镜像：`docker-image.yml` 先在 `ubuntu-22.04`/`ubuntu-22.04-arm` 原生构建两平台 runtime，再用 buildx + QEMU 推 `linux/amd64` + `linux/arm64` manifest list（Web/Go 阶段交叉编译，QEMU 只用于最终 debian 阶段），amd64 离线 tar 依旧挂 Release；CI 传 `RUNTIME_REQUIRED=1`，缺制品即失败。
 - ✅ 校验与脚本站：新增 `scripts/check-ghcr-image.sh`（匿名校验 digest/平台，Accept 必须含 `application/vnd.oci.image.index.v1+json`，只带 docker v2 会 404）与 `scripts/fetch-runtime-for-docker.sh`（离线预置 `docker/runtime/<platform>/`）；`check-docker-config.sh` 增加内置 runtime、多架构、两脚本与文档措辞门禁。
 - ✅ 文档与易用性：README 中英顶部 `docker pull` 说明 `linux/amd64 + linux/arm64`、开箱即用；§4.4/§4.5 说明 arm64（Release 的 server 产物仍是 amd64，arm64 服务器走 Compose/镜像路径）；§7 增加「镜像构建取不到 runtime 制品」的处置。
