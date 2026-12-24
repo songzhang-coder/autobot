@@ -172,7 +172,7 @@ fn curl_get(url: &str, out_path: Option<&Path>) -> Result<String, String> {
 fn sha256_file(path: &Path) -> Result<String, String> {
   let raw = fs::read(path).map_err(|e| format!("read: {e}"))?;
   let digest = Sha256::digest(&raw);
-  Ok(format!("{digest:x}"))
+  Ok(digest.iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
 
 fn installed_bin() -> PathBuf {
