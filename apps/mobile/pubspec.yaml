@@ -19,7 +19,7 @@ dependencies:
 dev_dependencies:
   flutter_test:
     sdk: flutter
-  flutter_lints: ^5.0.0
+  flutter_lints: ^6.0.0
 
 # 2.5+ 的 shared_preferences_android 依赖 jni，编 APK 会硬拉 NDK；钉在无 jni 实现。
 dependency_overrides:
