@@ -33,6 +33,16 @@ cd autobot
 docker compose up --build
 ```
 
+已有预构建镜像时可不构建（默认稳定版 v0.2.95，`linux/amd64` + `linux/arm64`，镜像内置 runtime）：
+
+```bash
+docker compose -f docker-compose.ghcr.yml up -d
+# 覆盖镜像 tag（跟随最新发布或固定版本）
+AUTOBOT_VERSION=latest docker compose -f docker-compose.ghcr.yml up -d
+```
+
+`docker-compose.ghcr.yml` 与 `docs/examples/compose.ghcr.yml` 为同内容副本（同源），只拉镜像不本地构建；详见 [self-hosting.md §4.6 用预构建镜像部署（GHCR）](self-hosting.md#46-用预构建镜像部署ghcr)。
+
 打开 `http://127.0.0.1:8765/`。Compose 里的 `WS_LOCAL_LOGIN=1` 仅用于本机体验，**不要**把该配置暴露到公网或用于生产。
 
 构建工具链与 CI 对齐：`Dockerfile` 的 `oven/bun:<版本>` 与 `package.json` 的 `packageManager`、workflow 的 `bun-version` 必须一致（当前 1.4.5），可用 `bash scripts/check-docker-config.sh` 自检；容器内已做 workspace 级 `bun install`，`build:web` 通过 `AUTOBOT_BUILD_WEB_SKIP_INSTALL=1` 跳过内层安装。

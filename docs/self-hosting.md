@@ -314,7 +314,7 @@ docker run -d --name autobot --network autobot-net -p 8765:8765 \
 curl -fsS http://127.0.0.1:8765/healthz
 ```
 
-- **首次登录**：镜像默认不带 Google/OIDC 凭据；上面的 `docker run` 示例已带 `-e WS_LOCAL_LOGIN=1`（照抄即可打开 `http://127.0.0.1:8765/` 点「本地登录」，或直接访问 `/api/auth/local/login`）。**对外部署务必把 `WS_LOCAL_LOGIN` 改成 `0`** 并配置 `GOOGLE_CLIENT_*` 或 `SSO_OIDC_*`。用 compose 的话见 [§4.4](#44-docker-compose-一键部署) 或示例文件 `docs/examples/compose.ghcr.yml`。
+- **首次登录**：镜像默认不带 Google/OIDC 凭据；上面的 `docker run` 示例已带 `-e WS_LOCAL_LOGIN=1`（照抄即可打开 `http://127.0.0.1:8765/` 点「本地登录」，或直接访问 `/api/auth/local/login`）。**对外部署务必把 `WS_LOCAL_LOGIN` 改成 `0`** 并配置 `GOOGLE_CLIENT_*` 或 `SSO_OIDC_*`。用 compose 的话见 [§4.4](#44-docker-compose-一键部署) 或根目录的 `docker-compose.ghcr.yml`（`docs/examples/compose.ghcr.yml` 为同内容副本）。
 - **内置 runtime（开箱即用）**：镜像已带 `linux-x64` / `linux-arm64` 的 `autoai-runtime` 与 `.json` 清单（位于 `/app/.ws-agents/runtime-artifacts/`），`docker run` 后 `/api/runtime/version` 直接返回版本，可在「本机环境」新建会话，**无需**再执行 `bun run build:runtime` 或手工放制品。amd64 与 arm64 机器分别使用对应架构镜像（arm64 服务器 / Apple Silicon 原生运行；在 amd64 上跑 arm64 需 QEMU）。
 - **模型**：可加 `-e LLM_PROVIDER=openai -e LLM_MODEL=... -e LLM_BASE_URL=... -e LLM_API_KEY=...`（v0.2.94 起模型设置页已移除，模型由部署配置或 llm 插件提供；改后需重启网关）。
 - **升级/回滚**：把两处 `0.2.95` 换成新版本号 → `docker pull` → 重建容器（compose 用 `up -d`）；回滚换回旧 tag（或旧 digest）。

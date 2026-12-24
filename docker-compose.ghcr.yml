@@ -1,0 +1,58 @@
+# autobot Docker 一键体验（预构建镜像版：网关 + PostgreSQL，只拉镜像不本地构建）。
+# 镜像来自 GHCR：ghcr.io/songzhang-coder/autobot（linux/amd64 + linux/arm64，内置对应架构 runtime）。
+# 默认 tag 取当前稳定版 v0.2.95（GHCR 同时有 v0.2.95 / 0.2.95 / latest）；
+# 如不确定或想跟最新发布，可设 AUTOBOT_VERSION，例如：
+#   AUTOBOT_VERSION=latest docker compose -f docker-compose.ghcr.yml up -d
+#   AUTOBOT_VERSION=v0.2.95 docker compose -f docker-compose.ghcr.yml up -d
+# 用法：docker compose -f docker-compose.ghcr.yml up -d   （默认访问 http://127.0.0.1:8765/）
+# 本文件与 docs/examples/compose.ghcr.yml 为同内容副本（同源）；下载到本地可用任意文件名（如 compose.ghcr.yml）。
+# 停止：docker compose -f docker-compose.ghcr.yml down   （加 -v 删除数据卷）
+#
+# 仅用于本机体验：WS_LOCAL_LOGIN=1 方便无 Google/SSO 时直接登录；对外部署请关闭它并配置 Google/OIDC。
+# 服务、端口、环境变量、卷与健康检查与 docker-compose.yml 保持一致，只是把 build 换成 image。
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: autoai
+      POSTGRES_PASSWORD: autoai-dev
+      POSTGRES_DB: autoai
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U autoai -d autoai"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  autobot:
+    image: ghcr.io/songzhang-coder/autobot:${AUTOBOT_VERSION:-v0.2.95}
+    ports:
+      - "${AUTOBOT_PORT:-8765}:8765"
+    environment:
+      DATABASE_URL: postgres://autoai:autoai-dev@db:5432/autoai?sslmode=disable
+      WS_STATIC_DIR: /app/dist/web
+      WS_AGENTS_ROOT: /app/.ws-agents
+      WS_PORT: "8765"
+      WS_LISTEN: "0.0.0.0"
+      # 仅本机体验；生产部署请删除/设为 0，并配置 GOOGLE_CLIENT_* 或 SSO_OIDC_*。
+      WS_LOCAL_LOGIN: "1"
+      AUTH_PUBLIC_URL: http://localhost:${AUTOBOT_PORT:-8765}
+      LOG_LEVEL: info
+      # 默认模型通过 LLM_* 环境变量注入（模型设置页已移除，改由部署配置模型）：
+      # LLM_PROVIDER: openai
+      # LLM_MODEL: gpt-4o-mini
+      # LLM_BASE_URL: https://api.openai.com/v1
+      # LLM_API_KEY: ""
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8765/healthz >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+volumes:
+  pgdata:

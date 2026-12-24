@@ -111,19 +111,21 @@ LLM_API_KEY=                 # 该服务的 API 密钥
 需要 Docker 与 Docker Compose v2。两种方式任选：
 
 ```bash
-# 方式一（推荐）：直接用 CI 发布好的镜像，不构建
-docker pull ghcr.io/songzhang-coder/autobot:latest
+# 方式一（推荐）：直接拉取 CI 发布好的镜像，不构建（默认稳定版 v0.2.95）
+docker compose -f docker-compose.ghcr.yml up -d
+# 覆盖镜像 tag（跟随最新发布或固定版本）
+AUTOBOT_VERSION=latest docker compose -f docker-compose.ghcr.yml up -d
 # 方式二：本机构建（仓库自带多阶段 Dockerfile + docker-compose.yml）
 docker compose up --build
 ```
 
-`docker-compose.yml` 默认走 `build:`；想用镜像时把 `autobot` 服务的 `build:` 换成 `image: ghcr.io/songzhang-coder/autobot:latest` 即可（完整 `docker run` 示例、升级/回滚与离线 tar 见 [docs/self-hosting.md §4.6](docs/self-hosting.md#46-用预构建镜像部署ghcr)）。
+`docker-compose.ghcr.yml` 与 `docs/examples/compose.ghcr.yml` 为同内容副本（同源），只拉镜像不本地构建（完整 `docker run` 示例、升级/回滚与离线 tar 见 [docs/self-hosting.md §4.6](docs/self-hosting.md#46-用预构建镜像部署ghcr)）。
 
 ```bash
-docker compose up --build
+docker compose -f docker-compose.ghcr.yml up -d
 # 打开 http://127.0.0.1:8765/（默认端口可用 AUTOBOT_PORT 修改）
 # 本地体验登录：http://127.0.0.1:8765/api/auth/local/login
-docker compose down        # 加 -v 同时删除数据卷
+docker compose -f docker-compose.ghcr.yml down   # 加 -v 同时删除数据卷
 ```
 
 构建工具链与 CI 保持一致：`Dockerfile` 的 `oven/bun:<版本>` 与 `package.json` 的 `packageManager`、`.github/workflows` 里的 `bun-version` 相同（当前 1.4.5，`scripts/check-docker-config.sh` 与单测会校验）；容器内已在 workspace 根完成 `bun install`，`build:web` 通过 `AUTOBOT_BUILD_WEB_SKIP_INSTALL=1` 跳过内层安装。

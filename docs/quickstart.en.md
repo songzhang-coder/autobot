@@ -33,6 +33,16 @@ The script checks dependencies, creates `.env` (keeps an existing one), starts a
 docker compose up --build
 ```
 
+If you already have the prebuilt image, skip the build (defaults to stable v0.2.95, `linux/amd64` + `linux/arm64`, runtime baked in):
+
+```bash
+docker compose -f docker-compose.ghcr.yml up -d
+# override the image tag (track latest or pin a version)
+AUTOBOT_VERSION=latest docker compose -f docker-compose.ghcr.yml up -d
+```
+
+`docker-compose.ghcr.yml` and `docs/examples/compose.ghcr.yml` are identical copies (same source) that pull the image without a local build; see [self-hosting.en.md §4.6 Deploying with a prebuilt image (GHCR)](self-hosting.en.md#46-deploying-with-a-prebuilt-image-ghcr).
+
 Open `http://127.0.0.1:8765/`. `WS_LOCAL_LOGIN=1` in the compose file is for local evaluation only — **never** expose it to the public internet or use it in production.
 
 Build toolchain versions are pinned to match CI: `oven/bun:<version>` in `Dockerfile`, `packageManager` in `package.json`, and `bun-version` in the workflows must agree (currently 1.4.5); run `bash scripts/check-docker-config.sh` to verify. The container installs workspace dependencies at the root and `build:web` skips its inner install via `AUTOBOT_BUILD_WEB_SKIP_INSTALL=1`.

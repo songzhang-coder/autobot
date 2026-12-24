@@ -132,19 +132,21 @@ The related files are in `images/kylin-desktop/`. If you do not build any cloud 
 Requires Docker and Docker Compose v2. Pick either path:
 
 ```bash
-# Path 1 (recommended): use the CI-published image, no build
-docker pull ghcr.io/songzhang-coder/autobot:latest
+# Path 1 (recommended): pull the CI-published image, no build (defaults to stable v0.2.95)
+docker compose -f docker-compose.ghcr.yml up -d
+# override the image tag (track latest or pin a version)
+AUTOBOT_VERSION=latest docker compose -f docker-compose.ghcr.yml up -d
 # Path 2: build locally (multi-stage Dockerfile + docker-compose.yml)
 docker compose up --build
 ```
 
-`docker-compose.yml` uses `build:` by default; to run the published image, replace the `autobot` service's `build:` with `image: ghcr.io/songzhang-coder/autobot:latest` (full `docker run` example, upgrade/rollback and the air-gapped archive are in [docs/self-hosting.en.md §4.6](docs/self-hosting.en.md#46-deploying-with-a-prebuilt-image-ghcr)).
+`docker-compose.ghcr.yml` and `docs/examples/compose.ghcr.yml` are identical copies (same source) that pull the image without a local build (full `docker run` example, upgrade/rollback and the air-gapped archive are in [docs/self-hosting.en.md §4.6](docs/self-hosting.en.md#46-deploying-with-a-prebuilt-image-ghcr)).
 
 ```bash
-docker compose up --build
+docker compose -f docker-compose.ghcr.yml up -d
 # open http://127.0.0.1:8765/ (override host port with AUTOBOT_PORT)
 # local demo login: http://127.0.0.1:8765/api/auth/local/login
-docker compose down        # add -v to remove the data volume
+docker compose -f docker-compose.ghcr.yml down   # add -v to remove the data volume
 ```
 
 Build toolchain versions stay pinned to CI: the `oven/bun:<version>` tag in `Dockerfile`, `packageManager` in `package.json`, and `bun-version` in the workflows all match (currently 1.4.5; enforced by `scripts/check-docker-config.sh` and a unit test). The container installs workspace dependencies once at the root, and `build:web` skips its inner install via `AUTOBOT_BUILD_WEB_SKIP_INSTALL=1`.
