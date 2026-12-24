@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.98] - 2026-12-25
+
+Maintenance batch: three Dependabot upgrades merged (`base64` 0.22.1 → 0.23.1, `docker/setup-buildx-action` 3 → 4, Flutter `provider` 6.1.5+1 → 6.1.6), and `ChatSession.ts` is split into cohesive submodules with no behavior change.
+
+### Dependencies
+
+- **base64 0.22.1 → 0.23.1** (`apps/runtime`, #104): runtime Base64 dependency bumped via Dependabot; `runtime` CI green.
+- **docker/setup-buildx-action 3 → 4** (`.github/workflows/docker-image.yml`, #107): multi-arch image build action bumped on CI.
+- **Flutter provider 6.1.5+1 → 6.1.6** (`apps/mobile`, #109): mobile dependency bump; `mobile` CI green.
+- Left open (not merged): `docker/setup-qemu-action` 3 → 4 (#105, `apps/web/src/shared/dockerConfig.test.ts` still pins `@v3`), `sha2` 0.10.9 → 0.11.3 (#106, runtime `cargo check` failed), `actions/download-artifact` 4 → 8 (#108, `scripts/check-docker-config.sh` still pins `download-artifact@v4`); `webrtc` 0.12.0 → 0.21.4 (#99) untouched.
+
+### Structure
+
+- **ChatSession split (P100-5)**: `apps/web/src/features/chat/session/ChatSession.ts` 850 → 423 lines; extracted `chatSessionTypes.ts` (61), `chatSessionRecall.ts` (50), `chatSessionLive.ts` (300) and `chatSessionReplay.ts` (278). Exports and public signatures are unchanged; `bun test` 718 pass / 9 skip / 0 fail (5 new recall tests), `tsc --noEmit` and `build:web` green.
+
 ## [0.2.97] - 2026-12-25
 
 Usability and maintenance batch: README's outdated model-settings blurb is corrected and points to the GHCR Compose entry, `scripts/quickstart.sh` now degrades gracefully without Rust/cargo (synced from the v2 line), and five Go dependencies are upgraded.
@@ -750,7 +765,7 @@ Usability and structure batch: feedback submit and recent-list failures now expl
 
 ### Changed
 
-- Structure: `apps/server/internal/kernel/env.go` 638 → 564 行。助手路径与平台布尔键（`MemoryTemplate`、`MemoryRel`、`BotSkillsRel`、`BotAgentsRel`、`AssistantCWD`、`MemoryPath`、`BotIDFromMemoryPath`、`EnvFlag`）拆到 `env_paths.go`（101 行），新增 `normalizeBotID()` / `botWorkspaceRel()` 两个纯函数统一 id 归一化（空串、`.`/`..`、含 `/` 或 `\` 一律视为非法）。导出符号集合不变（26 = 26，缺失 0）。新增 `env_paths_test.go`（4 测，先红后绿）。
+- Structure: `apps/server/internal/kernel/env.go` 638 → 564 行。助手路径与平台布尔键（`MemoryTemplate`、`MemoryRel`、`BotSkillsRel`、`BotAgentsRel`、`AssistantCWD`、`MemoryPath`、`BotIDFromMemoryPath`、`EnvFlag`）拆到 `env_paths.go`（101 行），新增 `normalizeBotID()` / `botWorkspaceRel()` 两个纯函数统一 id 归一化（空串、`.`/`..`、含 `/` 或 `` 一律视为非法）。导出符号集合不变（26 = 26，缺失 0）。新增 `env_paths_test.go`（4 测，先红后绿）。
 
 ### Docs
 

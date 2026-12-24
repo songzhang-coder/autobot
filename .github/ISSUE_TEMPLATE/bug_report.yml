@@ -41,7 +41,7 @@ body:
     id: version
     attributes:
       label: 版本或 commit
-      placeholder: 例如 v0.2.97 / <commit 短哈希>
+      placeholder: 例如 v0.2.98 / <commit 短哈希>
   - type: input
     id: os
     attributes:
