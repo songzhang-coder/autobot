@@ -33,7 +33,7 @@ The script checks dependencies, creates `.env` (keeps an existing one), starts a
 docker compose up --build
 ```
 
-If you already have the prebuilt image, skip the build (defaults to stable v0.2.95, `linux/amd64` + `linux/arm64`, runtime baked in):
+If you already have the prebuilt image, skip the build (defaults to stable v0.2.96, `linux/amd64` + `linux/arm64`, runtime baked in):
 
 ```bash
 docker compose -f docker-compose.ghcr.yml up -d
@@ -67,7 +67,7 @@ set -a && source .env && set +a
 If you do not want to build locally, download the artifacts for release `vX.Y.Z` from [GitHub Releases](https://github.com/songzhang-coder/autobot/releases):
 
 ```bash
-VER=0.2.95
+VER=0.2.96
 BASE="https://github.com/songzhang-coder/autobot/releases/download/v${VER}"
 curl -fL -O "${BASE}/SHA256SUMS.txt"
 curl -fL -O "${BASE}/autobot-server-linux-x64"

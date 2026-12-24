@@ -12,7 +12,7 @@
 #   9. GHCR 校验脚本可执行且语法正确（manifest 必须带 OCI Accept 头，并断言无 unknown 平台）
 #  10. 自托管文档中英是否写明 OCI Accept 头与「index 只应含 amd64/arm64」
 #  11. 有 docker compose 时校验 compose 文件语法（docker-compose.yml / docker-compose.ghcr.yml）
-#  12. 根 docker-compose.ghcr.yml 与 docs/examples/compose.ghcr.yml 为同源副本（默认 v0.2.95、关键字段一致、两文件无 build）
+#  12. 根 docker-compose.ghcr.yml 与 docs/examples/compose.ghcr.yml 为同源副本（默认 v0.2.96、关键字段一致、两文件无 build）
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -152,7 +152,7 @@ else
   echo "SKIP  docker compose 不可用（跳过 compose 语法校验）"
 fi
 
-# 12) P99-1：docs/examples/compose.ghcr.yml 与根 docker-compose.ghcr.yml 同源（只拉镜像，默认稳定版 v0.2.95）
+# 12) P99-1：docs/examples/compose.ghcr.yml 与根 docker-compose.ghcr.yml 同源（只拉镜像，默认稳定版 v0.2.96）
 GHCR_COMPOSE="docker-compose.ghcr.yml"
 EXAMPLES_COMPOSE="docs/examples/compose.ghcr.yml"
 missing=0
@@ -161,7 +161,7 @@ for f in "$GHCR_COMPOSE" "$EXAMPLES_COMPOSE"; do
 done
 if [ "$missing" -eq 0 ]; then
   cmp -s "$GHCR_COMPOSE" "$EXAMPLES_COMPOSE" || { bad "$EXAMPLES_COMPOSE 与 $GHCR_COMPOSE 内容不一致（应为同源副本）"; missing=1; }
-  for needle in 'ghcr.io/songzhang-coder/autobot:${AUTOBOT_VERSION:-v0.2.95}' '${AUTOBOT_PORT:-8765}:8765' 'DATABASE_URL: postgres://autoai:autoai-dev@db:5432/autoai?sslmode=disable' 'WS_LOCAL_LOGIN: "1"' '本机体验' 'pg_isready -U autoai -d autoai' 'curl -fsS http://127.0.0.1:8765/healthz' 'pgdata:/var/lib/postgresql/data' 'LOG_LEVEL: info'; do
+  for needle in 'ghcr.io/songzhang-coder/autobot:${AUTOBOT_VERSION:-v0.2.96}' '${AUTOBOT_PORT:-8765}:8765' 'DATABASE_URL: postgres://autoai:autoai-dev@db:5432/autoai?sslmode=disable' 'WS_LOCAL_LOGIN: "1"' '本机体验' 'pg_isready -U autoai -d autoai' 'curl -fsS http://127.0.0.1:8765/healthz' 'pgdata:/var/lib/postgresql/data' 'LOG_LEVEL: info'; do
     grep -qF "$needle" "$GHCR_COMPOSE" || { bad "$GHCR_COMPOSE 缺少关键字段：$needle"; missing=1; }
     grep -qF "$needle" "$EXAMPLES_COMPOSE" || { bad "$EXAMPLES_COMPOSE 缺少关键字段：$needle"; missing=1; }
   done
@@ -171,7 +171,7 @@ if [ "$missing" -eq 0 ]; then
       missing=1
     fi
   done
-  [ "$missing" -eq 0 ] && pass "$EXAMPLES_COMPOSE 与 $GHCR_COMPOSE 同源（默认 tag v0.2.95、端口/环境变量/卷/健康检查一致、无 build）"
+  [ "$missing" -eq 0 ] && pass "$EXAMPLES_COMPOSE 与 $GHCR_COMPOSE 同源（默认 tag v0.2.96、端口/环境变量/卷/健康检查一致、无 build）"
 fi
 
 echo "== check-docker-config: fail=$fail =="

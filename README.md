@@ -12,7 +12,7 @@
 
 <p align="center">简体中文 · <a href="README.en.md">English</a> · <a href="docs/quickstart.md">5 分钟上手</a> · <a href="docs/production.md">正式环境部署</a> · <a href="docs/roadmap.md">路线图</a> · <a href="docs/faq.md">FAQ</a> · <a href="docs/self-hosting.md">自托管</a></p>
 
-> **最新动态**：autobot v0.2.95 已发布（[Release v0.2.95](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.95)）
+> **最新动态**：autobot v0.2.96 已发布（[Release v0.2.96](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.96)）
 
 **autobot 是一组常驻的 bot（长期助手），不是「你问一句、它答一句」的一次性 agent。**
 
@@ -111,7 +111,7 @@ LLM_API_KEY=                 # 该服务的 API 密钥
 需要 Docker 与 Docker Compose v2。两种方式任选：
 
 ```bash
-# 方式一（推荐）：直接拉取 CI 发布好的镜像，不构建（默认稳定版 v0.2.95）
+# 方式一（推荐）：直接拉取 CI 发布好的镜像，不构建（默认稳定版 v0.2.96）
 docker compose -f docker-compose.ghcr.yml up -d
 # 覆盖镜像 tag（跟随最新发布或固定版本）
 AUTOBOT_VERSION=latest docker compose -f docker-compose.ghcr.yml up -d

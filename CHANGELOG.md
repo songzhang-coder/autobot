@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.96] - 2026-12-25
+
+Release and maintenance batch: the GHCR Compose entry and launch docs are synced from the v2 line, historical model-settings leftovers and internal host paths are cleaned from public docs, `.github/dependabot.yml` is valid YAML again, and 10 Dependabot dependency PRs are merged.
+
+### Docs and packaging
+
+- **GHCR Compose entry**: new root `docker-compose.ghcr.yml` (pins `ghcr.io/songzhang-coder/autobot:${AUTOBOT_VERSION:-v0.2.96}`, `linux/amd64` + `linux/arm64`, runtime baked in, no `build:`) with a byte-identical `docs/examples/compose.ghcr.yml`; `docs/self-hosting*.md` §4.6, `docs/quickstart*.md` and `README*.md` point to the root file and document the `AUTOBOT_VERSION` override; `scripts/check-docker-config.sh` validates both compose files (item 11) and their same-source key fields (item 12).
+- **Launch and historical docs**: `docs/launch.md` rewritten for the current stable scope (bilingual, includes the v0.2.94 removal of session archive and model settings and the ghcr Compose entry); `docs/llm-config.md` / `docs/llm-providers-secrets.md` body wording marked historical while keeping the read-only `secretbox`/legacy-data notes; `docs/roadmap.md` historical entries annotated as removed.
+- **Internal path cleanup**: public docs no longer contain internal absolute paths or hosts (`/home/autoai`, `10.16.211.44`); packaging-host wording is generic.
+- **Dependabot config**: `.github/dependabot.yml` indentation fixed (valid YAML, 5 ecosystems: github-actions, gomod, bun, cargo, pub).
+
+### Dependencies (Dependabot PRs #93–#103)
+
+- GitHub Actions: `actions/upload-artifact` 4 → 7, `docker/login-action` 3 → 4, `docker/build-push-action` 6 → 7 (`dockerConfig.test.ts` accepts v6/v7).
+- Rust runtime: `rustls` 0.23.46 → 0.23.49, `portable-pty` 0.8.1 → 0.9.0.
+- Web: `vite` 6.4.6 → 8.4.5, `@vitejs/plugin-react` 4.7.0 → 6.3.1 (paired upgrade).
+- Mobile: `flutter_lints` 5.0.0 → 6.0.0, `cupertino_icons` 1.0.9 → 2.0.0, `http` 1.6.0 → 1.7.0.
+- Deferred: `webrtc` 0.12.0 → 0.21.4 (#99 remains open; `cargo check --features headless` fails with 20 errors and needs a dedicated migration of `apps/runtime/src/rc/webrtc_sess.rs`).
+- Version bumps to 0.2.96 across 26 pinned files, `pubspec.yaml` `0.2.96+90`, docs (README zh/en latest line, `docs/quickstart*.md`, `docs/self-hosting*.md`, `docs/demo.md`, `docs/roadmap.md`, `docs/launch.md`) and issue template.
+
 ## [0.2.95] - 2026-12-24
 
 Usability and structure batch: Web API error mapping now turns raw English errors returned by the workspace (`/api/runtime/devices*`) endpoints into actionable Chinese next steps, and `internal/install/install.go` was split with a systemd-unit sibling while its declaration set stayed unchanged.

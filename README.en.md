@@ -12,7 +12,7 @@
 
 <p align="center"><a href="README.md">简体中文</a> · English · <a href="docs/quickstart.en.md">5-minute quickstart</a> · <a href="docs/production.en.md">Production deployment</a> · <a href="docs/roadmap.md">Roadmap</a> (中文) · <a href="docs/faq.md">FAQ</a> (中文) · <a href="docs/self-hosting.en.md">Self-hosting</a></p>
 
-> **Latest**: autobot v0.2.95 is out ([Release v0.2.95](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.95))
+> **Latest**: autobot v0.2.96 is out ([Release v0.2.96](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.96))
 
 **autobot is a set of resident bots (long-lived assistants), not a one-shot "ask once, get one answer" agent.**
 
@@ -132,7 +132,7 @@ The related files are in `images/kylin-desktop/`. If you do not build any cloud 
 Requires Docker and Docker Compose v2. Pick either path:
 
 ```bash
-# Path 1 (recommended): pull the CI-published image, no build (defaults to stable v0.2.95)
+# Path 1 (recommended): pull the CI-published image, no build (defaults to stable v0.2.96)
 docker compose -f docker-compose.ghcr.yml up -d
 # override the image tag (track latest or pin a version)
 AUTOBOT_VERSION=latest docker compose -f docker-compose.ghcr.yml up -d
