@@ -25,7 +25,7 @@ audio = ["dep:cpal"]
 linux-audio = ["audio"]
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 # 本机 CDP WebSocket（ws://127.0.0.1，无需 TLS）
 tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }
 globset = "0.4"
