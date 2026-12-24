@@ -106,7 +106,8 @@ missing=0
 grep -q 'platforms: linux/amd64,linux/arm64' "$IMAGE_WF" || { bad "$IMAGE_WF 未构建 linux/amd64,linux/arm64 多架构"; missing=1; }
 grep -q 'runs-on: ubuntu-22.04-arm' "$IMAGE_WF" || { bad "$IMAGE_WF 未使用 ubuntu-22.04-arm 原生构建 arm64 runtime"; missing=1; }
 grep -q 'name: runtime-\${{ matrix.platform }}' "$IMAGE_WF" || { bad "$IMAGE_WF 未上传各平台 runtime 制品"; missing=1; }
-grep -q 'download-artifact@v4' "$IMAGE_WF" || { bad "$IMAGE_WF 未下载 runtime 制品到 docker/runtime"; missing=1; }
+grep -qE 'download-artifact@v(4|8)\b' "$IMAGE_WF" || { bad "$IMAGE_WF 未下载 runtime 制品到 docker/runtime"; missing=1; }
+grep -qE 'download-artifact@v(4|8)\b' .github/workflows/release-assets.yml || { bad ".github/workflows/release-assets.yml 未下载构建产物"; missing=1; }
 grep -qE '^[[:space:]]+provenance:[[:space:]]+false' "$IMAGE_WF" || { bad "$IMAGE_WF 未设置 provenance: false（index 会含 unknown/unknown 附属 manifest）"; missing=1; }
 [ "$missing" -eq 0 ] && pass "docker-image.yml 多架构（amd64/arm64 + arm64 原生 runtime + 制品注入 + provenance: false）"
 
