@@ -7,6 +7,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.99] - 2026-12-25
+
+Feature and maintenance batch: ten merged feature/fix commits synced from the private `auto-ai` line (PromptSession `wait`, plugin events `reply.sent` / `wake.reply.before`, `/api/model/complete`, archived-session filtering, listen conditions, plugingit store TTL cache, gateway startup resumes running assistants, plugin-kernel docs), plus the three remaining Dependabot upgrades and the refreshed third-party license inventory from P102.
+
+### Features
+
+- **PromptSession `wait`** (`apps/server/internal/channel`): wait for the target session to finish its current turn and return the final reply (`wait` mode, timeout and cancellation); docs updated in `docs/plugin-kernel.md` (P103 merge, from `auto-ai`).
+- **Plugin events `reply.sent` and `wake.reply.before`** (`apps/server/internal/channel`): emit lifecycle events around replies and wakes so plugins can observe outgoing replies and adjust wake context (from `auto-ai`).
+- **`/api/model/complete`** (`apps/server/internal/runtimepkg`): one-shot model call for plugin scripts using the session's assistant model, with optional memory injection and a read-only memory query tool (from `auto-ai`).
+- **Gateway startup resumes running assistants** (`apps/server/internal/bots`): on gateway start, all `running` assistants are launched again (from `auto-ai`).
+
+### Fixes
+
+- **Archived-session filtering**: restart-resume skips archived sessions; session id listing excludes archived sessions; workspace-stat rescan SQL restores its `WHERE` clause so archived and non-assistant sessions are excluded (from `auto-ai`).
+- **Channel listen conditions**: paused assistants or assistants without a bound workspace no longer pull `listen`; unbound slots are judged by plugin slot (from `auto-ai`).
+- **Plugingit store TTL cache**: store manifest entries are cached by TTL and local plugin state is collected in parallel (from `auto-ai`).
+- **Plugin-kernel docs**: record `reply.sent` / `wake.reply.before` events, PromptSession `wait` and the `listen` launch conditions.
+
+### Dependencies
+
+- **docker/setup-qemu-action 3 → 4** (`.github/workflows/docker-image.yml`, #105).
+- **actions/download-artifact 4 → 8** (`.github/workflows/release-assets.yml`, #108).
+- **sha2 0.10.9 → 0.11.3** (`apps/runtime`, #106), with the runtime hex formatting updated for the new API.
+
+### Compliance
+
+- **Third-party license inventory refresh (P102-D)**: `docs/licenses/third-party-inventory.md` updated to 373 Cargo packages / 338 unique package names; `docs/third-party-licenses.md` synced; direct-dependency wording unified to 25 dependencies (26 rows, `windows` two versions).
+
 ## [0.2.98] - 2026-12-25
 
 Maintenance batch: three Dependabot upgrades merged (`base64` 0.22.1 → 0.23.1, `docker/setup-buildx-action` 3 → 4, Flutter `provider` 6.1.5+1 → 6.1.6), and `ChatSession.ts` is split into cohesive submodules with no behavior change.
