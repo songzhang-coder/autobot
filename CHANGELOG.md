@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.100] - 2026-12-25
+
+Documentation and maintenance release: onboarding documentation aligned with the current UI (P105-A), plus the two maintenance commits since v0.2.99 (three Go indirect-module upgrades and the HostBotList split).
+
+### Documentation
+
+- **FAQ onboarding aligned with the current UI (P105-A)**: `docs/faq.md` (zh/en) no longer describes the removed onboarding card or an empty device list; it now documents the current "工作环境 / Workspace" section of the assistant settings dialog —「添加本机」lists Windows/macOS/Linux install commands to copy and run, then click「刷新」to pick the online device (plus「新建 Ubuntu 云桌面」when cloud desktops are enabled) — and the real polling behavior: the dialog does not count down, while the page still polls `GET /api/runtime/terminals` every 5 seconds (every 2 seconds while seeding). Old brand names `AutoAI 云桌面` / `AutoAI runtime` changed to autobot in `docs/faq.md`, `docs/self-hosting.md` and `docs/self-hosting.en.md`.
+- **README "3 步跑起来" TL;DR (P105-A)**: `README.md` gains a three-step quick start pointing to `scripts/quickstart.sh` and the quickstart doc, the GHCR compose file, and GitHub Release prebuilt artifacts.
+
+### Dependencies
+
+- **Go indirect modules (P104-1)**: `github.com/creack/pty` v1.1.9 → v1.1.24, `github.com/pkg/diff` → v0.0.0-20241224192749-4e6772a4315c, `github.com/rogpeppe/go-internal` v1.9.0 → v1.16.0 (all `// indirect`; `go mod verify` all modules verified).
+
+### Structure
+
+- **HostBotList split (P104-2)**: `apps/web/src/features/plugin-host/widgets/HostBotList.tsx` 788 → 7 lines (re-exports only); extracted `hostBotListState.ts` (172), `hostBotListState.test.ts` (172 lines, 11 tests / 38 expects), `useHostBotList.tsx` (584), `useHostBotOptions.ts` (151), `useHostBotSettingsForm.ts` (31). Exports and public signatures unchanged; `bun test` 729 pass / 9 skip / 0 fail.
+
 ## [0.2.99] - 2026-12-25
 
 Feature and maintenance batch: ten merged feature/fix commits synced from the private `auto-ai` line (PromptSession `wait`, plugin events `reply.sent` / `wake.reply.before`, `/api/model/complete`, archived-session filtering, listen conditions, plugingit store TTL cache, gateway startup resumes running assistants, plugin-kernel docs), plus the three remaining Dependabot upgrades and the refreshed third-party license inventory from P102.
