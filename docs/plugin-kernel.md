@@ -129,7 +129,7 @@ const r = await emit('file.open', { file: 'a/b.go', line: 12 }, { mode: 'request
 
 ### 4.4 事件名
 
-内核只发平台生命周期通知：`session.created`、`session.user_message`、`turn.started`、`turn.ended`、`terminal.ready`、`plugin.settings.changed`、`env.changed`、`bundle.changed`。会话信封经 `/ws` 投给已登记通道：web 与插件 listen 同口、同表，listen 命中即收全量类型。其余事件名与参数是插件之间的约定，登记在 SDK `events.ts`（带类型的提示，内核不读）：
+内核只发平台生命周期通知：`session.created`、`session.user_message`、`reply.sent`、`wake.reply.before`、`turn.started`、`turn.ended`、`terminal.ready`、`plugin.settings.changed`、`env.changed`、`bundle.changed`。会话信封经 `/ws` 投给已登记通道：web 与插件 listen 同口、同表，listen 命中即收全量类型。其余事件名与参数是插件之间的约定，登记在 SDK `events.ts`（带类型的提示，内核不读）：
 
 | 事件 | 参数 → 结果 | 发出方 | 订阅方 |
 |---|---|---|---|
@@ -137,7 +137,9 @@ const r = await emit('file.open', { file: 'a/b.go', line: 12 }, { mode: 'request
 | `terminal.ready` | `{event}` | 平台在终端上线、插件克隆对齐之后，按终端投递 | 要在每台终端常驻服务的插件（如 `<your-plugin-repo>` 的安装 runner） |
 | `plugin.settings.changed` | `{event, keys}` | 平台在插件设置保存成功后，投到这个助手绑定的终端 | 被保存插件自己的订阅者：设置变了要立刻生效 |
 | `session.user_message` | `{text}` | 平台在浏览器 prompt 入队前 | 要在用户开口时改调度的插件 |
-| `turn.ended` | `{channel, source}` | 平台在本轮成功结束后、决定是否关闭 runner 前；`channel` 与 `source` 都是入站通道名 | 助手本尊：急件把 `bots.next_wake_at` 拨到现在，否则保留已有工作钟或下一档 cron；名下长任务（beat 不是 dream）给本尊入队 `Beat=wake` |
+| `reply.sent` | `{sessionId, kind, text?, title?}` | 平台在一条用户可见消息真正发出后 | 要跟进已发消息的插件（记录、转发、后续处理） |
+| `wake.reply.before` | `{sessionId, kind?, text, title?}` → `{text}` | 平台把唤醒出站推给唤醒通道之前同步投递（请求模式） | 回复把关：返回的 `text` 成为发出正文；没有订阅者时原文发出 |
+| `turn.ended` | `{channel, source}` | 平台在本轮成功结束后、决定是否关闭 runner 前；`channel` 与 `source` 都是入站通道名 | 助手本尊：急件把 `bots.next_wake_at` 拨到现在，否则保留已有工作钟或下一档 cron；名下长任务（beat 不是 dream）给本尊入队 `Beat=wake`（有人等本轮结果时不回报，结果直接给等待者） |
 | `session.sleep` | `{seconds?, until?, text?}` | 模型 `Emit` | 助手本尊覆盖 `assistant` 唤醒词块并定一次闹钟；不改插件块与 cron；`seconds` 为 0 则取消模型一次意图 |
 | `session.cron` | `{id?, expr?, tz?, text?, clear?}` | 模型 `Emit` | 助手本尊登记站立 cron（写入 `bots.wake_cron`，开轮保留）；5 段 expr；空 expr 删该 id；`clear:true` 清空；立刻重拨 `next_wake_at`；不收工 |
 | `file.open` | `{file, line?}` | 聊天文件链接、插件页 | files；按 `when` 订阅特定文件的插件 |
@@ -196,11 +198,11 @@ func (k *Kernel) BuildRuntimeSpec(ctx context.Context, b Bundle, sessionID strin
 | MCP | 进程内连接；另接平台 `autoai-host`（Emit，本机走回环）与插件 `.mcp.json` 声明的远程 server | 经 ACP `session/new` / `load` / `resume` 的 `mcpServers` 交付，同样含 `autoai-host`；插件 MCP 名为 `autoai-<name>`；终端侧 `AUTOAI_HTTP_ORIGIN` 读安装配置 |
 | Skills | 技能索引 + Skill 工具 | 写进 `.cursor/skills/` |
 
-模型调用插件动作统一走 `Emit` 发事件，事件名与 payload 写在插件技能里；OpenUrl / Browser* / Computer* 是终端面原语，平台在 `/api/mcp/computer` 常驻提供，desktop 插件在 `.mcp.json` 声明接入把它交给模型；页签由用户打开，调用不自动开页签。跨会话列出 / 创建 / 查看历史 / 入队由平台 `/api/mcp/session` 提供，session 插件在 `.mcp.json` 声明接入。CreateSession 接受 `keepalive` 并写入 `SESSION_KEEPALIVE`；从助手本尊调用时把新会话的 `sessions.bot_id` 写成该助手并默认 keepalive，ListSessions 列出名下长任务。PromptSession / WakeSession / AppendSession 与 WS `prompt` / `wake` / `append` 同语义：开口可 Steer；唤醒忙则等闲再开；`append` 追加块并把闹钟拨到现在（空闲约 2 秒内醒）；返回 `sessionId` 与 `runId`（append 回 `appended`）。
+模型调用插件动作统一走 `Emit` 发事件，事件名与 payload 写在插件技能里；OpenUrl / Browser* / Computer* 是终端面原语，平台在 `/api/mcp/computer` 常驻提供，desktop 插件在 `.mcp.json` 声明接入把它交给模型；页签由用户打开，调用不自动开页签。跨会话列出 / 创建 / 查看历史 / 入队由平台 `/api/mcp/session` 提供，session 插件在 `.mcp.json` 声明接入。CreateSession 接受 `keepalive` 并写入 `SESSION_KEEPALIVE`；从助手本尊调用时把新会话的 `sessions.bot_id` 写成该助手并默认 keepalive，ListSessions 列出名下长任务。PromptSession / WakeSession / AppendSession 与 WS `prompt` / `wake` / `append` 同语义：开口可 Steer；唤醒忙则等闲再开；`append` 追加块并把闹钟拨到现在（空闲约 2 秒内醒）；返回 `sessionId` 与 `runId`（append 回 `appended`）。`PromptSession` 带 `wait` 时阻塞到目标会话本轮结束并带回其最终回答，该轮不再把结果回报给发起助手。
 
-助手生命：工作钟 `bots.next_wake_at`（一次跟进 / cron / 急件）。一次唤醒词按块存在 `wake_text`（JSON）；站立周期在 `wake_cron`（JSON 数组，开轮保留）。`Emit session.sleep` 只覆盖 `assistant` 块并定工作钟（`seconds` / `until` / `text`；缺时间约 6 小时；`seconds: 0` 取消模型一次工作意图，保留插件块与 cron）。`Emit session.cron` 登记 / 改 / 删周期并重拨工作钟。插件 `append` 向通道名块追加；空闲则 tick 立刻以 wake 入队；忙则块留下。平台每 2 秒认领工作钟到期行。wake 开轮清空工作块并按 cron 重拨工作钟。名下长任务 `turn.ended`（beat 不是 `dream`）给本尊追加 `task:<id>` 并 kick wake。回合结束 `EnsureWake`：急件把工作钟拨到现在；否则保留已有工作钟或拨下一档 cron。`PATCH nextWakeAt` 空串清空工作钟与全部一次块（cron 不动）。paused 时自主 wake / append / cron 失败返回。做梦由做梦插件按自己的间隔叫醒一条常驻长任务（`wakeTarget=worker`、`beat=dream`），议程在插件里；该回合不改本尊工作钟，结束也不把本尊踢醒。`beat=dream` 打到本尊会话时入队失败。
+助手生命：工作钟 `bots.next_wake_at`（一次跟进 / cron / 急件）。一次唤醒词按块存在 `wake_text`（JSON）；站立周期在 `wake_cron`（JSON 数组，开轮保留）。`Emit session.sleep` 只覆盖 `assistant` 块并定工作钟（`seconds` / `until` / `text`；缺时间约 6 小时；`seconds: 0` 取消模型一次工作意图，保留插件块与 cron）。`Emit session.cron` 登记 / 改 / 删周期并重拨工作钟。插件 `append` 向通道名块追加；空闲则 tick 立刻以 wake 入队；忙则块留下。平台每 2 秒认领工作钟到期行。wake 开轮清空工作块并按 cron 重拨工作钟。名下长任务 `turn.ended`（beat 不是 `dream`）给本尊追加 `task:<id>` 并 kick wake；有人等本轮结果（`PromptSession` 带 `wait`）时不回报，结果直接给等待者。回合结束 `EnsureWake`：急件把工作钟拨到现在；否则保留已有工作钟或拨下一档 cron。`PATCH nextWakeAt` 空串清空工作钟与全部一次块（cron 不动）。paused 时自主 wake / append / cron 失败返回。做梦由做梦插件按自己的间隔叫醒一条常驻长任务（`wakeTarget=worker`、`beat=dream`），议程在插件里；该回合不改本尊工作钟，结束也不把本尊踢醒。`beat=dream` 打到本尊会话时入队失败。
 
-会话通道走 `/ws`（Cookie 登记 `channel=web` 或 Flutter `channel=mobile`，Runner 必带 `?channel=<插件名>`；`?listen=*` 订该用户全部会话）。`channel.ready` 为 `{userId, connectionId, channel, user?, contributions?}`。上行 `listen` / `unlisten` / `prompt` / `wake` / `append` / `abort` / `permission` / `plugin.action` 对所有连接同一套。入站：`prompt`（steer）与 `append`（追加下次醒来）；`wake` 空闲开轮、忙则等闲再开。生命钟入队走 wake。清单 `autoai.runtime.listen` 为动作 id 时，Host 保持该动作进程（退出再拉起）：通道与唤醒插槽绑定可同时生效，每个装了该 listen 插件的助手一份进程，只注入这个助手自己的 `AUTOAI_CHANNEL_BINDINGS`（入站复制）与 `AUTOAI_WAKE_BINDINGS`（入站各自 append）；两种都未绑时 `bot` 与 `dream` 按每助手起 listen，其余等绑定后再起。每条 listen 只对齐自己的插件克隆。`intro` / `scheduled` / `resume` 是 Beat，不是通道参与方。
+会话通道走 `/ws`（Cookie 登记 `channel=web` 或 Flutter `channel=mobile`，Runner 必带 `?channel=<插件名>`；`?listen=*` 订该用户全部会话）。`channel.ready` 为 `{userId, connectionId, channel, user?, contributions?}`。上行 `listen` / `unlisten` / `prompt` / `wake` / `append` / `abort` / `permission` / `plugin.action` 对所有连接同一套。入站：`prompt`（steer）与 `append`（追加下次醒来）；`wake` 空闲开轮、忙则等闲再开。生命钟入队走 wake。清单 `autoai.runtime.listen` 为动作 id 时，Host 保持该动作进程（退出再拉起）：通道与唤醒插槽绑定可同时生效，每个装了该 listen 插件的助手一份进程，只注入这个助手自己的 `AUTOAI_CHANNEL_BINDINGS`（入站复制）与 `AUTOAI_WAKE_BINDINGS`（入站各自 append）；插件无通道或唤醒插槽时每个助手一份 listen，有插槽的等绑定后再起；暂停或未绑工作区的助手不拉 listen。每条 listen 只对齐自己的插件克隆。`intro` / `scheduled` / `resume` 是 Beat，不是通道参与方。
 
 ## 6. 给界面的部分
 
