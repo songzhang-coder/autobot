@@ -3,7 +3,7 @@
  *
  * 规则：在 React 组件 / hook 函数体的顶层，一旦出现提前 `return`（含 `if (...) return` 与
  * `if (...) { return ... }`），之后再调用任何 `useXxx(...)` 都可能让两次渲染的 hook 数量不同
- * （v0.2.101 的 React #310 白屏即此模式）。本扫描器只统计组件函数体自己层级的 return / hook 调用：
+ * （历史回归中的 React #310 登录后白屏即此模式）。本扫描器只统计组件函数体自己层级的 return / hook 调用：
  * - 回调/effect 内部的 `return`（`braceDepth > 0` 且所在块不是顶层 if/else 控制块）不算提前 return；
  * - 嵌套函数、箭头回调、JSX 表达式里的事件回调里的 return 不算；
  * - 提前 return 之后调用的纯函数（如 mainBotForSession）不是 hook，不算违规；
