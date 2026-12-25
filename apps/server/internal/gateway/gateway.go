@@ -19,6 +19,7 @@ import (
 	"autoai/agent/internal/common/app"
 	"autoai/agent/internal/common/httpx"
 	"autoai/agent/internal/common/wsx"
+	"autoai/agent/internal/desktop"
 	"autoai/agent/internal/kernel"
 	"autoai/agent/internal/linuxhost"
 
@@ -314,8 +315,20 @@ func (s *Server) handleChannelWS(w http.ResponseWriter, r *http.Request) {
 		_ = s.ctx.Runtime.UnregisterChannelConnection(context.Background(), connID)
 	}()
 
+	focusSessionID := strings.TrimSpace(r.URL.Query().Get("sessionId"))
+	focusBot := ""
 	terminalID := ""
-	if dm := s.desktopManager(); dm != nil {
+	if focusSessionID != "" && s.ctx.Store != nil {
+		focusBot, _ = s.ctx.Store.SessionBotID(r.Context(), p.UserID, focusSessionID)
+		if env, err := s.ctx.Store.GetSessionOverrideEnv(r.Context(), p.UserID, focusSessionID); err == nil && env != nil {
+			terminalID = strings.TrimSpace(env[desktop.EnvWorkspaceDevice])
+		}
+	}
+	dm := s.desktopManager()
+	if focusBot != "" && terminalID != "" {
+		terminalID = resolveReadyTerminalID(dm, p.UserID, focusBot, terminalID)
+	}
+	if terminalID == "" && focusBot == "" && dm != nil {
 		if rec, err := dm.EnsurePlatformLinuxDevice(p.UserID); err == nil {
 			terminalID = rec.DeviceID
 		}
@@ -326,10 +339,6 @@ func (s *Server) handleChannelWS(w http.ResponseWriter, r *http.Request) {
 		"channel":      channel,
 	}
 	if s.kernel != nil && terminalID != "" {
-		focusBot := ""
-		if sid := strings.TrimSpace(r.URL.Query().Get("sessionId")); sid != "" && s.ctx.Store != nil {
-			focusBot, _ = s.ctx.Store.SessionBotID(r.Context(), p.UserID, sid)
-		}
 		if bundle, err := s.kernel.Resolve(r.Context(), p.UserID, focusBot, terminalID); err == nil {
 			readyData["contributions"] = kernel.HostContributions(bundle)
 		}
@@ -339,7 +348,6 @@ func (s *Server) handleChannelWS(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = writeJSON(wsx.NewSnapshot("", p.UserID, "channel.ready", readyData))
 
-	focusSessionID := strings.TrimSpace(r.URL.Query().Get("sessionId"))
 	if focusSessionID != "" {
 		if _, err := s.focusChannelSession(r.Context(), p, focusSessionID, connID, writeJSON); err != nil {
 			_ = writeJSON(map[string]any{"error": true, "message": err.Error()})
@@ -381,4 +389,16 @@ func (s *Server) handleChannelWS(w http.ResponseWriter, r *http.Request) {
 			}
 		}()
 	}
+}
+
+// resolveReadyTerminalID 会话聚焦助手时，只把属于这个助手的机器带给内核；别人的机器不带。
+func resolveReadyTerminalID(dm *desktop.Manager, userID, focusBot, terminalID string) string {
+	terminalID = strings.TrimSpace(terminalID)
+	if terminalID == "" || strings.TrimSpace(focusBot) == "" || dm == nil {
+		return terminalID
+	}
+	if !dm.BotOwnsTerminal(userID, focusBot, terminalID) {
+		return ""
+	}
+	return terminalID
 }

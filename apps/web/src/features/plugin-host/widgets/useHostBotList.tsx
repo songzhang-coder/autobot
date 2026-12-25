@@ -404,7 +404,7 @@ export function useHostBotList({
   const submitModal = useCallback(async () => {
     if (saving || migrating || creatingRef.current) return
     const target = String(fields.workspaceDevice || '').trim()
-    if (modalMode === 'create') {
+    if (modalMode === 'create' && target) {
       const validation = botWorkspaceValidationError(workspaceOptions.length, target)
       if (validation) {
         toast.error(validation)
@@ -423,10 +423,13 @@ export function useHostBotList({
         toast.success('已创建助手')
         setEditId(botIdOf(bot))
         setModalMode('edit')
+        const boundDevice = target || botWorkspaceDeviceOf(bot)
+        const boundLabel = target ? workspaceLabelOf(target) : botWorkspaceDeviceLabelOf(bot) || boundDevice
         setFields((prev) => ({
           ...prev,
-          currentWorkspaceDevice: target,
-          currentWorkspaceLabel: workspaceLabelOf(target),
+          workspaceDevice: boundDevice,
+          currentWorkspaceDevice: boundDevice,
+          currentWorkspaceLabel: boundLabel,
         }))
         await activate(bot)
       } else {

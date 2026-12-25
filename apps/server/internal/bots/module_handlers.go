@@ -41,6 +41,7 @@ func (m *Module) handleRoot(w http.ResponseWriter, r *http.Request) {
 			SubtaskModelProviderID  string   `json:"subtaskModelProviderId"`
 			WorkspaceDevice         string   `json:"workspaceDevice"`
 			WorkspaceDeviceLabel    string   `json:"workspaceDeviceLabel"`
+			ProvisionWorkspace      string   `json:"provisionWorkspace"`
 			ChannelSlots            []string `json:"channelSlots"`
 			WakeSlots               []string `json:"wakeSlots"`
 		}
@@ -65,6 +66,7 @@ func (m *Module) handleRoot(w http.ResponseWriter, r *http.Request) {
 			subtaskIDs,
 			body.WorkspaceDevice,
 			body.WorkspaceDeviceLabel,
+			body.ProvisionWorkspace,
 		)
 		if err != nil {
 			httpx.Error(w, http.StatusBadRequest, err)

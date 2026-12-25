@@ -13,6 +13,7 @@ import (
 	"autoai/agent/internal/access"
 	"autoai/agent/internal/common/app"
 	"autoai/agent/internal/common/store"
+	"autoai/agent/internal/desktop"
 	"autoai/agent/internal/kernel"
 
 	"github.com/google/uuid"
@@ -24,6 +25,7 @@ type Module struct {
 	ctx *app.AppContext
 
 	workspace    WorkspaceEnsurer
+	desktops     BotDesktopProvisioner
 	pluginAction PluginActionFunc
 
 	sleepMu      sync.Mutex
@@ -67,37 +69,63 @@ func (m *Module) createBot(
 	subtaskModelProviderIDs []string,
 	workspaceDevice, workspaceDeviceLabel string,
 ) (store.Bot, error) {
-	return m.createBotWithSlots(ctx, user, title, duty, avatarURL, "", nil, modelProviderID, subtaskModelProviderIDs, workspaceDevice, workspaceDeviceLabel)
+	return m.createBotWithSlots(ctx, user, title, duty, avatarURL, "", nil, modelProviderID, subtaskModelProviderIDs, workspaceDevice, workspaceDeviceLabel, "")
 }
 
 // createBotWithSlots 创建助手并绑定工作环境；模型插槽（llmSlot/subtaskLlmSlots）由归属插件 syncModel 展开。
+// provisionFlavor 非空表示没选现成机器时，直接为这个助手拉起它自己的云桌面（当前仅 ubuntu）。
 func (m *Module) createBotWithSlots(
 	ctx context.Context,
 	user, title, duty, avatarURL, llmSlot string,
 	subtaskLlmSlots []string,
 	modelProviderID string,
 	subtaskModelProviderIDs []string,
-	workspaceDevice, workspaceDeviceLabel string,
-) (store.Bot, error) {
+	workspaceDevice, workspaceDeviceLabel, provisionFlavor string,
+) (b store.Bot, err error) {
 	device := strings.TrimSpace(workspaceDevice)
 	label := strings.TrimSpace(workspaceDeviceLabel)
-	if device == "" || strings.EqualFold(device, "docker") {
+	flavor := ""
+	if strings.TrimSpace(provisionFlavor) != "" {
+		flavor = desktop.NormalizePlatformFlavor(provisionFlavor)
+	}
+	if flavor != "" && flavor != desktop.PlatformFlavorUbuntu {
+		return store.Bot{}, errors.New("flavor must be ubuntu")
+	}
+	if (device == "" && flavor == "") || strings.EqualFold(device, "docker") {
 		return store.Bot{}, errWorkspaceRequired
 	}
 	if label == "" {
 		label = device
 	}
-	b, err := m.ctx.Store.InsertBot(ctx, user, firstNonEmpty(title, defaultTitle))
+	b, err = m.ctx.Store.InsertBot(ctx, user, firstNonEmpty(title, defaultTitle))
 	if err != nil {
 		return b, err
 	}
-	if _, err := m.ctx.Store.InheritLegacyPlugins(ctx, user, b.ID); err != nil {
+	defer func() {
+		if err != nil {
+			m.discardCreatedBot(ctx, user, b.ID)
+		}
+	}()
+	if _, err = m.ctx.Store.InheritLegacyPlugins(ctx, user, b.ID); err != nil {
 		return b, err
 	}
 	if strings.TrimSpace(avatarURL) != "" {
 		b, err = m.ctx.Store.UpdateBotAvatar(ctx, user, b.ID, avatarURL)
 		if err != nil {
 			return b, err
+		}
+	}
+	if device == "" {
+		if m.desktops == nil {
+			err = errors.New("云桌面暂不可用")
+			return b, err
+		}
+		device, label, err = m.desktops.ProvisionBotDesktop(ctx, user, b.ID, flavor)
+		if err != nil {
+			return b, err
+		}
+		if strings.TrimSpace(label) == "" {
+			label = device
 		}
 	}
 	b, err = m.ensureBound(ctx, user, b, map[string]string{
@@ -121,7 +149,7 @@ func (m *Module) createBotWithSlots(
 		}
 	}
 	// 选定机就绪后再绑模型插槽并 intro，插件动作跑在已对齐的克隆上。
-	if err := m.ensureBotWorkspaceDirs(ctx, user, b.ID, device); err != nil {
+	if err = m.ensureBotWorkspaceDirs(ctx, user, b.ID, device); err != nil {
 		return b, err
 	}
 	if strings.TrimSpace(llmSlot) != "" {
@@ -138,6 +166,17 @@ func (m *Module) createBotWithSlots(
 	}
 	m.startIntroTurn(ctx, user, b.SessionID)
 	return b, nil
+}
+
+// discardCreatedBot 创建没有走完时拆掉这台助手的云桌面，并删掉助手行。
+func (m *Module) discardCreatedBot(ctx context.Context, user, botID string) {
+	if m.desktops != nil {
+		_ = m.desktops.DestroyBotDesktop(user, botID)
+	}
+	sessionID, _, _ := m.ctx.Store.DeleteBot(ctx, user, botID)
+	if m.ctx.Runtime != nil && strings.TrimSpace(sessionID) != "" {
+		m.ctx.Runtime.StopBotServe(sessionID)
+	}
 }
 
 // ensureBotWorkspaceDirs 就绪工作区并创建助手 CWD 与技能目录，让 AGENTS.md / skills 落在 bot 隔离路径。
@@ -247,9 +286,31 @@ func (m *Module) ensureBound(ctx context.Context, user string, b store.Bot, seed
 	}
 	env := m.readSessionEnv(ctx, user, b.SessionID)
 	device := strings.TrimSpace(env[kernel.KeyTerminal])
+	label := strings.TrimSpace(env[kernel.KeyTerminalLabel])
 	if device == "" && seed != nil {
 		device = strings.TrimSpace(seed[kernel.KeyTerminal])
+		if l := strings.TrimSpace(seed[kernel.KeyTerminalLabel]); l != "" {
+			label = l
+		}
 	}
+	// 还没有工作环境的助手（含旧占位 docker）：配置了云桌面供给就为它准备一台自己的；未配置时保持旧行为。
+	if (device == "" || strings.EqualFold(device, "docker")) && m.desktops != nil {
+		var err error
+		device, label, err = m.desktops.ProvisionBotDesktop(ctx, user, b.ID, desktop.PlatformFlavorUbuntu)
+		if err != nil {
+			return b, err
+		}
+		if strings.TrimSpace(label) == "" {
+			label = device
+		}
+		if err := m.writeSessionEnv(ctx, user, b.SessionID, map[string]string{
+			kernel.KeyTerminal:      device,
+			kernel.KeyTerminalLabel: label,
+		}); err != nil {
+			return b, err
+		}
+	}
+	// 旧行为：列表/修复绑定时不因工作区暂不可用而失败；创建助手时由 createBotWithSlots 再严格校验。
 	_ = m.ensureBotWorkspaceDirs(ctx, user, b.ID, device)
 	return b, nil
 }

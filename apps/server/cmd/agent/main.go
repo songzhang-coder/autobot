@@ -71,6 +71,7 @@ func main() {
 	runtimeManager.SetKernel(pluginKernel)
 	botsMod := bots.NewModule()
 	botsMod.SetWorkspaceEnsurer(runtimeManager)
+	botsMod.SetDesktopProvisioner(runtimeManager)
 	runtimeManager.SetAssistantLife(botsMod)
 	runtimeMod := runtimepkg.NewModule(runtimeManager, pluginGit, pluginKernel)
 	ingressMod := channel.NewIngressModule(pluginKernel)

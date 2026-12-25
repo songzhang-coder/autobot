@@ -83,6 +83,61 @@ func (m *Manager) TerminalLabel(userID, deviceID string) string {
 	return m.desktop.TerminalLabel(userID, deviceID)
 }
 
+// EnsureBotPlatformDesktop 拉起这个助手自己的云桌面。
+func (m *Manager) EnsureBotPlatformDesktop(ctx context.Context, userID, botID, flavor string) (string, error) {
+	if m == nil || m.linuxHost == nil {
+		return "", errors.New("linux host unavailable")
+	}
+	return m.linuxHost.EnsureBotDevice(ctx, userID, botID, flavor)
+}
+
+// EnsureBotPlatformDesktop 实现 desktop.BotPlatformDesktopStarter 的云端拉起入口（见 desktop 模块）。
+// ProvisionBotDesktop 为这个助手准备它自己的云桌面。已经有一台时直接返回那一台。
+func (m *Manager) ProvisionBotDesktop(ctx context.Context, userID, botID, flavor string) (string, string, error) {
+	if m == nil || m.desktop == nil {
+		return "", "", errors.New("desktop manager unavailable")
+	}
+	flavor = desktop.NormalizePlatformFlavor(flavor)
+	if view, ok, err := m.desktop.FindBotPlatformTerminal(userID, botID, flavor); err != nil {
+		return "", "", err
+	} else if ok {
+		return botDesktopLabel(view, flavor)
+	}
+	view, err := m.desktop.CreateBotPlatformTerminal(ctx, userID, botID, flavor, func(ctx context.Context, uid string) (string, error) {
+		return m.EnsureBotPlatformDesktop(ctx, uid, botID, flavor)
+	})
+	if err != nil {
+		return "", "", err
+	}
+	return botDesktopLabel(view, flavor)
+}
+
+// DestroyBotDesktop 拆掉这个助手自己的平台云桌面。没有云桌面时直接返回。
+func (m *Manager) DestroyBotDesktop(userID, botID string) error {
+	if m == nil || m.desktop == nil {
+		return errors.New("desktop manager unavailable")
+	}
+	view, ok, err := m.desktop.FindBotPlatformTerminal(userID, botID, desktop.PlatformFlavorUbuntu)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return nil
+	}
+	return m.desktop.UnbindUserTerminal(userID, view.ID)
+}
+
+func botDesktopLabel(view desktop.TerminalView, flavor string) (string, string, error) {
+	label := strings.TrimSpace(view.DisplayName)
+	if label == "" {
+		label = strings.TrimSpace(view.Label)
+	}
+	if label == "" {
+		label = desktop.PlatformFlavorLabel(flavor)
+	}
+	return view.ID, label, nil
+}
+
 // EnsurePlatformDesktop 签发/复用指定品类平台票并拉起云桌面容器，返回 live deviceId。
 // flavor 空则 Ubuntu（新用户默认种子）。
 func (m *Manager) EnsurePlatformDesktop(ctx context.Context, userID, flavor string) (string, error) {

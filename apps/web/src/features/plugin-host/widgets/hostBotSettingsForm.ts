@@ -43,6 +43,7 @@ export type HostBotCreatePayload = {
   wakeSlots: string[]
   workspaceDevice: string
   workspaceDeviceLabel: string
+  provisionWorkspace: string
 }
 
 export type HostBotUpdatePayload = {
@@ -91,8 +92,10 @@ export function botCreatePayload(
     subtaskLlmSlots: form.subtaskLlmSlots,
     channelSlots: form.channelSlots,
     wakeSlots: form.wakeSlots,
-    workspaceDevice: form.workspaceDevice,
+    workspaceDevice: String(form.workspaceDevice || '').trim(),
     workspaceDeviceLabel,
+    // 没选现成机器时让服务端直接为这个助手拉起一台自己的云桌面。
+    provisionWorkspace: String(form.workspaceDevice || '').trim() ? '' : 'ubuntu',
   }
 }
 

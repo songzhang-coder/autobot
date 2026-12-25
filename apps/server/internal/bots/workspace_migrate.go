@@ -33,6 +33,17 @@ func (m *Module) SetWorkspaceEnsurer(e WorkspaceEnsurer) {
 	m.workspace = e
 }
 
+// BotDesktopProvisioner 按助手准备/拆除它自己的云桌面。
+type BotDesktopProvisioner interface {
+	ProvisionBotDesktop(ctx context.Context, userID, botID, flavor string) (deviceID, label string, err error)
+	DestroyBotDesktop(userID, botID string) error
+}
+
+// SetDesktopProvisioner 注入按助手创建云桌面的能力。
+func (m *Module) SetDesktopProvisioner(p BotDesktopProvisioner) {
+	m.desktops = p
+}
+
 func (m *Module) handleWorkspaceMigrate(w http.ResponseWriter, r *http.Request, user, botID string) {
 	if r.Method != http.MethodPost {
 		httpx.Error(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))

@@ -345,15 +345,17 @@ export async function createBot(
     subtaskModelProviderIds?: string[]
     llmSlot?: string
     subtaskLlmSlots?: string[]
-    workspaceDevice: string
+    workspaceDevice?: string
     workspaceDeviceLabel?: string
+    provisionWorkspace?: string
     channelSlots?: string[]
     wakeSlots?: string[]
   },
 ): Promise<BotListItem> {
   const device = String(patch.workspaceDevice || '').trim()
-  if (!device) throw new Error('请选择工作环境')
-  const label = String(patch.workspaceDeviceLabel || '').trim() || device
+  const provision = String(patch.provisionWorkspace || '').trim()
+  if (!device && !provision) throw new Error('请为这个助手准备一台云桌面')
+  const label = device ? String(patch.workspaceDeviceLabel || '').trim() || device : '' 
   const res = await fetch(apiUrl('/api/bots'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -376,6 +378,7 @@ export async function createBot(
       }),
       workspaceDevice: device,
       workspaceDeviceLabel: label,
+      provisionWorkspace: provision,
       channelSlots: botChannelSlotsOf({
         id: '',
         title: '',
