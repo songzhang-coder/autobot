@@ -20,17 +20,20 @@ func (m *Manager) clearPlatformLinuxArtifacts(userID, deviceID string) error {
 		return err
 	}
 	flavor := ""
+	ownerBot := ""
 	nextDev := make([]UserDeviceRecord, 0, len(devices))
 	for _, row := range devices {
 		if row.DeviceID == deviceID {
 			flavor = NormalizePlatformFlavor(row.PlatformFlavor)
+			ownerBot = strings.TrimSpace(row.BotID)
+			m.unbindScope.Store(deviceID, strings.TrimSpace(row.DeskScope))
 			continue
 		}
 		nextDev = append(nextDev, row)
 	}
 	nextTickets := make([]installTicket, 0, len(tickets))
 	for _, t := range tickets {
-		if flavor != "" && platformDeviceMatchesFlavor(t.ManagedByPlatform, t.OSHint, t.PlatformFlavor, flavor) {
+		if flavor != "" && platformDeviceMatchesFlavor(t.ManagedByPlatform, t.OSHint, t.PlatformFlavor, flavor) && sameBotOwner(t.BotID, ownerBot) {
 			continue
 		}
 		nextTickets = append(nextTickets, t)

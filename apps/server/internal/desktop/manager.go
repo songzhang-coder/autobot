@@ -67,6 +67,8 @@ type Manager struct {
 	provisioner    func(ctx context.Context, userID string, d Desktop) error
 	platformUnbind func(userID, deviceID string) // 解绑平台云桌面时拆容器等宿主资源
 	seeding        map[string]bool               // 新用户云桌面后台创建中
+	// unbindScope 解绑拆除容器前记下的家目录范围；Destroy 取走后删除。
+	unbindScope sync.Map
 }
 
 // SetProvisioner 注册工作区供给实现（插件 GitLab）。

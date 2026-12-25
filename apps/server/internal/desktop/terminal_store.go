@@ -48,6 +48,7 @@ func (s *terminalStore) load(userID string) ([]TerminalRecord, error) {
 		row.WorkspaceRoot = strings.TrimSpace(row.WorkspaceRoot)
 		row.ProvisionedBy = strings.TrimSpace(row.ProvisionedBy)
 		row.PlatformFlavor = strings.TrimSpace(row.PlatformFlavor)
+		row.BotID = strings.TrimSpace(row.BotID)
 		out = append(out, row)
 	}
 	return out, nil

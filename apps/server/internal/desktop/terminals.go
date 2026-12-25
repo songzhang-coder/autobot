@@ -26,6 +26,8 @@ type TerminalRecord struct {
 	ProvisionedBy  string    `json:"provisionedBy"`
 	PlatformFlavor string    `json:"platformFlavor,omitempty"`
 	LastSeen       time.Time `json:"lastSeen"`
+	// BotID 这台机器属于哪个助手。
+	BotID string `json:"botId,omitempty"`
 }
 
 // TerminalView 对外列表项：持久化记录 + 在线/工作空间能力。
@@ -38,6 +40,7 @@ type TerminalView struct {
 	OS              string   `json:"os,omitempty"`
 	ProvisionedBy   string   `json:"provisionedBy"`
 	PlatformFlavor  string   `json:"platformFlavor,omitempty"`
+	BotID           string   `json:"botId,omitempty"`
 	LastSeen        string   `json:"lastSeen,omitempty"`
 	Online          bool     `json:"online"`
 	WorkspaceOk     bool     `json:"workspaceOk"`
@@ -106,6 +109,9 @@ func (m *Manager) RememberClientTerminal(info DeviceInfo) error {
 		rows[i].OS = strings.TrimSpace(info.OS)
 		rows[i].WorkspaceRoot = strings.TrimSpace(info.WorkspaceRoot)
 		rows[i].LastSeen = now
+		if bot := strings.TrimSpace(rec.BotID); bot != "" && strings.TrimSpace(rows[i].BotID) == "" {
+			rows[i].BotID = bot
+		}
 		// 首次登记或仍是自动/占位名时刷新；用户改过的名字保留。
 		prev := strings.TrimSpace(rows[i].DisplayName)
 		if isAutoTerminalName(prev, prevHost, id) || isAutoTerminalName(prev, host, id) ||
@@ -130,6 +136,7 @@ func (m *Manager) RememberClientTerminal(info DeviceInfo) error {
 			ProvisionedBy:  prov,
 			PlatformFlavor: flavor,
 			LastSeen:       now,
+			BotID:          strings.TrimSpace(rec.BotID),
 		})
 	}
 	return m.terminals.save(userID, rows)
@@ -263,6 +270,18 @@ func (m *Manager) ListTerminals(userID string) ([]TerminalView, error) {
 		return nil, err
 	}
 	rows = stripLegacyCloudLocked(rows)
+	for i := range rows {
+		if strings.TrimSpace(rows[i].BotID) != "" {
+			continue
+		}
+		rec, err := m.GetUserDevice(userID, rows[i].ID)
+		if err != nil {
+			continue
+		}
+		if bot := strings.TrimSpace(rec.BotID); bot != "" {
+			rows[i].BotID = bot
+		}
+	}
 	if err := m.terminals.save(userID, rows); err != nil {
 		return nil, err
 	}

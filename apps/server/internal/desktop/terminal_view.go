@@ -39,6 +39,7 @@ func (m *Manager) viewOf(row TerminalRecord, live *DeviceInfo) TerminalView {
 		OS:             row.OS,
 		ProvisionedBy:  row.ProvisionedBy,
 		PlatformFlavor: row.PlatformFlavor,
+		BotID:          strings.TrimSpace(row.BotID),
 		Online:         false,
 		WorkspaceOk:    false,
 	}

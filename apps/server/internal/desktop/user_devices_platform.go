@@ -95,7 +95,7 @@ func (m *Manager) EnsurePlatformLinuxDevice(userID string, flavor ...string) (Us
 		m.userDevices.mu.Unlock()
 		return UserDeviceRecord{}, err
 	}
-	if rec, ok := findPlatformDevice(devices, tickets, want); ok {
+	if rec, ok := findPlatformDevice(devices, tickets, want, ""); ok {
 		m.userDevices.mu.Unlock()
 		return rec, nil
 	}
@@ -128,7 +128,7 @@ func (m *Manager) EnsurePlatformLinuxDevice(userID string, flavor ...string) (Us
 		m.userDevices.mu.Unlock()
 		return UserDeviceRecord{}, err
 	}
-	if rec, ok := findPlatformDevice(devices, tickets, want); ok {
+	if rec, ok := findPlatformDevice(devices, tickets, want, ""); ok {
 		m.userDevices.mu.Unlock()
 		return rec, nil
 	}
@@ -206,16 +206,136 @@ func (m *Manager) adoptLegacyDockerDevice(userID, deviceID string) (UserDeviceRe
 
 // findPlatformDevice 返回指定平台品类的已绑定设备；没有设备时回退到安装票。
 // 平台每个品类只允许一台，所以首个命中即为结果。
-func findPlatformDevice(devices []UserDeviceRecord, tickets []installTicket, want string) (UserDeviceRecord, bool) {
+func findPlatformDevice(devices []UserDeviceRecord, tickets []installTicket, want, botID string) (UserDeviceRecord, bool) {
 	for _, row := range devices {
-		if platformDeviceMatchesFlavor(row.ManagedByPlatform, row.OSHint, row.PlatformFlavor, want) {
+		if platformDeviceMatchesFlavor(row.ManagedByPlatform, row.OSHint, row.PlatformFlavor, want) && sameBotOwner(row.BotID, botID) {
 			return row, true
 		}
 	}
 	for _, t := range tickets {
-		if platformDeviceMatchesFlavor(t.ManagedByPlatform, t.OSHint, t.PlatformFlavor, want) {
+		if platformDeviceMatchesFlavor(t.ManagedByPlatform, t.OSHint, t.PlatformFlavor, want) && sameBotOwner(t.BotID, botID) {
 			return recordFromTicket(t), true
 		}
 	}
 	return UserDeviceRecord{}, false
+}
+
+// KeepDesktopToken 运行中的容器令牌就是这个助手这台云桌面的令牌。
+// 已绑定设备改这张令牌；还是安装票时改票上的令牌。同助手同品类只留这一份。
+func (m *Manager) KeepDesktopToken(userID, botID, flavor, token string) error {
+	if m == nil || m.userDevices == nil {
+		return errors.New("user device store unavailable")
+	}
+	userID = strings.TrimSpace(userID)
+	botID = strings.TrimSpace(botID)
+	token = strings.TrimSpace(token)
+	if err := ValidateUser(userID); err != nil {
+		return err
+	}
+	if token == "" {
+		return errors.New("token is required")
+	}
+	want := NormalizePlatformFlavor(flavor)
+	m.userDevices.mu.Lock()
+	defer m.userDevices.mu.Unlock()
+	devices, tickets, err := m.userDevices.loadAll(userID)
+	if err != nil {
+		return err
+	}
+	deviceIdx := -1
+	for i := range devices {
+		if platformDeviceMatchesFlavor(devices[i].ManagedByPlatform, devices[i].OSHint, devices[i].PlatformFlavor, want) && sameBotOwner(devices[i].BotID, botID) {
+			deviceIdx = i
+			break
+		}
+	}
+	if deviceIdx >= 0 {
+		devices[deviceIdx].Token = token
+		nextTickets := make([]installTicket, 0, len(tickets))
+		for _, t := range tickets {
+			if platformDeviceMatchesFlavor(t.ManagedByPlatform, t.OSHint, t.PlatformFlavor, want) && sameBotOwner(t.BotID, botID) {
+				continue
+			}
+			nextTickets = append(nextTickets, t)
+		}
+		return m.userDevices.saveAll(userID, devices, nextTickets)
+	}
+	ticketIdx := -1
+	for i := range tickets {
+		if platformDeviceMatchesFlavor(tickets[i].ManagedByPlatform, tickets[i].OSHint, tickets[i].PlatformFlavor, want) && sameBotOwner(tickets[i].BotID, botID) {
+			ticketIdx = i
+			break
+		}
+	}
+	if ticketIdx < 0 {
+		return errUserDeviceNotFound
+	}
+	tickets[ticketIdx].Token = token
+	return m.userDevices.saveAll(userID, devices, tickets)
+}
+
+// EnsureBotPlatformDevice 保证这个助手有指定品类的平台云桌面安装票或已绑定设备。
+func (m *Manager) EnsureBotPlatformDevice(userID, botID, flavor string) (UserDeviceRecord, error) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return UserDeviceRecord{}, errors.New("bot 必填")
+	}
+	return m.ensurePlatformDevice(userID, botID, flavor)
+}
+
+func (m *Manager) ensurePlatformDevice(userID, botID string, flavor ...string) (UserDeviceRecord, error) {
+	if m == nil || m.userDevices == nil {
+		return UserDeviceRecord{}, errors.New("user device store unavailable")
+	}
+	userID = strings.TrimSpace(userID)
+	if err := ValidateUser(userID); err != nil {
+		return UserDeviceRecord{}, err
+	}
+	want := PlatformFlavorUbuntu
+	if len(flavor) > 0 {
+		want = NormalizePlatformFlavor(flavor[0])
+	}
+	m.userDevices.mu.Lock()
+	devices, tickets, err := m.userDevices.loadAll(userID)
+	if err != nil {
+		m.userDevices.mu.Unlock()
+		return UserDeviceRecord{}, err
+	}
+	if rec, ok := findPlatformDevice(devices, tickets, want, botID); ok {
+		m.userDevices.mu.Unlock()
+		return rec, nil
+	}
+	m.userDevices.mu.Unlock()
+
+	tok, err := newDeviceToken()
+	if err != nil {
+		return UserDeviceRecord{}, err
+	}
+	ticket := installTicket{
+		Token:             tok,
+		Label:             PlatformFlavorLabel(want),
+		OSHint:            "linux",
+		CreatedAt:         time.Now().UTC(),
+		ManagedByPlatform: true,
+		PlatformFlavor:    want,
+		BotID:             strings.TrimSpace(botID),
+		DeskScope:         DeskScopeKey(botID),
+	}
+	m.userDevices.mu.Lock()
+	devices, tickets, err = m.userDevices.loadAll(userID)
+	if err != nil {
+		m.userDevices.mu.Unlock()
+		return UserDeviceRecord{}, err
+	}
+	if rec, ok := findPlatformDevice(devices, tickets, want, botID); ok {
+		m.userDevices.mu.Unlock()
+		return rec, nil
+	}
+	tickets = append(tickets, ticket)
+	if err := m.userDevices.saveAll(userID, devices, tickets); err != nil {
+		m.userDevices.mu.Unlock()
+		return UserDeviceRecord{}, err
+	}
+	m.userDevices.mu.Unlock()
+	return recordFromTicket(ticket), nil
 }

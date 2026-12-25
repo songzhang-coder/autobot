@@ -56,7 +56,7 @@ func TestFindPlatformDevice(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, ok := findPlatformDevice(tc.devices, tc.tickets, tc.want)
+			got, ok := findPlatformDevice(tc.devices, tc.tickets, tc.want, "")
 			if ok != tc.found {
 				t.Fatalf("found = %v, want %v", ok, tc.found)
 			}

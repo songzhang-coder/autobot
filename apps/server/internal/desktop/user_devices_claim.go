@@ -18,6 +18,8 @@ func ticketFromLegacyEnroll(row UserDeviceRecord) installTicket {
 		SSHUser:           row.SSHUser,
 		ManagedByPlatform: row.ManagedByPlatform,
 		PlatformFlavor:    row.PlatformFlavor,
+		BotID:             row.BotID,
+		DeskScope:         row.DeskScope,
 	}
 }
 
@@ -32,6 +34,8 @@ func recordFromTicket(t installTicket) UserDeviceRecord {
 		SSHUser:           t.SSHUser,
 		ManagedByPlatform: t.ManagedByPlatform,
 		PlatformFlavor:    t.PlatformFlavor,
+		BotID:             t.BotID,
+		DeskScope:         t.DeskScope,
 	}
 }
 
@@ -46,8 +50,30 @@ func (m *Manager) CreateUserDevice(userID, label, osHint string) (UserDeviceReco
 	return m.CreateUserDeviceSSH(userID, label, osHint, "", 0, "")
 }
 
+// CreateUserDeviceForBot 给这个助手签发本机安装票。
+func (m *Manager) CreateUserDeviceForBot(userID, botID, label, osHint string) (UserDeviceRecord, error) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return UserDeviceRecord{}, errors.New("bot 必填")
+	}
+	return m.createUserDeviceSSH(userID, botID, label, osHint, "", 0, "")
+}
+
 // CreateUserDeviceSSH 签发安装票；可附带 SSH 主机元数据（不存密钥）。同用户非平台票只保留最新一张。
 func (m *Manager) CreateUserDeviceSSH(userID, label, osHint, sshHost string, sshPort int, sshUser string) (UserDeviceRecord, error) {
+	return m.createUserDeviceSSH(userID, "", label, osHint, sshHost, sshPort, sshUser)
+}
+
+// CreateUserDeviceSSHForBot 给这个助手签发 SSH 安装票。
+func (m *Manager) CreateUserDeviceSSHForBot(userID, botID, label, osHint, sshHost string, sshPort int, sshUser string) (UserDeviceRecord, error) {
+	botID = strings.TrimSpace(botID)
+	if botID == "" {
+		return UserDeviceRecord{}, errors.New("bot 必填")
+	}
+	return m.createUserDeviceSSH(userID, botID, label, osHint, sshHost, sshPort, sshUser)
+}
+
+func (m *Manager) createUserDeviceSSH(userID, botID, label, osHint, sshHost string, sshPort int, sshUser string) (UserDeviceRecord, error) {
 	if m == nil || m.userDevices == nil {
 		return UserDeviceRecord{}, errors.New("user device store unavailable")
 	}
@@ -81,6 +107,7 @@ func (m *Manager) CreateUserDeviceSSH(userID, label, osHint, sshHost string, ssh
 	if err != nil {
 		return UserDeviceRecord{}, err
 	}
+	botID = strings.TrimSpace(botID)
 	ticket := installTicket{
 		Token:     tok,
 		Label:     label,
@@ -89,6 +116,7 @@ func (m *Manager) CreateUserDeviceSSH(userID, label, osHint, sshHost string, ssh
 		SSHHost:   sshHost,
 		SSHPort:   sshPort,
 		SSHUser:   sshUser,
+		BotID:     botID,
 	}
 
 	m.userDevices.mu.Lock()
@@ -97,10 +125,10 @@ func (m *Manager) CreateUserDeviceSSH(userID, label, osHint, sshHost string, ssh
 		m.userDevices.mu.Unlock()
 		return UserDeviceRecord{}, err
 	}
-	// 用户安装票只留最新一张，避免点 + 堆积。
+	// 每个助手只留最新一张非平台安装票，其它助手的票保留。
 	kept := tickets[:0]
 	for _, t := range tickets {
-		if t.ManagedByPlatform {
+		if t.ManagedByPlatform || !sameBotOwner(t.BotID, botID) {
 			kept = append(kept, t)
 		}
 	}
@@ -191,6 +219,12 @@ func (m *Manager) ClaimUserDevice(userID, token, claimedID string) (UserDeviceRe
 			devices[existIdx].SSHPort = meta.SSHPort
 			devices[existIdx].SSHUser = meta.SSHUser
 		}
+		if bot := strings.TrimSpace(meta.BotID); bot != "" && strings.TrimSpace(devices[existIdx].BotID) == "" {
+			devices[existIdx].BotID = bot
+		}
+		if scope := strings.TrimSpace(meta.DeskScope); scope != "" && strings.TrimSpace(devices[existIdx].DeskScope) == "" {
+			devices[existIdx].DeskScope = scope
+		}
 		out = devices[existIdx]
 		if deviceIdx >= 0 && deviceIdx != existIdx {
 			next := make([]UserDeviceRecord, 0, len(devices)-1)
@@ -218,6 +252,8 @@ func (m *Manager) ClaimUserDevice(userID, token, claimedID string) (UserDeviceRe
 			SSHUser:           meta.SSHUser,
 			ManagedByPlatform: meta.ManagedByPlatform,
 			PlatformFlavor:    meta.PlatformFlavor,
+			BotID:             meta.BotID,
+			DeskScope:         meta.DeskScope,
 		}
 		if out.CreatedAt.IsZero() {
 			out.CreatedAt = time.Now().UTC()

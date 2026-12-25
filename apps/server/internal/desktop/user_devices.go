@@ -45,8 +45,12 @@ type UserDeviceRecord struct {
 	PendingUninstall bool `json:"pendingUninstall,omitempty"`
 	// ManagedByPlatform 平台宿主（如内置 Linux 容器）管理的设备；解绑时一并拆除容器。
 	ManagedByPlatform bool `json:"managedByPlatform,omitempty"`
-	// PlatformFlavor 平台云桌面品类（ubuntu / kylin）；每种各 1 台。
+	// PlatformFlavor 平台云桌面品类（ubuntu / kylin）；同一助手每种一台。
 	PlatformFlavor string `json:"platformFlavor,omitempty"`
+	// BotID 这台机器属于哪个助手。
+	BotID string `json:"botId,omitempty"`
+	// DeskScope 云桌面容器、家目录和状态文件的助手后缀。
+	DeskScope string `json:"deskScope,omitempty"`
 }
 
 // installTicket 未 claim 的安装令牌：点 + 只换这一张票，不进终端列表。
@@ -60,6 +64,8 @@ type installTicket struct {
 	SSHUser           string    `json:"sshUser,omitempty"`
 	ManagedByPlatform bool      `json:"managedByPlatform,omitempty"`
 	PlatformFlavor    string    `json:"platformFlavor,omitempty"`
+	BotID             string    `json:"botId,omitempty"`
+	DeskScope         string    `json:"deskScope,omitempty"`
 }
 
 type userDevicesFile struct {
@@ -131,6 +137,26 @@ func (s *userDeviceStore) saveAll(userID string, devices []UserDeviceRecord, tic
 		return err
 	}
 	return WriteStateFile(s.agentsRoot, userID, userDevicesFileName, raw, 0o600)
+}
+
+func sameBotOwner(got, want string) bool {
+	return strings.TrimSpace(got) == strings.TrimSpace(want)
+}
+
+// DeskScopeKey 把助手 id 收成容器名、家目录、状态文件可用的短后缀。
+func DeskScopeKey(botID string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(botID) {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			b.WriteRune(r)
+		}
+	}
+	s := b.String()
+	if len(s) > 12 {
+		s = s[:12]
+	}
+	return s
 }
 
 func newDeviceToken() (string, error) {
