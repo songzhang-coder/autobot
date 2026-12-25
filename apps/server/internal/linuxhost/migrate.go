@@ -23,6 +23,31 @@ func (h *Host) MigrateDesk(ctx context.Context, userID, flavor, toNodeID string)
 	if userID == "" || toNodeID == "" {
 		return hostStateFile{}, fmt.Errorf("userId and toNodeId required")
 	}
+	rows, err := h.devices.ListUserDevices(userID)
+	if err != nil {
+		return hostStateFile{}, err
+	}
+	var last hostStateFile
+	moved := 0
+	for _, rec := range rows {
+		if !rec.ManagedByPlatform || normalizeFlavor(rec.PlatformFlavor) != flavor {
+			continue
+		}
+		scope := desktop.DeskScopeKey(rec.DeskScope)
+		botID := strings.TrimSpace(rec.BotID)
+		if scope == "" || botID == "" {
+			continue
+		}
+		st, err := h.migrateScopedDesk(ctx, userID, flavor, scope, botID, toNodeID)
+		if err != nil {
+			return st, err
+		}
+		last = st
+		moved++
+	}
+	if moved > 0 {
+		return last, nil
+	}
 	st := h.readStateFile(userID, flavor)
 	fromID := firstNonEmpty(st.NodeID, LocalNodeID)
 	if fromID == toNodeID {
@@ -85,6 +110,71 @@ func (h *Host) MigrateDesk(ctx context.Context, userID, flavor, toNodeID string)
 		return st, err
 	}
 	return h.readStateFile(userID, flavor), nil
+}
+
+// migrateScopedDesk 把这台归属助手的云桌迁到目标节点：停旧桌 → 同步家目录 → 改状态 → 在新节点拉起。
+func (h *Host) migrateScopedDesk(ctx context.Context, userID, flavor, scope, botID, toNodeID string) (hostStateFile, error) {
+	st := h.readStateFileScoped(userID, flavor, scope)
+	fromID := firstNonEmpty(st.NodeID, LocalNodeID)
+	if fromID == toNodeID {
+		return st, nil
+	}
+	fromProv, err := h.ProvisionerFor(fromID)
+	if err != nil {
+		return st, err
+	}
+	toProv, err := h.ProvisionerFor(toNodeID)
+	if err != nil {
+		return st, err
+	}
+	name := containerNameScoped(userID, flavor, scope)
+	_ = fromProv.Stop(ctx, name)
+
+	fromRemote := fromID != LocalNodeID
+	toRemote := toNodeID != LocalNodeID
+	fromDir, err := resolveWorkDirScoped(h.devices.AgentsRoot(), userID, flavor, scope, fromRemote)
+	if err != nil {
+		return st, err
+	}
+	toDir, err := resolveWorkDirScoped(h.devices.AgentsRoot(), userID, flavor, scope, toRemote)
+	if err != nil {
+		return st, err
+	}
+
+	if err := toProv.PrepareHome(ctx, toDir); err != nil {
+		return st, err
+	}
+	// 同路径共享盘：跳过拷贝。
+	if filepath.Clean(fromDir) != filepath.Clean(toDir) || fromRemote != toRemote {
+		files, err := readHomeTree(fromDir)
+		if err != nil {
+			// 源在远程：请 Worker 打包不在本版；仅当源本机可读时拷贝。
+			if fromRemote {
+				return st, fmt.Errorf("migrate from remote node requires shared storage or readable home: %w", err)
+			}
+			return st, err
+		}
+		if err := toProv.SyncHome(ctx, toDir, files); err != nil {
+			return st, err
+		}
+	}
+
+	_ = fromProv.Remove(ctx, name)
+
+	st.NodeID = toNodeID
+	if n, ok := h.nodes.Get(toNodeID); ok {
+		st.Site = n.Site
+		st.PublishHost = n.PublishHost
+	} else if toNodeID == LocalNodeID {
+		st.PublishHost = h.local.PublishHost()
+		st.Site = firstNonEmpty(st.Site, defaultSite())
+	}
+	_ = h.writeStateFileScoped(userID, flavor, scope, st)
+
+	if _, err := h.EnsureBotDevice(ctx, userID, botID, flavor); err != nil {
+		return st, err
+	}
+	return h.readStateFileScoped(userID, flavor, scope), nil
 }
 
 func readHomeTree(root string) (map[string][]byte, error) {

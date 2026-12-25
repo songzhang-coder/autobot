@@ -64,6 +64,17 @@ func (h *Host) Destroy(userID, deviceID string) {
 		return
 	}
 	flavor := h.flavorOfDevice(userID, deviceID)
+	// 归属助手的云桌面只拆这个助手自己的容器、状态和家目录；旧设备仍走用户级清理。
+	scope := ""
+	if peek, ok := h.devices.(interface {
+		PeekDeskScope(userID, deviceID string) string
+	}); ok {
+		scope = desktop.DeskScopeKey(peek.PeekDeskScope(userID, deviceID))
+	}
+	if scope != "" {
+		h.destroyBotScoped(userID, flavor, scope)
+		return
+	}
 	st := h.readStateFile(userID, flavor)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -79,6 +90,43 @@ func (h *Host) Destroy(userID, deviceID string) {
 		_ = desktop.RemoveStateFile(h.devices.AgentsRoot(), userID, legacyHostStateFile)
 	}
 	_ = h.removeWorkspace(userID, flavor, st)
+}
+
+func (h *Host) destroyBotScoped(userID, flavor, scope string) {
+	st := h.readStateFileScoped(userID, flavor, scope)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	prov, _, err := h.resolveProvisioner(ctx, userID, flavor, st)
+	if err == nil && prov != nil {
+		_ = prov.Remove(ctx, containerNameScoped(userID, flavor, scope))
+	}
+	_ = h.clearStateScoped(userID, flavor, scope)
+	_ = h.removeWorkspaceScoped(userID, flavor, scope, st)
+}
+
+func (h *Host) clearStateScoped(userID, flavor, scope string) error {
+	return desktop.RemoveStateFile(h.devices.AgentsRoot(), userID, hostStateFileNameScoped(flavor, scope))
+}
+
+func (h *Host) removeWorkspaceScoped(userID, flavor, scope string, st hostStateFile) error {
+	if h == nil || h.devices == nil {
+		return nil
+	}
+	remote := strings.TrimSpace(st.NodeID) != "" && st.NodeID != LocalNodeID
+	workDir, err := resolveWorkDirScoped(h.devices.AgentsRoot(), userID, flavor, scope, remote)
+	if err != nil {
+		return err
+	}
+	if remote {
+		prov, err := h.ProvisionerFor(st.NodeID)
+		if err != nil {
+			return err
+		}
+		// Worker 侧：PrepareHome 之上用 sync 空删除不便；调 remove 后由运维清盘。本地路径仍尝试。
+		_ = prov
+		return nil
+	}
+	return os.RemoveAll(workDir)
 }
 
 func (h *Host) clearState(userID, flavor string) error {

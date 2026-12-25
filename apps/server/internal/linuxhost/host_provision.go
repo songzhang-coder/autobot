@@ -19,7 +19,7 @@ func (h *Host) AllocateBotPublishPort(ctx context.Context, userID, botID string)
 	if userID == "" || botID == "" {
 		return 0, fmt.Errorf("user_id and bot_id required")
 	}
-	st := h.readStateFile(userID, desktop.PlatformFlavorUbuntu)
+	st := h.readStateFileScoped(userID, desktop.PlatformFlavorUbuntu, desktop.DeskScopeKey(botID))
 	prov, _, err := h.resolveProvisioner(ctx, userID, desktop.PlatformFlavorUbuntu, st)
 	if err != nil {
 		return 0, err
@@ -28,13 +28,7 @@ func (h *Host) AllocateBotPublishPort(ctx context.Context, userID, botID string)
 	if nodeID == "" {
 		nodeID = LocalNodeID
 	}
-	dbUsed, err := h.publishPorts.ListDeskPublishPortsOnNode(ctx, nodeID)
-	if err != nil {
-		return 0, err
-	}
-	return h.publishPorts.EnsureDeskPublishPort(ctx, userID, botID, nodeID, func() (int, error) {
-		return allocateSitePublishPort(0, dbUsed)
-	})
+	return h.assignBotPublishPort(ctx, userID, botID, nodeID)
 }
 
 // listPublishPorts 读该用户在本机已申请的预览口（拉桌绑定用）。

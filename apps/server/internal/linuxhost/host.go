@@ -34,8 +34,11 @@ const (
 type DeviceSource interface {
 	EnsurePlatformLinuxDevice(userID string, flavor ...string) (desktop.UserDeviceRecord, error)
 	ReissuePlatformLinuxDevice(userID string, flavor ...string) (desktop.UserDeviceRecord, error)
+	EnsureBotPlatformDevice(userID, botID, flavor string) (desktop.UserDeviceRecord, error)
+	KeepDesktopToken(userID, botID, flavor, token string) error
 	GetUserDevice(userID, deviceID string) (desktop.UserDeviceRecord, error)
 	GetUserDeviceByToken(userID, token string) (desktop.UserDeviceRecord, error)
+	ListUserDevices(userID string) ([]desktop.UserDeviceRecord, error)
 	Devices() *desktop.DeviceRegistry
 	AgentsRoot() string
 }
@@ -171,6 +174,14 @@ func (h *Host) EnsureIfOwned(ctx context.Context, userID, deviceID string) (live
 	flavor := h.flavorOfDevice(userID, deviceID)
 	if flavor != desktop.PlatformFlavorUbuntu {
 		flavor = desktop.PlatformFlavorUbuntu
+	}
+	// 归属助手的云桌面按助手范围拉起；旧的无助手设备仍走用户级路径。
+	if rec, recErr := h.devices.GetUserDevice(userID, deviceID); recErr == nil && strings.TrimSpace(rec.BotID) != "" {
+		id, err := h.EnsureBotDevice(ctx, userID, strings.TrimSpace(rec.BotID), flavor)
+		if err != nil {
+			return "", true, err
+		}
+		return id, true, nil
 	}
 	id, err := h.EnsureDevice(ctx, userID, flavor)
 	if err != nil {
