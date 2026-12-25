@@ -49,3 +49,35 @@ func TestStoreFiltersPagesAndReadsManifests(t *testing.T) {
 		t.Fatalf("past end=%+v", page)
 	}
 }
+
+func TestStoreCachesManifestUntilInvalidated(t *testing.T) {
+	repos := map[string]*storeRepo{"alpha": manifestRepo("alpha", shaA, DefaultTopic, "")}
+	s, _ := newSyncService(t, repos)
+	ctx := context.Background()
+
+	page, err := s.Store(ctx, "", 1, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Items[0].Version != "1.0.0" {
+		t.Fatalf("initial=%+v", page.Items[0])
+	}
+	// 商店条目按插件名缓存：main 上的清单变了，TTL 内仍返回缓存，不再逐个问最新提交。
+	repos["alpha"].files[".codex-plugin/plugin.json"] = `{"name":"alpha","version":"2.0.0","autoai":{"apiVersion":"3"}}`
+	page, err = s.Store(ctx, "", 1, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Items[0].Version != "1.0.0" {
+		t.Fatalf("cached item should keep 1.0.0: %+v", page.Items[0])
+	}
+	// 上架 / 改清单后失效该插件缓存，下一次读到新清单。
+	s.invalidateStore("alpha")
+	page, err = s.Store(ctx, "", 1, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page.Items[0].Version != "2.0.0" {
+		t.Fatalf("after invalidate want 2.0.0: %+v", page.Items[0])
+	}
+}

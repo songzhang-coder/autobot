@@ -82,11 +82,13 @@ func (s *Service) LocalStatus(ctx context.Context, desk desktop.Desktop, botID, 
 }
 
 func localStatusScript(botID, fetch string) string {
-	// 每行：name\tdirty\tahead\tbehind；dirty=1/0。
+	// 每行：name\tdirty\tahead\tbehind；dirty=1/0。各插件目录并行采集。
 	return fmt.Sprintf(`set +e
 root=%q
 [ -d "$root" ] || exit 0
 fetch_mode=%q
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
 for d in "$root"/*/; do
   [ -d "$d/.git" ] || continue
   name=$(basename "$d")
@@ -95,23 +97,29 @@ for d in "$root"/*/; do
   esac
   man="$d/.codex-plugin/plugin.json"
   [ -f "$man" ] || continue
-  dirty=0
-  if [ -n "$(git -C "$d" status --porcelain 2>/dev/null)" ]; then dirty=1; fi
-  if [ "$fetch_mode" = "force" ]; then
-    git -C "$d" fetch -q 2>/dev/null
-  elif [ "$fetch_mode" = "auto" ]; then
-    fh="$d/.git/FETCH_HEAD"
-    now=$(date +%%s)
-    mtime=0
-    if [ -f "$fh" ]; then mtime=$(stat -c %%Y "$fh" 2>/dev/null || stat -f %%m "$fh" 2>/dev/null || echo 0); fi
-    if [ $((now - mtime)) -ge 60 ]; then git -C "$d" fetch -q 2>/dev/null; fi
-  fi
-  counts=$(git -C "$d" rev-list --left-right --count 'HEAD...@{u}' 2>/dev/null)
-  ahead=0; behind=0
-  set -- $counts
-  if [ $# -eq 2 ]; then ahead=$1; behind=$2; fi
-  printf '%%s\t%%s\t%%s\t%%s\n' "$name" "$dirty" "$ahead" "$behind"
+  (
+    dirty=0
+    if [ -n "$(git -C "$d" status --porcelain 2>/dev/null)" ]; then dirty=1; fi
+    if [ "$fetch_mode" = "force" ]; then
+      git -C "$d" fetch -q 2>/dev/null
+    elif [ "$fetch_mode" = "auto" ]; then
+      fh="$d/.git/FETCH_HEAD"
+      now=$(date +%%s)
+      mtime=0
+      if [ -f "$fh" ]; then mtime=$(stat -c %%Y "$fh" 2>/dev/null || stat -f %%m "$fh" 2>/dev/null || echo 0); fi
+      if [ $((now - mtime)) -ge 60 ]; then git -C "$d" fetch -q 2>/dev/null; fi
+    fi
+    counts=$(git -C "$d" rev-list --left-right --count 'HEAD...@{u}' 2>/dev/null)
+    ahead=0; behind=0
+    set -- $counts
+    if [ $# -eq 2 ]; then ahead=$1; behind=$2; fi
+    printf '%%s\t%%s\t%%s\t%%s\n' "$name" "$dirty" "$ahead" "$behind"
+  ) </dev/null >"$tmpdir/$name" 2>/dev/null &
 done
+wait
+if [ -n "$(ls -A "$tmpdir" 2>/dev/null)" ]; then
+  cat "$tmpdir"/*
+fi
 `, path.Join(plugins.WorkspaceDir, strings.TrimSpace(botID)), fetch)
 }
 

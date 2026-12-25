@@ -40,6 +40,7 @@ type Service struct {
 	store       storeList
 	files       repoFileCache
 	latest      sync.Map // 插件名 → latestEntry
+	storeItems  sync.Map // 插件名 → storeItemEntry
 }
 
 func New(rows InstalledStore, gitlabURL, adminToken, group string, maintainers []string) *Service {

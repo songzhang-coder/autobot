@@ -91,7 +91,19 @@ func (s *Service) invalidateStore(name string) {
 	s.store.mu.Unlock()
 	if name != "" {
 		s.latest.Delete(name)
+		s.storeItems.Delete(name)
+		return
 	}
+	s.storeItems.Range(func(key, _ any) bool {
+		s.storeItems.Delete(key)
+		return true
+	})
+}
+
+// storeItemEntry 商店条目缓存：同一插件在 storeTTL 内直接复用已读到的清单。
+type storeItemEntry struct {
+	item StoreItem
+	at   time.Time
 }
 
 func (s *Service) storeProjects(ctx context.Context) ([]gitlab.Project, error) {
@@ -109,19 +121,22 @@ func (s *Service) storeProjects(ctx context.Context) ([]gitlab.Project, error) {
 	return projects, nil
 }
 
-// storeItem 仓库信息加上 main 分支最新提交上的清单。
+// storeItem 仓库信息加上 main 分支上的清单。清单按插件名缓存，打开商店时不再逐个问最新提交。
 func (s *Service) storeItem(ctx context.Context, p gitlab.Project) StoreItem {
 	name := PluginName(p.Path)
+	if v, ok := s.storeItems.Load(name); ok {
+		if e := v.(storeItemEntry); time.Since(e.at) < storeTTL {
+			item := e.item
+			item.ProjectID = p.ID
+			item.AvatarURL = p.AvatarURL
+			return item
+		}
+	}
 	item := StoreItem{
 		Name: name, DisplayName: p.Name, Description: p.Description,
 		DefaultPrompt: []string{}, ProjectID: p.ID, AvatarURL: p.AvatarURL,
 	}
-	commit, err := s.LatestCommit(ctx, name)
-	if err != nil {
-		item.Error = err.Error()
-		return item
-	}
-	raw, err := s.RepoFile(ctx, name, commit, plugins.ManifestRelPath)
+	raw, err := s.admin.RawFile(ctx, s.group+"/"+RepoPath(name), mainBranch, plugins.ManifestRelPath, repoFileMaxBytes)
 	if err != nil {
 		item.Error = err.Error()
 		return item
@@ -140,5 +155,6 @@ func (s *Service) storeItem(ctx context.Context, p gitlab.Project) StoreItem {
 	if len(man.Interface.DefaultPrompt) > 0 {
 		item.DefaultPrompt = man.Interface.DefaultPrompt
 	}
+	s.storeItems.Store(name, storeItemEntry{item: item, at: time.Now()})
 	return item
 }
