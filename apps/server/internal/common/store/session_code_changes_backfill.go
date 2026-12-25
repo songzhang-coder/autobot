@@ -50,6 +50,7 @@ func (s *Store) listWorkStatBackfillTargets(ctx context.Context) ([]workStatTarg
 		FROM sessions s
 		LEFT JOIN session_code_changes c
 		  ON c.session_id = s.id AND c.owner_user_id = s.owner_user_id
+		WHERE s.archived_at = ''
 		  AND BTRIM(COALESCE(s.bot_id, '')) <> ''
 		  AND s.id <> COALESCE((
 		        SELECT b.session_id FROM bots b
