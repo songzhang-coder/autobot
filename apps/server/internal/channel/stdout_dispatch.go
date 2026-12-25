@@ -21,6 +21,7 @@ func (m *Manager) pushEnvelope(sessionID string, envelope wsx.Envelope) error {
 	started := time.Now()
 	step := time.Now()
 	m.trackTurnRuntime(sessionID, envelope)
+	m.recordTurnResult(sessionID, envelope)
 	notePushSlow("track", time.Since(step), envelope)
 
 	if envelope.ProtocolVersion == 0 {

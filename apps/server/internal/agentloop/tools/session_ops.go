@@ -32,6 +32,9 @@ type SessionViewParams struct {
 type SessionPromptParams struct {
 	SessionID string
 	Text      string
+	// Wait 只对 Prompt 生效：等目标会话这一轮跑完才返回，响应里带它最后一句助手正文；
+	// 这一轮的结果直接给调用方，不再回报助手本尊。
+	Wait bool
 }
 
 // SessionOps 跨会话操作，由宿主注入（channel.Manager → Store / AttachSession）。
@@ -177,12 +180,14 @@ type promptSessionTool struct{}
 func (promptSessionTool) Name() string { return "PromptSession" }
 func (promptSessionTool) Description() string {
 	return "Open a turn on another session of this user (same as WS type=prompt): empty Beat, can Steer when busy. " +
+		"With wait=true, block until that session's turn ends and return its last assistant text in result; that turn reports nothing back to the assistant. " +
 		"Use for human-like mid-turn correction. For plugin/decision next-turn delivery, use WakeSession."
 }
 func (promptSessionTool) InputSchema() map[string]any {
 	return objectSchema(map[string]any{
 		"sessionId": map[string]any{"type": "string", "description": "target session id"},
 		"text":      map[string]any{"type": "string", "description": "opening text for that session"},
+		"wait":      map[string]any{"type": "boolean", "description": "when true, wait for the target turn to finish and include its last assistant text as result"},
 	}, []string{"sessionId", "text"})
 }
 func (promptSessionTool) ConcurrencySafe() bool { return false }
@@ -265,7 +270,7 @@ func callSessionIngress(
 	if text == "" {
 		return Result{Content: "text is required", IsError: true}
 	}
-	out, err := fn(ctx, userID, SessionPromptParams{SessionID: sessionID, Text: text})
+	out, err := fn(ctx, userID, SessionPromptParams{SessionID: sessionID, Text: text, Wait: kind == "prompt" && boolInput(input, "wait")})
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) || isSessionNotFound(err) {
 			return Result{Content: "session not found", IsError: true}

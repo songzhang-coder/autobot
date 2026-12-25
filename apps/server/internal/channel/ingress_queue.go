@@ -237,7 +237,11 @@ func (m *Manager) runPromptItem(ctx context.Context, runID, userID, channelName,
 	if m.stoppedSince(sessionID, startGen) {
 		m.markSessionIdle(sessionID, runID)
 		m.pushQueryProgress(sessionID, userID, "idle")
-		if m.life != nil && itemBeat != "dream" {
+		waited := m.hasPromptWaiter(sessionID)
+		if waited {
+			m.completePromptWaiter(sessionID, "turn stopped")
+		}
+		if m.life != nil && !waited {
 			if err := m.life.ReportTask(context.Background(), userID, sessionID, kernel.TaskReportStopped); err != nil {
 				slog.Warn("assistant report stopped task", "sessionId", sessionID, "err", err)
 			}
@@ -245,17 +249,27 @@ func (m *Manager) runPromptItem(ctx context.Context, runID, userID, channelName,
 		return
 	}
 	if m.shuttingDown.Load() {
+		if m.hasPromptWaiter(sessionID) {
+			m.completePromptWaiter(sessionID, "server shutting down")
+		}
 		m.markSessionRunning(sessionID, userID)
 		return
 	}
 	if err != nil {
 		if delay, ok := m.prepareRecoverableResume(sessionID, err); ok {
 			resumeDelay = delay
+			if m.hasPromptWaiter(sessionID) {
+				m.completePromptWaiter(sessionID, err.Error())
+			}
 			return
 		}
 		m.notifyUnexpectedRunnerExit(sessionID, userID, err.Error())
+		waited := m.hasPromptWaiter(sessionID)
+		if waited {
+			m.completePromptWaiter(sessionID, err.Error())
+		}
 		// 启动前（如 turn.started 插件失败、设备未在线）或运行中出错的回合不会走到 turn.ended，这里补一条失败回报，让父助手醒来告诉用户。
-		if m.life != nil && itemBeat != "dream" {
+		if m.life != nil && !waited {
 			if rerr := m.life.ReportTask(context.Background(), userID, sessionID, kernel.TaskReportFailed); rerr != nil {
 				slog.Warn("assistant report failed task", "sessionId", sessionID, "err", rerr)
 			}
@@ -263,6 +277,9 @@ func (m *Manager) runPromptItem(ctx context.Context, runID, userID, channelName,
 		return
 	}
 	m.clearResumeAttempts(sessionID)
+	if m.hasPromptWaiter(sessionID) {
+		m.completePromptWaiter(sessionID, "")
+	}
 	if m.takeCompactContinueArmed(sessionID) {
 		used := m.sessionContextUsed(sessionID)
 		if cerr := m.CompressSessionContext(context.Background(), userID, sessionID, used); cerr != nil {

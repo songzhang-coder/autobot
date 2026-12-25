@@ -194,7 +194,7 @@ func (m *Manager) runLifecycle(ctx context.Context, user, sessionID, event strin
 			m.armCompactContinue(sessionID)
 		} else {
 			kind := m.takeTaskReportKind(sessionID)
-			if beat != "dream" && kind != taskReportSkip {
+			if beat != "dream" && kind != taskReportSkip && !m.hasPromptWaiter(sessionID) {
 				if kind == "" {
 					kind = kernel.TaskReportEnded
 				}

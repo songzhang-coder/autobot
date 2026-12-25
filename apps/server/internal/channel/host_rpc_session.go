@@ -95,6 +95,9 @@ func (m *Manager) sessionOps(callerSessionID string) tools.SessionOps {
 			return out, nil
 		},
 		Prompt: func(ctx context.Context, userID string, p tools.SessionPromptParams) (map[string]any, error) {
+			if p.Wait {
+				return m.enqueueSessionIngressWait(ctx, userID, p)
+			}
 			return m.enqueueSessionIngress(ctx, userID, p, "")
 		},
 		Wake: func(ctx context.Context, userID string, p tools.SessionPromptParams) (map[string]any, error) {
@@ -129,6 +132,44 @@ func (m *Manager) enqueueSessionIngress(ctx context.Context, userID string, p to
 		return m.wakeAssistantSession(ctx, userID, sessionID, text)
 	}
 	return m.openScheduledTurn(ctx, userID, sessionID, text, beat)
+}
+
+// enqueueSessionIngressWait 开口后停在原地等目标会话本轮收口，把本轮最终回答作为 result 返回。
+// 先登记等待再入队；轮结束时按登记顺序把回合终态带出的最终回答交给等待者。
+// 等待期间调用方 ctx 取消就摘掉登记返回，目标会话照常跑完，回合结束后正常回报本尊。
+func (m *Manager) enqueueSessionIngressWait(ctx context.Context, userID string, p tools.SessionPromptParams) (map[string]any, error) {
+	sessionID := NormalizeSessionID(p.SessionID)
+	text := strings.TrimSpace(p.Text)
+	if sessionID == "" {
+		return nil, errors.New("sessionId is required")
+	}
+	if text == "" {
+		return nil, errors.New("text is required")
+	}
+	owner, err := m.store.ResolveSessionOwnerUser(ctx, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	if owner != userID {
+		return nil, sql.ErrNoRows
+	}
+	waiter := m.registerPromptWaiter(sessionID)
+	out, err := m.openScheduledTurn(ctx, userID, sessionID, text, "")
+	if err != nil {
+		m.cancelPromptWaiter(sessionID, waiter)
+		return nil, err
+	}
+	select {
+	case res := <-waiter.ch:
+		if strings.TrimSpace(res.Err) != "" {
+			return nil, errors.New(res.Err)
+		}
+		out["result"] = res.Text
+		return out, nil
+	case <-ctx.Done():
+		m.cancelPromptWaiter(sessionID, waiter)
+		return nil, ctx.Err()
+	}
 }
 
 // wakeAssistantSession 本尊的 Wake：先写入急件块。忙则留块等当前轮结束；空闲则清闹钟再开轮。

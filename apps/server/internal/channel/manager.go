@@ -61,6 +61,10 @@ type Manager struct {
 	askEndedTurn map[string]bool
 	// activePromptJobs 每会话最多一个进行中的 prompt 工人（内存门闩，无 DB 队列）。
 	activePromptJobs map[string]string
+	// promptWaiters 等本会话下一轮结束的调用方（PromptSession wait），按登记顺序每轮收走一个。
+	promptWaiters map[string][]*promptWaiter
+	// turnResults 每会话最近一轮回合终态带出的最终回答，等待者收口时取走。
+	turnResults map[string]string
 	// pendingSteers 当前轮 Steer 尚未就绪时暂存的空 Beat 开口；泵在可 Steer 后注入，轮结束后改开新轮。
 	pendingSteers map[string][]steerQueued
 	steerPumping  map[string]bool
