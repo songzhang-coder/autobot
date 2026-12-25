@@ -68,6 +68,10 @@ import { BOT_SETTINGS_TAB_TYPE_ID } from './widgets/HostBotSettingsModal'
 import {
   botIdForSession,
   botIdOf,
+  botListTitle,
+  botSessionIdOf,
+  botWorkspaceDeviceOf,
+  type BotListItem,
 } from './botListApi'
 import {
   SESSION_DETAIL_TAB_TYPE,
@@ -122,6 +126,7 @@ import {
   type SessionBucket,
 } from './autoAIHostAppModel'
 import { HostHome } from './widgets/HostHome'
+import { HostNoWorkspace } from './widgets/HostNoWorkspace'
 import { HostAuthGate } from './hostAuthGate'
 import { useDismissibleFlag } from './useDismissibleFlag'
 import { HostSidebarRail } from './widgets/HostSidebarRail'
@@ -857,6 +862,20 @@ export function AutoAIHostApp() {
     [bindMainWithBot, commitLayout],
   )
 
+  // 工作区已经记在这个助手上：更新助手记录并按设备号离开「准备工作环境」页。
+  const onWorkspaceBotReady = useCallback(
+    (bot: BotListItem) => {
+      const id = botIdOf(bot)
+      const sid = botSessionIdOf(bot)
+      const device = botWorkspaceDeviceOf(bot)
+      if (!id || !sid || !device) return
+      onBotUpdated(bot)
+      void botEditRef.current?.refreshBot(id)
+      commitLayout(bindMainWithBot(layoutRef.current, sid))
+    },
+    [bindMainWithBot, commitLayout, onBotUpdated],
+  )
+
   const finishHostPermission = useCallback(
     (behavior: 'allow' | 'deny', updatedInput?: Record<string, unknown>) => {
       const current = perm
@@ -914,6 +933,18 @@ export function AutoAIHostApp() {
       onCreate={() => botEditRef.current?.openCreate()}
     />
   )
+  const mainBot = useMemo(
+    () => (mainSid ? bots.find((row) => botSessionIdOf(row) === mainSid) || null : null),
+    [bots, mainSid],
+  )
+  const setupPage =
+    mainBot && !botWorkspaceDeviceOf(mainBot) ? (
+      <HostNoWorkspace
+        botId={botIdOf(mainBot)}
+        botTitle={botListTitle(mainBot)}
+        onBotReady={onWorkspaceBotReady}
+      />
+    ) : null
 
   return (
     <div className="autoai-host-shell" ref={shellRef}>
@@ -987,7 +1018,7 @@ export function AutoAIHostApp() {
                         ) : (
                           <div className="host-chat-stack">
                             {!workspaceReady ? (
-                              <div className="host-main-empty is-home">{pickWorkspacePage}</div>
+                              <div className="host-main-empty is-home">{setupPage || pickWorkspacePage}</div>
                             ) : (
                               <HostChatWorkspace
                                 sessionId={sid}
