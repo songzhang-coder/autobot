@@ -10,8 +10,18 @@ export interface KnownEvents {
   'turn.ended': { payload: { channel?: string; source?: string }; result: Record<string, unknown> }
   /** 新建会话记录并写入 SESSION_* 标签之后投递，供插件补会话环境。 */
   'session.created': { payload: { sessionId: string }; result: Record<string, unknown> }
-  /** 浏览器用户发了一条 prompt，在入队前投递。 */
+    /** 浏览器用户发了一条 prompt，在入队前投递。 */
   'session.user_message': { payload: { text: string }; result: Record<string, unknown> }
+  /** 一条用户可见消息已真正发出（网页、手机、IM 已落库推送），异步投递给本会话订阅者。 */
+  'reply.sent': {
+    payload: { sessionId: string; kind: string; text?: string; title?: string }
+    result: Record<string, unknown>
+  }
+  /** 唤醒出站真正发出前同步投递（请求模式）：订阅者返回的 text 成为发出正文，没有订阅者时原文发出。 */
+  'wake.reply.before': {
+    payload: { sessionId: string; kind?: string; text: string; title?: string }
+    result: { text: string }
+  }
   /** 助手本尊覆盖自己的下次醒来块并定闹钟：seconds 为间隔秒数，until 为 RFC3339，text 为 assistant 块；不改插件块。 */
   'session.sleep': { payload: { seconds?: number; until?: string; text?: string }; result: Record<string, unknown> }
   /**

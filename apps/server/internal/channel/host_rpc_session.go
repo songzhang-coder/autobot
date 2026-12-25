@@ -417,6 +417,7 @@ func (m *Manager) pushChannelReply(sessionID, owner string, data map[string]any)
 		slog.Warn("channel reply push failed", "sessionId", sessionID, "kind", data["kind"], "err", err)
 	} else if channelReplyDelivers(data) {
 		m.markChannelReplyOK(sessionID)
+		m.fireReplySent(sessionID, owner, data)
 	}
 	// 语音交接中：仅当本 Reply 属于交接 run 时口述回 Omni。
 	if m.voiceHub != nil {

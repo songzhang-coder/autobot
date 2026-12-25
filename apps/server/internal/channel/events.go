@@ -289,9 +289,67 @@ func wakeReplyData(payload map[string]any) (map[string]any, error) {
 	return out, nil
 }
 
+// reviewWakeText 唤醒出站发出前把正文交给订阅者改写（回复把关插件订阅 wake.reply.before）：
+// 请求模式取第一个订阅者，它返回的 text 成为发出正文；没有订阅者时正文原样发出，订阅者报错则整条不发。
+func (m *Manager) reviewWakeText(ctx context.Context, sessionID string, payload map[string]any) (map[string]any, error) {
+	text := strings.TrimSpace(wakeString(payload, "text", "message"))
+	if text == "" {
+		return payload, nil
+	}
+	reviewPayload := map[string]any{
+		"sessionId": sessionID,
+		"text":      text,
+	}
+	if kind := wakeString(payload, "kind", "type"); kind != "" {
+		reviewPayload["kind"] = kind
+	}
+	if title := wakeString(payload, "title", "name"); title != "" {
+		reviewPayload["title"] = title
+	}
+	out, err := m.toolEventEmitter(sessionID)(ctx, kernel.EventWakeReplyBefore, reviewPayload, kernel.EventRequest)
+	if err != nil {
+		return nil, err
+	}
+	if out.NoSubscriber {
+		return payload, nil
+	}
+	revised := strings.TrimSpace(stringValue(out.Result["text"], ""))
+	if revised == "" {
+		return nil, errors.New("wake reply review returned empty text")
+	}
+	payload["text"] = revised
+	return payload, nil
+}
+
+// fireReplySent 一条用户可见消息送达后广播 reply.sent 给本会话订阅插件。
+// 异步投递：订阅者执行慢只拖它自己的 goroutine，不挡发送方收口。
+func (m *Manager) fireReplySent(sessionID, owner string, data map[string]any) {
+	kind := stringValue(data["kind"], "")
+	if kind == "" && strings.TrimSpace(stringValue(data["text"], "")) != "" {
+		kind = tools.ReplyKindText
+	}
+	payload := map[string]any{
+		"sessionId": sessionID,
+		"kind":      kind,
+	}
+	if text := strings.TrimSpace(stringValue(data["text"], "")); text != "" {
+		payload["text"] = text
+	}
+	if title := strings.TrimSpace(stringValue(data["title"], "")); title != "" {
+		payload["title"] = title
+	}
+	go func() {
+		_ = m.runLifecycle(context.Background(), owner, sessionID, kernel.EventReplySent, payload, false)
+	}()
+}
+
 // pushWakeReply 把唤醒出站推到该会话的 listen。唤醒绑定各自发送，通道绑定不收这条。
 func (m *Manager) pushWakeReply(ctx context.Context, sessionID string, payload map[string]any) (app.EventResult, error) {
 	payload, err := m.resolveWakeMedia(ctx, sessionID, payload)
+	if err != nil {
+		return app.EventResult{}, err
+	}
+	payload, err = m.reviewWakeText(ctx, sessionID, payload)
 	if err != nil {
 		return app.EventResult{}, err
 	}
@@ -306,6 +364,7 @@ func (m *Manager) pushWakeReply(ctx context.Context, sessionID string, payload m
 	if err := m.pushEnvelope(sessionID, wsx.NewRunnerEvent(sessionID, sess.UserID, TypeWakeReply, data)); err != nil {
 		return app.EventResult{}, err
 	}
+	m.fireReplySent(sessionID, sess.UserID, data)
 	return app.EventResult{Result: data, Delivered: 1}, nil
 }
 

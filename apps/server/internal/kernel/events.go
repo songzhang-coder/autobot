@@ -37,6 +37,14 @@ const EventSessionCreated = "session.created"
 // EventSessionUserMessage 通道入站了一条用户开口（入队前）。
 const EventSessionUserMessage = "session.user_message"
 
+// EventReplySent 一条用户可见消息已真正发出（网页、手机、IM 都已落库推送）。
+// 参数带 sessionId、kind、text、title；插件在 ui.json on 里订阅它做记录或后续处理。
+const EventReplySent = "reply.sent"
+
+// EventWakeReplyBefore 唤醒出站真正发出前同步投递给订阅者（请求模式，第一个订阅者）。
+// 参数带 sessionId、kind、text、title；订阅者返回的 text 非空时成为发出正文——回复把关插件订阅它改写。
+const EventWakeReplyBefore = "wake.reply.before"
+
 // EventTerminalReady 终端上线（首次接入、断线重连、机器重启后重连）且插件克隆已对齐之后，
 // 平台按终端投递：只投给这一个终端，动作拿到 terminal.workspace 与 WS_WORKSPACE_DEVICE。
 const EventTerminalReady = "terminal.ready"
