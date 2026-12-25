@@ -109,3 +109,25 @@ func TestSessionHasTurnNeedsPromptOrEvents(t *testing.T) {
 		t.Fatalf("after delta has=%v err=%v", has, err)
 	}
 }
+
+func TestListRunningSessionsSkipsArchived(t *testing.T) {
+	ctx := context.Background()
+	s := NewFromDB(testdb.OpenDB(t))
+	owner := "resume-arch"
+	sid := "sess-arch-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	if err := s.MarkSessionTurnRunning(ctx, sid, owner); err != nil {
+		t.Fatalf("mark: %v", err)
+	}
+	if _, err := s.exec(ctx, `UPDATE sessions SET archived_at = $2 WHERE id = $1`, sid, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatalf("archive: %v", err)
+	}
+	rows, err := s.ListRunningSessions(ctx)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	for _, row := range rows {
+		if row.SessionID == sid {
+			t.Fatal("archived running session must not be resumed")
+		}
+	}
+}
