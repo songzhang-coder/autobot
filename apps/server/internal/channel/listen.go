@@ -8,7 +8,9 @@ import (
 	"sync"
 	"time"
 
+	"autoai/agent/internal/agentloop/plugins"
 	"autoai/agent/internal/common/store"
+	"autoai/agent/internal/kernel"
 )
 
 const (
@@ -132,6 +134,7 @@ func (m *IngressModule) reconcileListen(ctx context.Context, mu *sync.Mutex, slo
 	}
 }
 
+// listenTargets 收集要常驻的 listen。暂停的助手整份跳过，插件监听不再把它叫醒。
 func (m *IngressModule) listenTargets(ctx context.Context) map[listenKey]listenWanted {
 	out := map[listenKey]listenWanted{}
 	if m.ctx == nil || m.ctx.Store == nil || m.kernel == nil {
@@ -149,6 +152,11 @@ func (m *IngressModule) listenTargets(ctx context.Context) map[listenKey]listenW
 			continue
 		}
 		for _, b := range bots {
+			// 暂停就是停：不拉 listen，通道、唤醒插槽和做梦都不再把这个助手叫醒。
+			// 没有工作区同样不拉。工作区记上之后，下一轮对账再把 listen 挂上。
+			if b.Status == store.BotStatusPaused || !m.botWorkspaceBound(ctx, user, b) {
+				continue
+			}
 			rows, err := m.ctx.Store.ListBotPlugins(ctx, user, b.ID)
 			if err != nil {
 				slog.Warn("channel listen plugins", "user", user, "bot", b.ID, "err", err)
@@ -195,7 +203,7 @@ func (m *IngressModule) listenTargets(ctx context.Context) map[listenKey]listenW
 					}
 					continue
 				}
-				if len(listenUnboundBots(row.Name, one)) == 0 {
+				if len(listenUnboundBots(p.Package, one)) == 0 {
 					continue
 				}
 				sid, err := m.botSession(ctx, user, b.ID)
@@ -214,17 +222,25 @@ func (m *IngressModule) listenTargets(ctx context.Context) map[listenKey]listenW
 	return out
 }
 
-// listenUnboundBots 无插槽绑定时的 listen 落点：bot 与 dream 覆盖全部助手。
-func listenUnboundBots(plugin string, bots []store.Bot) []store.Bot {
-	if len(bots) == 0 {
+// botWorkspaceBound 本尊会话里是否已经记下工作区设备。没记下就不拉 listen。
+func (m *IngressModule) botWorkspaceBound(ctx context.Context, user string, b store.Bot) bool {
+	sid := strings.TrimSpace(b.SessionID)
+	if sid == "" {
+		return false
+	}
+	env, err := m.ctx.Store.GetSessionOverrideEnv(ctx, user, sid)
+	if err != nil {
+		return false
+	}
+	return strings.TrimSpace(env[kernel.KeyTerminal]) != ""
+}
+
+// listenUnboundBots 没有通道或唤醒插槽的插件不挑绑定，每个助手拉起一份 listen，落点是本尊会话。
+func listenUnboundBots(pkg plugins.Package, bots []store.Bot) []store.Bot {
+	if len(bots) == 0 || kernel.PackageOwnsChannel(pkg) {
 		return nil
 	}
-	switch strings.TrimSpace(plugin) {
-	case "bot", "dream":
-		return bots
-	default:
-		return nil
-	}
+	return bots
 }
 
 // firstBindingSession 取绑定列表里第一个非空 session，作为 listen 落点工作区。
