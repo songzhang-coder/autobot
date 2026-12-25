@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"autoai/agent/internal/desktop"
+	"autoai/agent/internal/kernel"
 )
 
 // TerminalInfo 是 ListTerminals 返回给 Agent 的工作环境摘要。
@@ -22,9 +23,11 @@ type TerminalInfo struct {
 
 // DesktopOps 跨工作环境 Ensure / 列表，由宿主注入（channel.Manager）。
 type DesktopOps struct {
-	ListTerminals  func(userID string) ([]TerminalInfo, error)
+	ListTerminals  func(userID, botID string) ([]TerminalInfo, error)
 	EnsureDesktop  func(ctx context.Context, userID, deviceID string) (desktop.Desktop, error)
 	ReleaseDesktop func(userID, deviceID string)
+	// OwnsTerminal 非空时，跨机器远控只接受当前助手的机器。
+	OwnsTerminal func(userID, botID, deviceID string) bool
 }
 
 const deviceIdSchemaDesc = "optional terminal deviceId from ListTerminals; omit to use the session-bound workspace"
@@ -98,6 +101,12 @@ func resolveDesktop(ctx context.Context, tc *Context, input map[string]any, need
 	userID := strings.TrimSpace(tc.UserID)
 	if userID == "" {
 		return nil, noop, Result{Content: "userId is required", IsError: true}
+	}
+	if tc.DesktopOps.OwnsTerminal != nil {
+		botID := kernel.BotIDFromMemoryPath(tc.Env[kernel.KeyMemory])
+		if botID != "" && !tc.DesktopOps.OwnsTerminal(userID, botID, deviceID) {
+			return nil, noop, Result{Content: "这台机器不属于当前助手", IsError: true}
+		}
 	}
 	desk, err := tc.DesktopOps.EnsureDesktop(ctx, userID, deviceID)
 	if err != nil {

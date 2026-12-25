@@ -78,7 +78,11 @@ func (s *Session) terminalsForPrompt() []tools.TerminalInfo {
 	if userID == "" {
 		return nil
 	}
-	list, err := s.desktopOps.ListTerminals(userID)
+	botID := ""
+	if cfg := s.config(); cfg != nil && cfg.env != nil {
+		botID = kernel.BotIDFromMemoryPath(cfg.env[kernel.KeyMemory])
+	}
+	list, err := s.desktopOps.ListTerminals(userID, botID)
 	if err != nil {
 		return nil
 	}

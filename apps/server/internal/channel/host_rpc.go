@@ -11,6 +11,7 @@ import (
 	"autoai/agent/internal/agentloop/tools"
 	"autoai/agent/internal/common/app"
 	"autoai/agent/internal/desktop"
+	"autoai/agent/internal/kernel"
 )
 
 // ListHostTools 实现 RuntimeManager：列出指定平台 MCP 的工具。
@@ -248,8 +249,16 @@ func (m *Manager) userRemoteCaps(userID string) []string {
 func (m *Manager) workspaceEnvironmentsPrompt(userID string, env map[string]string) string {
 	userID = strings.TrimSpace(userID)
 	var list []tools.TerminalInfo
+	botID := kernel.BotIDFromMemoryPath(env[kernel.KeyMemory])
 	if userID != "" && m.desktop != nil {
-		if views, err := m.desktop.ListTerminals(userID); err == nil {
+		var views []desktop.TerminalView
+		var err error
+		if botID != "" {
+			views, err = m.desktop.ListBotTerminals(userID, botID)
+		} else {
+			views, err = m.desktop.ListTerminals(userID)
+		}
+		if err == nil {
 			list = make([]tools.TerminalInfo, 0, len(views))
 			for _, v := range views {
 				list = append(list, tools.TerminalInfo{
@@ -272,11 +281,17 @@ func (m *Manager) workspaceEnvironmentsPrompt(userID string, env map[string]stri
 // desktopOps 把终端列表与跨设备 Ensure/Release 接到 computer MCP 工具。
 func (m *Manager) desktopOps() tools.DesktopOps {
 	return tools.DesktopOps{
-		ListTerminals: func(userID string) ([]tools.TerminalInfo, error) {
+		ListTerminals: func(userID, botID string) ([]tools.TerminalInfo, error) {
 			if m.desktop == nil {
 				return nil, errors.New("runtime manager is required")
 			}
-			views, err := m.desktop.ListTerminals(userID)
+			var views []desktop.TerminalView
+			var err error
+			if botID != "" {
+				views, err = m.desktop.ListBotTerminals(userID, botID)
+			} else {
+				views, err = m.desktop.ListTerminals(userID)
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -298,6 +313,12 @@ func (m *Manager) desktopOps() tools.DesktopOps {
 		},
 		EnsureDesktop: func(ctx context.Context, userID, deviceID string) (desktop.Desktop, error) {
 			return m.EnsureDevice(ctx, userID, deviceID)
+		},
+		OwnsTerminal: func(userID, botID, deviceID string) bool {
+			if m.desktop == nil {
+				return false
+			}
+			return m.desktop.BotOwnsTerminal(userID, botID, deviceID)
 		},
 		ReleaseDesktop: func(userID, deviceID string) {
 			m.ReleaseWorkspace(userID, deviceID)

@@ -3,6 +3,8 @@ package tools
 import (
 	"context"
 	"strings"
+
+	"autoai/agent/internal/kernel"
 )
 
 // listTerminalsTool 列出当前用户全部工作环境（终端），供远控工具按次选 deviceId。
@@ -10,9 +12,9 @@ type listTerminalsTool struct{}
 
 func (listTerminalsTool) Name() string { return "ListTerminals" }
 func (listTerminalsTool) Description() string {
-	return "List the current user's working environments (terminals): id, label, online, workspaceOk, capabilities. " +
+	return "List this assistant's working environments (terminals): id, label, online, workspaceOk, capabilities. " +
 		"Use id as optional deviceId on Computer* / OpenUrl / Browser* to remote-control that environment; " +
-		"omit deviceId to use the session-bound workspace. Bash and file tools always use the session binding."
+		"omit deviceId to use the session-bound workspace. Tools without deviceId always use the session binding."
 }
 func (listTerminalsTool) InputSchema() map[string]any {
 	return objectSchema(map[string]any{}, nil)
@@ -28,7 +30,11 @@ func (listTerminalsTool) Call(_ context.Context, _ map[string]any, tc *Context) 
 	if userID == "" {
 		return Result{Content: "userId is required", IsError: true}
 	}
-	list, err := tc.DesktopOps.ListTerminals(userID)
+	botID := ""
+	if tc.Env != nil {
+		botID = kernel.BotIDFromMemoryPath(tc.Env[kernel.KeyMemory])
+	}
+	list, err := tc.DesktopOps.ListTerminals(userID, botID)
 	if err != nil {
 		return Result{Content: err.Error(), IsError: true}
 	}
