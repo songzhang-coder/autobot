@@ -287,3 +287,27 @@ func containsID(ids []string, want string) bool {
 	}
 	return false
 }
+
+func TestListBotOwnerIDs(t *testing.T) {
+	s := NewFromDB(testdb.OpenDB(t))
+	ctx := context.Background()
+	tag := strconv.FormatInt(time.Now().UnixNano(), 36)
+	a, b := "owners-a-"+tag, "owners-b-"+tag
+	if _, err := s.InsertBot(ctx, a, "A"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertBot(ctx, b, "B"); err != nil {
+		t.Fatal(err)
+	}
+	owners, err := s.ListBotOwnerIDs(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, id := range owners {
+		seen[id] = true
+	}
+	if !seen[a] || !seen[b] {
+		t.Fatalf("owners=%v", owners)
+	}
+}

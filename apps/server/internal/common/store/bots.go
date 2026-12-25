@@ -73,6 +73,26 @@ func (s *Store) ListBots(ctx context.Context, ownerUserID string) ([]Bot, error)
 	return out, rows.Err()
 }
 
+// ListBotOwnerIDs 列出至少有一个助手的登录。
+func (s *Store) ListBotOwnerIDs(ctx context.Context) ([]string, error) {
+	rows, err := s.query(ctx, `SELECT DISTINCT owner_user_id FROM bots ORDER BY owner_user_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		if id = strings.TrimSpace(id); id != "" {
+			out = append(out, id)
+		}
+	}
+	return out, rows.Err()
+}
+
 // GetBot 读取属于该用户的一个 Bot。
 func (s *Store) GetBot(ctx context.Context, ownerUserID, botID string) (Bot, error) {
 	ownerUserID, botID = strings.TrimSpace(ownerUserID), strings.TrimSpace(botID)

@@ -196,6 +196,22 @@ func runSubcommand() bool {
 	case "version", "--version", "-v":
 		fmt.Printf("autoai %s\n", version)
 		return true
+	case "backfill-bot-machines":
+		cfg := config.Load()
+		st, err := store.Open(context.Background(), cfg.DatabaseURL)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "backfill-bot-machines:", err)
+			os.Exit(1)
+		}
+		defer st.Close()
+		rt := channel.NewManager(st, cfg)
+		assigned, err := rt.BackfillBotMachines(context.Background())
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "backfill-bot-machines:", err)
+			os.Exit(1)
+		}
+		fmt.Printf("backfill-bot-machines: assigned=%d\n", assigned)
+		return true
 	case "backfill-code-changes":
 		// 回扫历史 Edit/Write 的 old_string/new_string，重算 session_code_changes 增删行。
 		cfg := config.Load()
@@ -239,6 +255,7 @@ func printUsage() {
   autoai update [选项]       同 install（升级网关与前端）
   autoai uninstall [--purge] 卸载（默认保留配置与数据）
   autoai version             打印版本
+  autoai backfill-bot-machines  把已有机器归到助手并切到助手目录
   autoai backfill-code-changes  回扫历史文件变更增删行
   autoai help                本帮助
 
