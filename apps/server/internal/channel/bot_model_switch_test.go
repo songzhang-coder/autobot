@@ -44,6 +44,7 @@ func modelSwitchFixture(t *testing.T, proto string, backendProto string) (*Manag
 	t.Helper()
 	st := store.NewFromDB(testdb.OpenDB(t))
 	m := NewManager(st, config.Config{})
+	m.kernel = kernel.New(nil, nil, nil, config.Model{})
 	ctx := context.Background()
 	user := "model-switch"
 	bot, err := st.InsertBot(ctx, user, "助手")
