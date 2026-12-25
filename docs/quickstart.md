@@ -61,7 +61,7 @@ chmod +x autoai-runtime-linux-x64
 docker compose up --build
 ```
 
-已有预构建镜像时可不构建（默认稳定版 v0.2.102，`linux/amd64` + `linux/arm64`，镜像内置 runtime）：
+已有预构建镜像时可不构建（默认稳定版 v0.2.103，`linux/amd64` + `linux/arm64`，镜像内置 runtime）：
 
 ```bash
 docker compose -f docker-compose.ghcr.yml up -d
@@ -95,7 +95,7 @@ set -a && source .env && set +a
 不想本地编译时可从 [GitHub Releases](https://github.com/songzhang-coder/autobot/releases) 直接下载当前版本 `vX.Y.Z` 的产物：
 
 ```bash
-VER=0.2.102
+VER=0.2.103
 BASE="https://github.com/songzhang-coder/autobot/releases/download/v${VER}"
 curl -fL -O "${BASE}/SHA256SUMS.txt"
 curl -fL -O "${BASE}/autobot-server-linux-x64"

@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.103] - 2026-12-25
+
+Structure, test-guard and documentation release: splits the assistant settings modal and the server bot store, adds an SSR render smoke test plus a generalized React hooks-order guard, and adds a real "add local machine" screenshot together with README.en parity sections.
+
+### Changed
+
+- **Assistant settings modal split (`HostBotSettingsModal.tsx` 645 → 414 lines; exports, behavior and caller imports unchanged)**: extracted `useBotSettingsModal.ts` (165 lines — state, load/save, bot/env/model handlers), `HostBotModelSection.tsx` (211 lines — model slot section) and `HostBotSettingsFooter.tsx` (57 lines — cancel/save/create footer); plus pure helpers in `botSettingsModalModel.ts` (69 lines). Tests: `botSettingsModalModel.test.ts` (71 lines) and `hostBotSettingsSplit.test.ts` (57 lines).
+- **Server bot store split (`internal/common/store/bots.go` 528 → 221 lines)**: split into `bots.go` (221), `bots_slots.go` (230 — LLM slot persistence) and `bots_sessions.go` (173 — session binding / lookup); `bots_split_test.go` (81 lines) bounds the split sizes (100..260 lines) and asserts the exported symbol set is unchanged (32 symbols).
+
+### Testing
+
+- **SSR render smoke (`hostRenderSmoke.test.tsx`, 177 lines)**: renders plugin-host components with `react-dom/server` `renderToStaticMarkup` — no new dependencies (no happy-dom / jsdom / testing-library); `apps/web/tsconfig.json` excludes `src/**/*.test.tsx`.
+- **Generalized hooks-order guard (`hostHooksOrder.ts`, 403 lines + `hostHooksOrder.test.ts`, 131 lines)**: a dependency-free lexer that flags React hook calls after an early `return` in a component/hook body; `autoAIHostAppHooks.test.ts` (38 lines) now delegates to it.
+
+### Documentation
+
+- **New real screenshot `docs/images/add-local-workspace.png`** (1440×900, 115,054 bytes): the 新建助手 dialog after clicking 添加本机, showing the 工作环境 section with Windows / macOS / Linux install commands; captured on 2026-12-25 from a real local isolated deployment (own port + temporary PostgreSQL, `WS_LOCAL_LOGIN=1`, loopback `127.0.0.1` only); the one-time install token is redacted as `token=<redacted>`. Wired into the README / README.en screenshot tables, `docs/quickstart(.en).md` §4, `docs/demo.md` and `docs/launch.md`.
+- **README.en parity**: added Model providers (including a Cursor ACP pointer), Tech stack, Empty-machine acceptance (Google sign-in with no GitLab / no Cursor CLI / no SSO), PostgreSQL configuration and Build outputs sections; the README environment table gained the `LLM_PROVIDER` / `LLM_MODEL` / `LLM_BASE_URL` / `LLM_API_KEY` row.
+- Demo recording / GIF: not produced yet (no ffmpeg on the build host); docs state this truthfully.
+- Version references bumped to v0.2.103 across package manifests, lockfiles, Docker/compose defaults, docs and scripts.
+
+### Verification
+
+- Go: `gofmt -l` 0 / `go vet ./...` rc=0 / `go test ./...` (TEST_DATABASE_URL) 36 ok / 10 no test files / 0 FAIL; `go mod verify` all modules verified.
+- Web: `bun test` 770 pass / 9 skip / 0 fail (2,486 expect / 779 tests / 142 files); `bun x tsc --noEmit` rc=0; `bun run build:web` succeeded (879 ms).
+- Real browser smoke (headless Chrome 1440×900 against a local isolated preview gateway): after local login `/` renders (assistant list + 新建助手), the 新建助手 → 添加本机 flow and the existing-assistant 助手设置 modal open with 0 console/exception errors.
+- Gates: `check-version-pins.sh` 17 PASS; `check-docker-config.sh` 15 PASS / fail=0; `check-smoke-defaults.sh` PASS; `bash -n` 32 shell scripts 0 bad; workflow YAML 5/5; Markdown links 54 docs / 262 relative / 0 missing.
+
+### Release & deploy
+
+- annotated tag `v0.2.103` points at the release commit; GitHub Release ships 15 assets (`SHA256SUMS.txt` 12 lines); GHCR multi-arch `v0.2.103` / `0.2.103` / `latest` (linux/amd64 + linux/arm64, no unknown platforms).
+- Deployed to the demo environment (Release binaries + user-level PG, no Docker/sudo): backup, graceful gateway/runtime restart, new marker; `gateway.env` (600) and PG data untouched; verification covers healthz, `/api/runtime/version?os=linux&arch=x64`=0.2.103 without `gatewayVersion`, web index sha, smoke, verify-release-assets 6/0, login cycle, six table counts, and 0 ERROR after the marker.
+
 ## [0.2.102] - 2026-12-25
 
 Bug-fix and structure release: fixes the plugin-host workbench blank screen after login on v0.2.101, splits `AutoAIHostApp.tsx`, and re-captures the real UI screenshots wired into README / quickstart / demo docs.

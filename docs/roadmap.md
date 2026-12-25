@@ -1,6 +1,6 @@
 # autobot 路线图 / Roadmap
 
-> 更新：2026-12-25（当前版本 v0.2.102）。路线图会随社区反馈与进展调整，欢迎在 GitHub Issues / Discussions 提出建议。
+> 更新：2026-12-25（当前版本 v0.2.103）。路线图会随社区反馈与进展调整，欢迎在 GitHub Issues / Discussions 提出建议。
 >
 > **2026-12-24（v0.2.94）**：按用户决定，代码中已彻底移除「会话归档」与「模型设置 / LLM 配置页」（`/settings/models`、`/api/llm/providers`、`/api/llm/status`、`/api/sessions/archive` 均不再提供）。模型改由部署配置（`LLM_*` 环境变量）或 llm 插件提供；历史数据库中的默认服务商行与归档会话数据保留为只读遗留（不删表、不写 DROP）。下文历史条目中关于这两项功能的描述仅作记录。
 

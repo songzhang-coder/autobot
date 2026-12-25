@@ -18,7 +18,7 @@ curl -sS http://127.0.0.1:8765/healthz
 {"data":{"modules":[{"name":"auth","ok":true},{"name":"bots","ok":true},{"name":"session","ok":true},{"name":"runtimepkg","ok":true},{"name":"runtime","ok":true},{"name":"channel","ok":true}]},"ok":true}
 ```
 
-真实健康检查路由是 `/healthz`；`/api/version`、`/api/health` 不存在（404）。`/api/runtime/version` 需要带 `?os=linux&arch=x64` 才会读取 runtime 制品并返回 `version`（本仓库 v0.2.102 为 `0.2.102`）；无参数时返回 `ok:true` 且 `version` 为空字符串，属正常现象。
+真实健康检查路由是 `/healthz`；`/api/version`、`/api/health` 不存在（404）。`/api/runtime/version` 需要带 `?os=linux&arch=x64` 才会读取 runtime 制品并返回 `version`（本仓库 v0.2.103 为 `0.2.103`）；无参数时返回 `ok:true` 且 `version` 为空字符串，属正常现象。
 
 ## 2. 本地开发登录（仅本机）
 
@@ -52,7 +52,7 @@ curl -sS -b /tmp/autoai-cookies.txt http://127.0.0.1:8765/api/auth/me
    bun run build:runtime
    ```
 
-   它生成当前平台的 `autoai-runtime` 并复制到 `{WS_AGENTS_ROOT}/runtime-artifacts`（或 `AUTOAI_RUNTIME_ARTIFACTS`），例如 `autoai-runtime-linux-x64` 与同名 `.json` 清单（`version` 为 `0.2.102`）。
+   它生成当前平台的 `autoai-runtime` 并复制到 `{WS_AGENTS_ROOT}/runtime-artifacts`（或 `AUTOAI_RUNTIME_ARTIFACTS`），例如 `autoai-runtime-linux-x64` 与同名 `.json` 清单（`version` 为 `0.2.103`）。
 
 2. 在界面点「添加本机」，按提示复制安装命令到目标机执行（命令包含一次性 token，请勿公开分享）。Linux 安装脚本支持经 `bash -s --` 传入 `--dry-run`（只打印检测结果与目标路径，不下载不写入）、`--no-restart`（只更新二进制与配置，不停/不重启旧 runtime）和 `--config PATH`（独立配置文件路径）：
 
@@ -106,7 +106,7 @@ WebSocket 入口为 `/ws?channel=web&userId=<用户>&sessionId=<会话>`。发�
 
 ## 6. 截图
 
-以下截图来自本机**隔离部署**的真实界面（独立端口与独立 PostgreSQL 数据目录，`WS_LOCAL_LOGIN=1`，没有助手与可用工作环境时的空状态；**未展示 AI 对话**；添加本机截图里的一次性安装令牌已打码为 `token=<redacted>`；2026-12-25 在本地隔离实例上用当前 main 代码（v0.2.102）重拍）：
+以下截图来自本机**隔离部署**的真实界面（独立端口与独立 PostgreSQL 数据目录，`WS_LOCAL_LOGIN=1`，没有助手与可用工作环境时的空状态；**未展示 AI 对话**；添加本机截图里的一次性安装令牌已打码为 `token=<redacted>`；2026-12-25 在本地隔离实例上用当前 main 代码（v0.2.103 发布前）重拍）：
 
 | 登录页 | 工作台空状态 |
 |---|---|

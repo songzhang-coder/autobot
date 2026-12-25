@@ -12,7 +12,7 @@
 
 <p align="center"><a href="README.md">简体中文</a> · English · <a href="docs/quickstart.en.md">5-minute quickstart</a> · <a href="docs/production.en.md">Production deployment</a> · <a href="docs/roadmap.md">Roadmap</a> (中文) · <a href="docs/faq.md">FAQ</a> (中文) · <a href="docs/self-hosting.en.md">Self-hosting</a></p>
 
-> **Latest**: autobot v0.2.102 is out ([Release v0.2.102](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.102))
+> **Latest**: autobot v0.2.103 is out ([Release v0.2.103](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.103))
 
 **autobot is a set of resident bots (long-lived assistants), not a one-shot "ask once, get one answer" agent.**
 
@@ -166,7 +166,7 @@ The related files are in `images/kylin-desktop/`. If you do not build any cloud 
 Requires Docker and Docker Compose v2. Pick either path:
 
 ```bash
-# Path 1 (recommended): pull the CI-published image, no build (defaults to stable v0.2.102)
+# Path 1 (recommended): pull the CI-published image, no build (defaults to stable v0.2.103)
 docker compose -f docker-compose.ghcr.yml up -d
 # override the image tag (track latest or pin a version)
 AUTOBOT_VERSION=latest docker compose -f docker-compose.ghcr.yml up -d
@@ -282,7 +282,7 @@ CI workflows live in `.github/workflows/`:
 
 ## Screenshots
 
-Screenshots below are from a real local isolated deployment (its own port and PostgreSQL data directory, `WS_LOCAL_LOGIN=1`, empty state with no assistant/work environment; no AI conversation is shown; the one-time install token in the add-local-machine screenshot is redacted as `token=<redacted>`; re-captured on 2026-12-25 on a local isolated instance running current main code (v0.2.102)):
+Screenshots below are from a real local isolated deployment (its own port and PostgreSQL data directory, `WS_LOCAL_LOGIN=1`, empty state with no assistant/work environment; no AI conversation is shown; the one-time install token in the add-local-machine screenshot is redacted as `token=<redacted>`; re-captured on 2026-12-25 on a local isolated instance running the main code just before the v0.2.103 release):
 
 | Login | Empty workbench |
 |---|---|
