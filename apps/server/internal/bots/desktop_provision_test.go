@@ -14,11 +14,12 @@ import (
 )
 
 type deskStub struct {
-	deviceID string
-	label    string
-	err      error
-	calls    int
-	lastBot  string
+	deviceID  string
+	label     string
+	err       error
+	calls     int
+	lastBot   string
+	destroyed []string
 }
 
 func (d *deskStub) ProvisionBotDesktop(_ context.Context, _, botID, _ string) (string, string, error) {
@@ -38,7 +39,10 @@ func (d *deskStub) ProvisionBotDesktop(_ context.Context, _, botID, _ string) (s
 	return id, label, nil
 }
 
-func (d *deskStub) DestroyBotDesktop(string, string) error { return nil }
+func (d *deskStub) DestroyBotDesktop(_ string, botID string) error {
+	d.destroyed = append(d.destroyed, botID)
+	return nil
+}
 
 func TestEnsureBoundProvisionsBotDesktopWhenDeviceEmpty(t *testing.T) {
 	s := store.NewFromDB(testdb.OpenDB(t))

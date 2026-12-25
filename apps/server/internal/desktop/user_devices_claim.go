@@ -237,7 +237,9 @@ func (m *Manager) ClaimUserDevice(userID, token, claimedID string) (UserDeviceRe
 			devices = next
 		}
 	} else if deviceIdx >= 0 {
-		devices[deviceIdx].DeviceID = claimedID
+		if !IsRuntimeComputedID(devices[deviceIdx].DeviceID) {
+			devices[deviceIdx].DeviceID = claimedID
+		}
 		devices[deviceIdx].PendingUninstall = false
 		out = devices[deviceIdx]
 	} else {
@@ -278,15 +280,8 @@ func (m *Manager) ClaimUserDevice(userID, token, claimedID string) (UserDeviceRe
 	}
 	m.userDevices.mu.Unlock()
 
-	if enrollID != "" && enrollID != claimedID {
-		if IsEnrollDeviceID(enrollID) {
-			_ = m.migrateEnrollTerminal(userID, enrollID, claimedID, out.Label)
-		} else if IsRuntimeComputedID(enrollID) {
-			if reg := m.Devices(); reg != nil {
-				reg.Kick(enrollID)
-			}
-			_ = m.DeleteTerminal(userID, enrollID)
-		}
+	if enrollID != "" && enrollID != out.DeviceID && IsEnrollDeviceID(enrollID) {
+		_ = m.migrateEnrollTerminal(userID, enrollID, out.DeviceID, out.Label)
 	}
 	return out, nil
 }

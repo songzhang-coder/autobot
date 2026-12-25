@@ -240,7 +240,37 @@ func (m *Manager) TerminalPlace(userID, terminalID string) (TerminalPlace, error
 		}
 		return place, nil
 	}
-	return TerminalPlace{}, errTerminalNotFound
+	return m.placeFromPlatformDevice(userID, terminalID)
+}
+
+// placeFromPlatformDevice 已绑定的平台云桌面就是一台终端。列表里没有这一行时按设备记录补上。
+func (m *Manager) placeFromPlatformDevice(userID, terminalID string) (TerminalPlace, error) {
+	rec, err := m.GetUserDevice(userID, terminalID)
+	if err != nil || !rec.ManagedByPlatform || rec.DeviceID != terminalID {
+		return TerminalPlace{}, errTerminalNotFound
+	}
+	osName := strings.ToLower(strings.TrimSpace(rec.OSHint))
+	if osName == "" {
+		osName = "linux"
+	}
+	root := GuestWorkspaceRoot
+	_ = m.RememberClientTerminal(DeviceInfo{
+		DeviceID:      terminalID,
+		UserID:        userID,
+		OS:            osName,
+		WorkspaceRoot: root,
+	})
+	if m.devices != nil {
+		if d, ok := m.devices.Get(terminalID); ok && d.UserID == userID {
+			if liveOS := strings.ToLower(strings.TrimSpace(d.OS)); liveOS != "" {
+				osName = liveOS
+			}
+			if liveRoot := strings.TrimSpace(d.WorkspaceRoot); liveRoot != "" {
+				root = liveRoot
+			}
+		}
+	}
+	return TerminalPlace{OS: osName, WorkspaceRoot: root}, nil
 }
 
 // HasTerminalRecord 终端是否仍在用户列表里（不必在线）。

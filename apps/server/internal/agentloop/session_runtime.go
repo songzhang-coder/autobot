@@ -105,11 +105,20 @@ func (s *Session) applySpec(c *runtimeConfig, spec kernel.RuntimeSpec) error {
 	c.skillNames = runtimeSpecSkillNames(spec.Skills)
 	if s.schedulerBot {
 		c.spec.MCP = filterSchedulerBotMCP(c.spec.MCP)
-		c.tools = tools.BotTools()
+		c.tools = append(tools.BotTools(), schedulerDesktopTools(s.desktop)...)
 	} else {
 		c.tools = tools.DefaultTools()
 	}
 	return nil
+}
+
+// schedulerDesktopTools 本尊在绑定桌面上操作画面。设备上报 rc2 时挂 Computer*，上报 cdp 时挂 OpenUrl 与 Browser*。
+func schedulerDesktopTools(desk desktop.Desktop) []tools.Tool {
+	var caps []string
+	if desk != nil {
+		caps = desk.Capabilities()
+	}
+	return tools.FilterRemoteByCaps(tools.RemoteTools(), caps)
 }
 
 // loadSkill 经会话工作空间读取技能。

@@ -251,11 +251,11 @@ func TestRuntimeDeviceIDFromMachineKey(t *testing.T) {
 	}
 }
 
-func TestClaimUserDeviceRewritesRuntimeID(t *testing.T) {
+func TestClaimUserDeviceKeepsFirstID(t *testing.T) {
 	root := t.TempDir()
 	m := NewManager(root)
-	user := "u-rewrite-id"
-	rec, err := m.EnsurePlatformLinuxDevice(user, PlatformFlavorUbuntu)
+	user := "u-keep-id"
+	rec, err := m.EnsureBotPlatformDevice(user, "bot-keep", PlatformFlavorUbuntu)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,7 +264,7 @@ func TestClaimUserDeviceRewritesRuntimeID(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := m.RememberClientTerminal(DeviceInfo{
-		DeviceID: oldID, UserID: user, Hostname: "old", OS: "linux", WorkspaceRoot: "/home/autoai",
+		DeviceID: oldID, UserID: user, Hostname: "old", OS: "linux", WorkspaceRoot: "/workspace",
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -273,14 +273,14 @@ func TestClaimUserDeviceRewritesRuntimeID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bound.DeviceID != newID {
-		t.Fatalf("got %q want %q", bound.DeviceID, newID)
+	if bound.DeviceID != oldID {
+		t.Fatalf("got %q want %q", bound.DeviceID, oldID)
 	}
-	if _, err := m.GetUserDevice(user, oldID); err == nil {
-		t.Fatal("old device id should be gone")
+	if _, err := m.GetUserDevice(user, oldID); err != nil {
+		t.Fatal(err)
 	}
-	if m.HasTerminalRecord(user, oldID) {
-		t.Fatal("old terminal should be removed")
+	if !m.HasTerminalRecord(user, oldID) {
+		t.Fatal("terminal should stay on the first device id")
 	}
 }
 

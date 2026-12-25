@@ -329,6 +329,12 @@ func (m *Module) handleOne(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
+		if m.desktops != nil {
+			if err := m.desktops.DestroyBotDesktop(user, id); err != nil {
+				httpx.Error(w, http.StatusBadRequest, err)
+				return
+			}
+		}
 		sessionID, deleted, err := m.ctx.Store.DeleteBot(r.Context(), user, id)
 		if err != nil {
 			httpx.Error(w, http.StatusInternalServerError, err)
