@@ -271,3 +271,36 @@ func TestListUserChatSessionIDsExcludesBotSessions(t *testing.T) {
 		t.Fatalf("device=%q", device)
 	}
 }
+
+func TestListChatSessionIDsSkipsArchived(t *testing.T) {
+	ctx := context.Background()
+	s := NewFromDB(testdb.OpenDB(t))
+	user := "user-arch-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+	live := "chat-live-" + user
+	archived := "chat-arch-" + user
+	for _, id := range []string{live, archived} {
+		if err := s.MarkSessionTurnRunning(ctx, id, user); err != nil {
+			t.Fatalf("mark %s: %v", id, err)
+		}
+		if err := s.EnsureSessionOverrideEnv(ctx, user, id); err != nil {
+			t.Fatalf("ensure %s: %v", id, err)
+		}
+	}
+	if _, err := s.exec(ctx, `UPDATE sessions SET archived_at = $2 WHERE id = $1`, archived, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatalf("archive: %v", err)
+	}
+	all, err := s.ListChatSessionIDs(ctx, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all) != 1 || all[0] != live {
+		t.Fatalf("all ids=%v, want only %s", all, live)
+	}
+	userIDs, err := s.ListUserChatSessionIDs(ctx, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(userIDs) != 1 || userIDs[0] != live {
+		t.Fatalf("user ids=%v, want only %s", userIDs, live)
+	}
+}
