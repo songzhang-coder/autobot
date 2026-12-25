@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.101] - 2026-12-25
+
+Feature release: merges the 13 commits of the auto-ai round-2 sync (assistant model slots / bot settings, assistant-scoped cloud desktops and workspace preparation, plugin-center partial loading, model-switch cleanup) plus the `pgx/v5` upgrade.
+
+### Features
+
+- **Assistant model slots / bot settings (slice 3)**: `066_bot_llm_slots.sql` migration, `LlmSlot` model, `plugin-v3.schema.json` `llmSlots`, bot JSON slot fields, plugin `syncModel` action, and the assistant settings modal updated to edit main/subtask model slots (kept on autobot's split modal structure; no private `tuitui-proxy` hard-coding).
+- **Assistant-scoped terminals & desktop tickets (slices 5A/5B/5C/5F)**: terminal ownership by assistant (`BotID`, `DeskScope`, `ManagedByPlatform`, `EnsureBotPlatformDevice`, `ClaimUserDevice`); backfill for existing machines (`BackfillBotMachines` / `BackfillDesks` / `AssignLegacyTerminals`); assistant terminal lists and cross-device ownership checks (`tools.BotTools` / `RemoteTools` / `FilterRemoteByCaps`); platform-device fallback; destroy the assistant's desktop before deleting the assistant.
+- **Assistant-scoped cloud desktops (slices 5D-i/ii/iii)**: per-assistant desktop naming/home/state files, create/destroy/migrate/preview hooks, and automatic desktop provisioning when an assistant is created or repaired (`BotDesktopProvisioner`, `createBotWithSlots` flavor).
+- **Assistant-scoped terminal/device APIs (slice 5W)**: plugin-host terminal/device endpoints accept assistant ownership (`?bot=`); bound creation and SSH handling.
+- **"Prepare workspace" page when an assistant has no workspace (slice 5E)**: `HostNoWorkspace.tsx` with model and tests, shown in plugin-host when an assistant has no ready workspace.
+- **Plugin-center partial loading (slice 1)**: contributions are fetched locally; plugin-center list/loading states updated.
+- **Model-switch cleanup (slice 4B)**: switching an assistant's model closes the old backend and settles resident state; test fixture kernel initialization fixed.
+
+### Dependencies
+
+- **`github.com/jackc/pgx/v5` v5.13.0 → v5.14.0** (direct, P106-2); `go mod verify` all modules verified; `go list -m -u all` has no remaining outdated modules.
+
+### Verification
+
+- Go: `gofmt -l` 0 / `go vet ./...` rc=0 / `go test ./... -count=1` 36 ok / 10 no test files / 0 FAIL.
+- Web: `bun test` 745 pass / 9 skip / 0 fail (2,384 expect / 754 tests / 137 files); `bun x tsc --noEmit` rc=0; `bun run build:web` succeeded.
+- `check-version-pins.sh` 17 PASS; `check-docker-config.sh` fail=0; `bash -n scripts/*.sh` 18/0; workflow YAML 5/5; Markdown relative links 54 docs / 0 missing.
+
+### Release & deploy
+
+- annotated tag `v0.2.101` points at the release commit; GitHub Release ships 15 assets (`SHA256SUMS.txt` 12 lines); GHCR multi-arch `v0.2.101` / `0.2.101` / `latest` (linux/amd64 + linux/arm64, no unknown platforms).
+- Deployed to the demo environment (Release binaries + user-level PG, no Docker/sudo): backup, graceful gateway/runtime restart, new marker; `gateway.env` (600) and PG data untouched; verification covers healthz, `/api/runtime/version?os=linux&arch=x64`=0.2.101 without `gatewayVersion`, web index sha, smoke, verify-release-assets 6/0, login cycle, six table counts, and 0 ERROR after the marker.
+
 ## [0.2.100] - 2026-12-25
 
 Documentation and maintenance release: onboarding documentation aligned with the current UI (P105-A), plus the two maintenance commits since v0.2.99 (three Go indirect-module upgrades and the HostBotList split).
