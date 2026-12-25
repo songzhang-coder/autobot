@@ -252,11 +252,21 @@ func startOrReuseContainer(ctx context.Context, userID, flavor, userDir, agentsR
 	return startOrReuseContainerWithURL(ctx, userID, flavor, userDir, agentsRoot, loopbackPort, token, publishHostHint, "", publishPorts)
 }
 
+// deskContainerTarget 算出云桌面的家目录与容器名；scope 空时退到旧的按用户命名。
+func deskContainerTarget(userID, flavor, scope, userDir string) (workDir, name string) {
+	return workspaceDirScoped(userDir, flavor, scope), containerNameScoped(userID, flavor, scope)
+}
+
 // startOrReuseContainerWithURL 同 startOrReuseContainer；runtimeURL 非空时优先使用（Worker 由网关下发）。
 // publishPorts 为该用户已申请的预览口，全部 -p 进容器；令牌与家目录一致且口已覆盖则复用。
 func startOrReuseContainerWithURL(ctx context.Context, userID, flavor, userDir, agentsRoot string, loopbackPort int, token, publishHostHint, runtimeURL string, publishPorts []int) (*runningContainer, error) {
+	return startOrReuseContainerScopedWithURL(ctx, userID, flavor, "", userDir, agentsRoot, loopbackPort, token, publishHostHint, runtimeURL, publishPorts)
+}
+
+// startOrReuseContainerScopedWithURL 同 startOrReuseContainerWithURL；scope 非空时容器名、家目录都带这个助手范围，且不拆旧名容器。
+func startOrReuseContainerScopedWithURL(ctx context.Context, userID, flavor, scope, userDir, agentsRoot string, loopbackPort int, token, publishHostHint, runtimeURL string, publishPorts []int) (*runningContainer, error) {
 	flavor = normalizeFlavor(flavor)
-	workDir := workspaceDir(userDir, flavor)
+	workDir, name := deskContainerTarget(userID, flavor, scope, userDir)
 	if err := prepareWorkspaceVolume(workDir); err != nil {
 		return nil, err
 	}
@@ -268,15 +278,14 @@ func startOrReuseContainerWithURL(ctx context.Context, userID, flavor, userDir, 
 	if err != nil {
 		return nil, err
 	}
-	name := containerNameFor(userID, flavor)
 	token = strings.TrimSpace(token)
 	if token == "" {
 		return nil, fmt.Errorf("runtime token is required")
 	}
 	publishPorts = normalizePublishPorts(publishPorts)
 
-	// 品类拆分前的旧名容器一律拆除，只保留 autoai-desk-{flavor}-{user}。
-	if flavor == desktop.PlatformFlavorUbuntu {
+	// 品类拆分前的旧名容器一律拆除，只保留 autoai-desk-{flavor}-{user}；带助手范围的容器不动旧名。
+	if flavor == desktop.PlatformFlavorUbuntu && strings.TrimSpace(scope) == "" {
 		removeDesktopContainer(ctx, legacyContainerName(userID))
 	}
 

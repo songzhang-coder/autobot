@@ -9,16 +9,20 @@ const LocalNodeID = "local"
 
 // DeskSpec 创建/复用一台云桌容器的参数。
 type DeskSpec struct {
-	Name             string
-	UserID           string
-	Flavor           string
-	WorkDir          string
-	CursorAgent      string
-	Image            string
-	RuntimeURL       string
-	RuntimeToken     string
-	PublishHost      string
-	SitePublishPorts []int // 该用户在本机已申请的预览口；空则不映射看板口
+	Name   string
+	UserID string
+	Flavor string
+	// DeskScope 这台云桌面的助手后缀，容器名、家目录和状态文件都带它；空则是旧的按用户命名的云桌面。
+	DeskScope    string
+	WorkDir      string
+	CursorAgent  string
+	Image        string
+	RuntimeURL   string
+	RuntimeToken string
+	PublishHost  string
+	// SitePublishPort 这个助手在该节点上的看板预览口；拉桌时只把这一口映进它自己的容器。
+	SitePublishPort  int
+	SitePublishPorts []int // 该用户在本机已申请的预览口（旧的按用户桌面用）；空则不映射看板口
 	ChromeCDPPort    int   // 容器内 CDP；0 用默认 17080（不再映射到宿主）
 }
 

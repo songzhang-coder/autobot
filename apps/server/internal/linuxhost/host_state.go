@@ -21,7 +21,12 @@ func (h *Host) readState(userID, flavor string) string {
 }
 
 func (h *Host) readStateFile(userID, flavor string) hostStateFile {
-	raw, err := desktop.ReadStateFile(h.devices.AgentsRoot(), userID, hostStateFileName(flavor))
+	return h.readStateFileScoped(userID, flavor, "")
+}
+
+// readStateFileScoped 读这个助手这一品类的云桌面状态文件。
+func (h *Host) readStateFileScoped(userID, flavor, scope string) hostStateFile {
+	raw, err := desktop.ReadStateFile(h.devices.AgentsRoot(), userID, hostStateFileNameScoped(flavor, scope))
 	if err != nil {
 		return hostStateFile{}
 	}
@@ -39,11 +44,16 @@ func (h *Host) writeState(userID, flavor, deviceID string) error {
 }
 
 func (h *Host) writeStateFile(userID, flavor string, st hostStateFile) error {
+	return h.writeStateFileScoped(userID, flavor, "", st)
+}
+
+// writeStateFileScoped 写这个助手这一品类的云桌面状态文件。
+func (h *Host) writeStateFileScoped(userID, flavor, scope string, st hostStateFile) error {
 	raw, err := json.MarshalIndent(st, "", "  ")
 	if err != nil {
 		return err
 	}
-	return desktop.WriteStateFile(h.devices.AgentsRoot(), userID, hostStateFileName(flavor), raw, 0o600)
+	return desktop.WriteStateFile(h.devices.AgentsRoot(), userID, hostStateFileNameScoped(flavor, scope), raw, 0o600)
 }
 
 // StateOf 导出某用户品类云桌状态（迁移/管理用）。

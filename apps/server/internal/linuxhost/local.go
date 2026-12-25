@@ -63,10 +63,15 @@ func (p *LocalProvisioner) StartOrReuse(ctx context.Context, spec DeskSpec) (*De
 		return nil, fmt.Errorf("workDir required")
 	}
 	flavor := normalizeFlavor(spec.Flavor)
-	userDir := userDirFromWorkDir(spec.WorkDir, flavor)
+	scope := strings.TrimSpace(spec.DeskScope)
+	userDir := userDirFromWorkDirScoped(spec.WorkDir, flavor, scope)
 	publishHost := firstNonEmpty(spec.PublishHost, p.PublishHost())
 	runtimeURL := strings.TrimSpace(spec.RuntimeURL)
-	rc, err := startOrReuseContainerWithURL(ctx, spec.UserID, flavor, userDir, p.agentsRoot, p.loopbackPort, spec.RuntimeToken, publishHost, runtimeURL, spec.SitePublishPorts)
+	ports := spec.SitePublishPorts
+	if len(ports) == 0 && spec.SitePublishPort > 0 {
+		ports = []int{spec.SitePublishPort}
+	}
+	rc, err := startOrReuseContainerScopedWithURL(ctx, spec.UserID, flavor, scope, userDir, p.agentsRoot, p.loopbackPort, spec.RuntimeToken, publishHost, runtimeURL, ports)
 	if err != nil {
 		return nil, err
 	}
@@ -84,8 +89,12 @@ func (p *LocalProvisioner) StartOrReuse(ctx context.Context, spec DeskSpec) (*De
 }
 
 func userDirFromWorkDir(workDir, flavor string) string {
+	return userDirFromWorkDirScoped(workDir, flavor, "")
+}
+
+func userDirFromWorkDirScoped(workDir, flavor, scope string) string {
 	workDir = filepath.Clean(workDir)
-	suffix := string(filepath.Separator) + "desk-" + normalizeFlavor(flavor)
+	suffix := string(filepath.Separator) + deskDirBase(flavor, scope)
 	if strings.HasSuffix(workDir, suffix) {
 		return strings.TrimSuffix(workDir, suffix)
 	}
