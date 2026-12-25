@@ -167,7 +167,31 @@ export function fetchLocal(scope?: BotScope): Promise<PluginRow[]> {
   return promise
 }
 
-async function fetchLocalGit(fetchMode: string, scope?: BotScope): Promise<GitItem[]> {
+/** 把已装插件收成列表行；工作区 git 状态稍后由 applyLocalGit 补上。 */
+function installedRow(item: InstalledItem): PluginRow {
+  return {
+    id: item.name,
+    name: item.name,
+    displayName: item.displayName || item.name,
+    description: item.description || '',
+    iconUrl: item.iconUrl || '',
+    installed: true,
+    version: item.version || '',
+    projectId: 0,
+    dirty: false,
+    ahead: 0,
+    updateAvailable: !!item.updateAvailable,
+    unavailable: item.error || '',
+  }
+}
+
+/** 本地列表先出已装插件卡片，不等工作区 git 状态。 */
+export async function fetchInstalledRows(scope?: BotScope): Promise<PluginRow[]> {
+  const items = await fetchInstalled(scope)
+  return items.map(installedRow)
+}
+
+async function fetchLocalGitWithMode(fetchMode: string, scope?: BotScope): Promise<GitItem[]> {
   try {
     const { items } = await parseApiList<GitItem>(
       await fetch(apiUrl(`/api/plugins/local?fetch=${encodeURIComponent(fetchMode)}`, scope), {
@@ -181,26 +205,26 @@ async function fetchLocalGit(fetchMode: string, scope?: BotScope): Promise<GitIt
   }
 }
 
-async function loadLocal(fetchMode: string | undefined | null, scope?: BotScope): Promise<PluginRow[]> {
-  const [items, git] = await Promise.all([
-    fetchInstalled(scope),
-    fetchMode === null ? Promise.resolve<GitItem[]>([]) : fetchLocalGit(fetchMode || '', scope),
-  ])
+/** 工作区各插件克隆的 dirty / ahead；打开列表时不 fetch 远端。 */
+export async function fetchLocalGit(scope?: BotScope): Promise<GitItem[]> {
+  return fetchLocalGitWithMode('0', scope)
+}
+
+/** 把 git 状态写回已装列表行，供「已修改 / 待合并」徽标和提交按钮使用。 */
+export function applyLocalGit(rows: PluginRow[], git: GitItem[]): PluginRow[] {
   const status = new Map(git.map((g) => [g.name, g]))
-  return items.map((item) => ({
-    id: item.name,
-    name: item.name,
-    displayName: item.displayName || item.name,
-    description: item.description || '',
-    iconUrl: item.iconUrl || '',
-    installed: true,
-    version: item.version || '',
-    projectId: 0,
-    dirty: !!status.get(item.name)?.dirty,
-    ahead: status.get(item.name)?.ahead || 0,
-    updateAvailable: !!item.updateAvailable,
-    unavailable: item.error || '',
+  return rows.map((row) => ({
+    ...row,
+    dirty: !!status.get(row.name)?.dirty,
+    ahead: status.get(row.name)?.ahead || 0,
   }))
+}
+
+async function loadLocal(fetchMode: string | undefined | null, scope?: BotScope): Promise<PluginRow[]> {
+  const rows = await fetchInstalledRows(scope)
+  if (fetchMode === null) return rows
+  const git = await fetchLocalGitWithMode(fetchMode || '0', scope)
+  return applyLocalGit(rows, git)
 }
 
 type StoreItem = {

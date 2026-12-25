@@ -1,8 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  applyLocalGit,
   archivePlugin,
+  fetchInstalledRows,
   fetchIsMaintainer,
-  fetchLocal,
+  fetchLocalGit,
   fetchMe,
   fetchMergeRequestPage,
   fetchSettingsContributions,
@@ -69,6 +71,7 @@ function BotPluginSectionsBody({
   const confirm = useConfirm()
   const [contributions, setContributions] = useState<SettingsContribution[]>([])
   const [localRows, setLocalRows] = useState<PluginRow[]>([])
+  const [localReady, setLocalReady] = useState(false)
   const [storeRows, setStoreRows] = useState<PluginRow[]>([])
   const [mrs, setMrs] = useState<MergeRequestItem[]>([])
   const [maintainer, setMaintainer] = useState(false)
@@ -76,39 +79,110 @@ function BotPluginSectionsBody({
   const [error, setError] = useState('')
   const [storeUnavailable, setStoreUnavailable] = useState(false)
   const [delistId, setDelistId] = useState('')
+  const reloadSeq = useRef(0)
 
   const scope = useMemo<BotScope>(() => ({ botId, terminal: terminal || undefined }), [botId, terminal])
 
-  const reload = useCallback(async () => {
-    try {
-      // 商店、合并请求依赖 GITLAB_*；未配置时它们失败，不应连带丢掉设置贡献与本地插件。
-      const [settings, local, store, requests, me, canMaintain] = await Promise.allSettled([
-        fetchSettingsContributions(scope),
-        fetchLocal(scope),
-        fetchStorePage('', 1, scope),
-        fetchMergeRequestPage('', 1),
-        fetchMe().catch(() => ({ username: '', gitlabUrl: '', group: '', dir: '' })),
-        fetchIsMaintainer(),
-      ])
-      setContributions(settings.status === 'fulfilled' ? settings.value : [])
-      setLocalRows(local.status === 'fulfilled' ? local.value : [])
-      setStoreRows(store.status === 'fulfilled' ? store.value.items : [])
-      const mrsPage = requests.status === 'fulfilled' ? requests.value : { items: [], total: 0 }
-      setMrs(mrsPage.items)
-      onPending(mrsPage.total || mrsPage.items.length)
-      setUsername(me.status === 'fulfilled' ? me.value.username || '' : '')
-      setMaintainer(canMaintain.status === 'fulfilled' ? canMaintain.value : false)
-      const failed = [settings, local, store, requests].find((r) => r.status === 'rejected')
-      setError(
-        failed && failed.status === 'rejected'
-          ? pluginSectionFailureText('load', failed.reason)
-          : '',
-      )
-      setStoreUnavailable(store.status === 'rejected' || requests.status === 'rejected')
-    } catch (err) {
-      setError(pluginSectionFailureText('load', err))
+  /** 待合并数量只服务页签角标，打开设置时后台取一次。 */
+  useEffect(() => {
+    let cancelled = false
+    void fetchMergeRequestPage('', 1)
+      .then((requests) => {
+        if (!cancelled) onPending(requests.total || requests.items.length)
+      })
+      .catch(() => {
+        /* GitLab 未配置时角标取不到，不影响当前页签内容 */
+      })
+    return () => {
+      cancelled = true
     }
-  }, [onPending, scope])
+  }, [botId, onPending])
+
+  /** 按当前页签只拉这一页要用的接口。本地先出已装列表，git 状态随后补上。 */
+  const reload = useCallback(async () => {
+    const seq = ++reloadSeq.current
+    const alive = () => seq === reloadSeq.current
+    try {
+      if (pane === 'plugins') {
+        // 商店、合并请求依赖 GITLAB_*；未配置时它们失败，不应连带丢掉设置贡献与本地插件。
+        const [settings, store, requests, canMaintain] = await Promise.allSettled([
+          fetchSettingsContributions(scope),
+          fetchStorePage('', 1, scope),
+          fetchMergeRequestPage('', 1),
+          fetchIsMaintainer(),
+        ])
+        if (!alive()) return
+        setContributions(settings.status === 'fulfilled' ? settings.value : [])
+        setStoreRows(store.status === 'fulfilled' ? store.value.items : [])
+        const mrsPage = requests.status === 'fulfilled' ? requests.value : { items: [], total: 0 }
+        setMrs(mrsPage.items)
+        onPending(mrsPage.total || mrsPage.items.length)
+        setMaintainer(canMaintain.status === 'fulfilled' ? canMaintain.value : false)
+        const failed = [settings, store, requests].find((r) => r.status === 'rejected')
+        setError(
+          failed && failed.status === 'rejected'
+            ? pluginSectionFailureText('load', failed.reason)
+            : '',
+        )
+        setStoreUnavailable(store.status === 'rejected' || requests.status === 'rejected')
+      }
+      if (pane === 'installed') {
+        const [settings, rows] = await Promise.all([
+          fetchSettingsContributions(scope),
+          fetchInstalledRows(scope),
+        ])
+        if (!alive()) return
+        setContributions(settings)
+        setLocalRows(rows)
+        setLocalReady(true)
+        setError('')
+        setStoreUnavailable(false)
+        const git = await fetchLocalGit(scope)
+        if (!alive()) return
+        setLocalRows(applyLocalGit(rows, git))
+      }
+      if (pane === 'store') {
+        const [store, canMaintain] = await Promise.allSettled([
+          fetchStorePage('', 1, scope),
+          fetchIsMaintainer(),
+        ])
+        if (!alive()) return
+        setStoreRows(store.status === 'fulfilled' ? store.value.items : [])
+        setMaintainer(canMaintain.status === 'fulfilled' ? canMaintain.value : false)
+        setError(
+          store.status === 'rejected' ? pluginSectionFailureText('load', store.reason) : '',
+        )
+      }
+      if (pane === 'mrs') {
+        const [requests, me, canMaintain] = await Promise.allSettled([
+          fetchMergeRequestPage('', 1),
+          fetchMe().catch(() => ({ username: '', gitlabUrl: '', group: '', dir: '' })),
+          fetchIsMaintainer(),
+        ])
+        if (!alive()) return
+        const mrsPage = requests.status === 'fulfilled' ? requests.value : { items: [], total: 0 }
+        setMrs(mrsPage.items)
+        onPending(mrsPage.total || mrsPage.items.length)
+        setUsername(me.status === 'fulfilled' ? me.value.username || '' : '')
+        setMaintainer(canMaintain.status === 'fulfilled' ? canMaintain.value : false)
+        setError(
+          requests.status === 'rejected'
+            ? pluginSectionFailureText('load', requests.reason)
+            : '',
+        )
+      }
+      if (pane === 'bot') {
+        setError('')
+      }
+    } catch (err) {
+      if (alive()) setError(pluginSectionFailureText('load', err))
+    }
+  }, [onPending, pane, scope])
+
+  useEffect(() => {
+    setLocalRows([])
+    setLocalReady(false)
+  }, [botId])
 
   useEffect(() => {
     void reload()
@@ -201,6 +275,7 @@ function BotPluginSectionsBody({
           scope={scope}
           query={query}
           rows={localRows}
+          ready={localReady}
           busyId={busyId}
           configurable={configurable}
           onAction={(action, row) => void run(action, row)}

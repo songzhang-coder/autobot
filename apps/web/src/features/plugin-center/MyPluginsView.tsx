@@ -58,6 +58,8 @@ type MyPluginsViewProps = {
   query: string
   /** 本地插件目录（含 git 状态）。 */
   rows: PluginRow[]
+  /** 已装列表已经返回；未返回前不显示空态。 */
+  ready: boolean
   busyId: string
   /** 有设置项的插件名，卡片据此显示「设置」入口。 */
   configurable: Set<string>
@@ -71,7 +73,7 @@ type MyPluginsViewProps = {
  * 「本地」：autoai-plugins/ 下的插件目录，每个都是 GitLab 仓库的克隆，Agent 从这里加载。
  * 编辑即改目录里的文件；有改动时提交合并请求（git commit + push）；main 有新提交时更新（git pull）；删除即删目录。
  */
-export function MyPluginsView({ scope, query, rows, busyId, configurable, onAction, onOpen, onChanged }: MyPluginsViewProps) {
+export function MyPluginsView({ scope, query, rows, ready, busyId, configurable, onAction, onOpen, onChanged }: MyPluginsViewProps) {
   const confirm = useConfirm()
   const [submitting, setSubmitting] = useState('')
 
@@ -118,7 +120,7 @@ export function MyPluginsView({ scope, query, rows, busyId, configurable, onActi
 
   return (
     <section className="pc-mine">
-      {!visibleRows.length ? (
+      {ready && !visibleRows.length ? (
         <p className="pc-empty">{rows.length ? '无匹配插件' : '还没有插件，可从商店安装'}</p>
       ) : null}
       {visibleRows.map((row) => (
