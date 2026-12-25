@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { BotListItem } from './botListApi'
 import { mainBotForSession } from './autoAIHostAppModel'
+import { scanHooksAfterEarlyReturn } from './hostHooksOrder'
 
 // P107（P106-3）：AutoAIHostApp 拆分时的两条回归守卫。
 // 1) 主会话 → 助手 的查找改为纯函数（供 `if (!loggedIn) return` 之后调用）。
@@ -25,11 +26,13 @@ describe('mainBotForSession', () => {
 })
 
 describe('AutoAIHostApp hooks 顺序守卫', () => {
+  // P108-2：扫描逻辑泛化到 hostHooksOrder.ts（覆盖 plugin-host 与 shared/ui 全部组件），
+  // 这里保留对 AutoAIHostApp 的定向断言；旧实现只截取 `if (!loggedIn) {` 之后的文本找 hook。
   it('`if (!loggedIn)` 早期 return 之后不再调用 React hooks', () => {
+    const result = scanHooksAfterEarlyReturn(APP)
+    expect(result.components).toContain('AutoAIHostApp')
+    expect(result.violations).toEqual([])
     const early = APP.indexOf('if (!loggedIn) {')
     expect(early).toBeGreaterThan(0)
-    const tail = APP.slice(early)
-    const hookCalls = tail.match(/\buse[A-Z][A-Za-z0-9]*\s*(?:<[^>]*>)?\s*\(/g) || []
-    expect(hookCalls).toEqual([])
   })
 })
