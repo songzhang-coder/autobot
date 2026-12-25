@@ -28,6 +28,12 @@
 
 ![autobot 工作台](docs/images/workbench-empty.png)
 
+**3 步跑起来**
+
+1. 拿代码：`git clone https://github.com/songzhang-coder/autobot.git && cd autobot`
+2. 起服务（任选其一）：`./scripts/quickstart.sh`（一键脚本，步骤见 [5 分钟上手](docs/quickstart.md)）；或 `docker compose -f docker-compose.ghcr.yml up -d` 直接拉预构建镜像（见 [§4.6](docs/self-hosting.md#46-用预构建镜像部署ghcr)）；或到 [GitHub Releases](https://github.com/songzhang-coder/autobot/releases) 下载预编译的 server / web / runtime 与 `SHA256SUMS.txt` 手工部署（见 [quickstart 方式 D](docs/quickstart.md)）。
+3. 打开终端打印的地址，按 [5 分钟上手](docs/quickstart.md) 登录 → 添加本机 → 新建助手 → 发第一条消息。
+
 **30 秒了解 autobot**
 
 - **常驻 bot 的运行底座**：Web 工作台 + Go 网关 + Rust 无头 runtime，`./scripts/quickstart.sh` 或 Docker 一条命令跑起来；bot 的会话、通道绑定与唤醒记录都在网关与 PostgreSQL 里（架构见 [docs/architecture.md](docs/architecture.md)）。

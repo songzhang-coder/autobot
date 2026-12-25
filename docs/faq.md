@@ -42,10 +42,10 @@ A：401/403 先核对部署配置的 `LLM_API_KEY` / `LLM_BASE_URL` 与模型权
 ### 3. 添加本机与 runtime
 
 **Q：为什么新建助手必须选「工作环境」？**
-A：助手通过 runtime 在工作环境里执行命令、读写文件。没有在线 runtime 时工作台会提示先「添加本机」。点击引导卡片第 2 步的「添加本机」，或在空的「设备」列表里生成安装命令即可。
+A：助手通过 runtime 在工作环境里执行命令、读写文件。创建助手时如果还没有可用工作环境，设置弹窗的「工作环境」分区会提示「还没有可用的工作环境」，并给出「添加本机」按钮（启用云桌面时还有「新建 Ubuntu 云桌面」）：点「添加本机」会按 Windows / macOS / Linux 列好安装命令，复制到目标机执行即可。
 
 **Q：生成的安装命令里带 `--no-restart`，是什么意思？**
-A：它会避免安装脚本停止本机已有、且由其它配置管理的 runtime / 服务。**特别注意**：在已经承载 AutoAI 云桌面或其它 runtime 的机器上，直接执行脚本可能停掉自己的 runtime 导致远程会话断开；请优先使用 `--no-restart`，或把 runtime 安装到独立环境。命令里的 token 相当于设备票据，**不要贴到公开聊天/工单里**，泄露后请重新生成。
+A：它会避免安装脚本停止本机已有、且由其它配置管理的 runtime / 服务。**特别注意**：在已经承载 autobot 云桌面或其它 runtime 的机器上，直接执行脚本可能停掉自己的 runtime 导致远程会话断开；请优先使用 `--no-restart`，或把 runtime 安装到独立环境。命令里的 token 相当于设备票据，**不要贴到公开聊天/工单里**，泄露后请重新生成。
 
 **Q：不想跑安装脚本，能手动起 runtime 吗？**
 A：可以。准备好配置 JSON（包含 `url`、`token`、`workspaceRoot`），以环境变量 `AUTOAI_CONFIG=/path/to/config.json` 直接启动 runtime 二进制即可连上网关。本仓库的隔离端到端测试就是这样启动的。
@@ -54,7 +54,7 @@ A：可以。准备好配置 JSON（包含 `url`、`token`、`workspaceRoot`）�
 A：源码构建在仓库根执行 `bun run build:runtime`（需要 Rust 工具链与 ALSA 开发包），产物输出到 `.ws-agents/runtime-artifacts/`（`autoai-runtime-<os>-<arch>` 与同名 `.json` 清单）；网关通过 `WS_AGENTS_ROOT` / `AUTOAI_RUNTIME_ARTIFACTS` 找到它。也可以从 GitHub Releases 下载对应版本制品。
 
 **Q：「添加本机」后一直显示离线 / 如何确认设备已上线？**
-A：生成安装命令后，引导卡片会自动轮询 `GET /api/runtime/terminals`（每 3 秒一次，最长 5 分钟，只读检测），发现任意终端 `online:true` 后会显示绿色提示「已检测到设备上线」，主按钮变为「去新建助手」；也可以随时「停止检测」或直接点「我已执行，去新建助手」。若长时间未上线：确认命令已在**目标机器**完整执行（不是本机终端复制了一半）；看目标机 runtime 日志是否能连到网关（`/ws/device`）；检查防火墙/代理出站；确认设备票据未过期（过期请重新点「添加本机」生成新命令）；同一台机器已运行其它 AutoAI runtime 时，安装命令请保留 `--no-restart`，避免抢占或停掉既有进程。也可以在「工作环境/远控」列表手动点刷新查看 `online` 状态。
+A：点「添加本机」后，弹窗会按 Windows / macOS / Linux 分别列出安装命令（每行带「复制」按钮），把命令复制到**目标机器**完整执行，等 runtime 连上网关后回到弹窗点「刷新」，在线设备就会出现在工作环境下拉框里。弹窗本身不做自动倒计时检测；页面后台的工作环境就绪检查仍会定时轮询 `GET /api/runtime/terminals`（每 5 秒一次；新用户后台创建云桌面期间每 2 秒一次）。若长时间未上线：确认命令已在**目标机器**完整执行（不是本机终端复制了一半）；看目标机 runtime 日志是否能连到网关（`/ws/device`）；检查防火墙/代理出站；确认设备票据未过期（过期请重新点「添加本机」生成新命令）；同一台机器已运行其它 autobot runtime 时，安装命令请保留 `--no-restart`，避免抢占或停掉既有进程。也可以在「工作环境/远控」列表手动点刷新查看 `online` 状态。
 
 **Q：Release 里的几个文件分别下哪个、放哪里？**
 A：下载 `autobot-server-linux-x64`、`autobot-web-<version>.tar.gz`、`autoai-runtime-linux-x64`（建议连同 `autoai-runtime-linux-x64.json` 清单）与 `SHA256SUMS.txt`。先在同目录执行 `sha256sum -c SHA256SUMS.txt` 校验；然后 server 重命名为 `dist/server/agent-go` 并 `chmod +x`，web 解包到 `dist/web/`，runtime 二进制与同名 `.json` 一起放到 `.ws-agents/runtime-artifacts/`。完整命令见 [quickstart.md](quickstart.md) 方式 D 与 [self-hosting.md](self-hosting.md#45-从-github-release-下载预编译产物可选)。
@@ -135,10 +135,10 @@ A: For 401/403 check `LLM_API_KEY` / `LLM_BASE_URL` and model permissions in you
 ### 3. Adding a machine and the runtime
 
 **Q: Why does creating an assistant require a workspace?**
-A: Assistants execute commands and edit files through the runtime inside a workspace. Without an online runtime the workbench asks you to add your machine first (step 2 of the onboarding card).
+A: Assistants execute commands and edit files through the runtime inside a workspace. When you create an assistant and no workspace is available yet, the "Workspace" section of the settings dialog says "No workspace available yet" and offers an "Add this machine" button (plus "New Ubuntu cloud desktop" when cloud desktops are enabled): clicking "Add this machine" lists install commands for each platform to copy and run on the target machine.
 
 **Q: What does `--no-restart` in the install command do?**
-A: It prevents the installer from stopping existing runtime/service processes managed by another config. **Important:** on a machine that already hosts an AutoAI workspace/runtime, running the installer without care may stop your own runtime and drop your remote session. Prefer `--no-restart` or a dedicated environment. The token in the command is a device ticket — **do not paste it into public chats or tickets**; regenerate it if leaked.
+A: It prevents the installer from stopping existing runtime/service processes managed by another config. **Important:** on a machine that already hosts an autobot workspace/runtime, running the installer without care may stop your own runtime and drop your remote session. Prefer `--no-restart` or a dedicated environment. The token in the command is a device ticket — **do not paste it into public chats or tickets**; regenerate it if leaked.
 
 **Q: Can I start the runtime manually instead of running the installer?**
 A: Yes. Write a JSON config with `url`, `token`, and `workspaceRoot`, then launch the runtime binary with `AUTOAI_CONFIG=/path/to/config.json`. Our isolated end-to-end test starts it exactly this way.
@@ -147,7 +147,7 @@ A: Yes. Write a JSON config with `url`, `token`, and `workspaceRoot`, then launc
 A: Run `bun run build:runtime` at the repo root (requires a Rust toolchain and ALSA dev packages). It writes `autoai-runtime-<os>-<arch>` plus a matching `.json` manifest under `.ws-agents/runtime-artifacts/`, which the gateway locates via `WS_AGENTS_ROOT` / `AUTOAI_RUNTIME_ARTIFACTS`. You can also download artifacts from GitHub Releases.
 
 **Q: After clicking "Add this machine", the device stays offline — how do I confirm it came online?**
-A: After generating the install command, the onboarding card automatically polls `GET /api/runtime/terminals` every 3 seconds for up to 5 minutes (read-only). When any terminal reports `online:true`, it shows a green "device detected online" notice and the primary button switches to "Create assistant". You can also click "Stop checking" or "I've run it, create assistant" at any time. If it never comes online: make sure the command actually ran to completion **on the target machine**; check the runtime log there for a successful connection to `/ws/device`; verify outbound firewall/proxy rules; regenerate the command if the device ticket expired; and keep `--no-restart` when another AutoAI runtime already runs on that machine. You can also refresh the workspace/remote list to inspect the `online` flag manually.
+A: After clicking "Add this machine", the dialog lists install commands for Windows, macOS and Linux (each with a copy button); run the command to completion **on the target machine**, then come back and click "Refresh": once the runtime connects to the gateway, the workspace dropdown lists the online device so you can select it. The dialog does not run a countdown check itself; the page still polls `GET /api/runtime/terminals` in the background (every 5 seconds, or every 2 seconds while a new user's cloud desktop is being seeded). If it never comes online: make sure the command actually ran to completion **on the target machine** (not half-copied into a local terminal); check the runtime log there for a successful connection to `/ws/device`; verify outbound firewall/proxy rules; regenerate the command if the device ticket expired; and keep `--no-restart` when another autobot runtime already runs on that machine. You can also refresh the workspace/remote list to inspect the `online` flag manually.
 
 **Q: Which files in a Release should I download, and where do they go?**
 A: Download `autobot-server-linux-x64`, `autobot-web-<version>.tar.gz`, `autoai-runtime-linux-x64` (plus the `autoai-runtime-linux-x64.json` manifest) and `SHA256SUMS.txt`. Verify first with `sha256sum -c SHA256SUMS.txt`; then rename the server to `dist/server/agent-go` and `chmod +x`, extract web into `dist/web/`, and place the runtime binary together with its `.json` manifest in `.ws-agents/runtime-artifacts/`. Full commands are in Option D of [quickstart.en.md](quickstart.en.md) and in [self-hosting.en.md](self-hosting.en.md#45-downloading-prebuilt-artifacts-from-github-releases-optional).

@@ -386,7 +386,7 @@ tar -czf "/var/backups/autobot/dist-$(date +%F).tar.gz" -C /opt/autobot dist
 - **`WS_LOCAL_LOGIN=1` 只用于本机体验**：任何能访问端口的人都能以本地用户进入；生产请关闭并使用 Google/OIDC 或反代认证。
 - **密钥只放 env 文件**：`chmod 600`，不要进入仓库、命令行参数、日志或 Issue；`AUTOBOT_SECRET_KEY(_VERSION)` 与数据库分开备份。
 - **日志不落密钥**：网关默认不回显模型 Key（接口只返回 `hasApiKey` 等布尔值）；排查时也不要 `cat` 或分享 `gateway.env`。
-- **设备票据保密**：添加本机生成的一次性安装命令包含设备令牌，泄露后请重新生成；在已运行 AutoAI runtime 的机器上安装时保留 `--no-restart`，避免停掉自身 runtime。
+- **设备票据保密**：添加本机生成的一次性安装命令包含设备令牌，泄露后请重新生成；在已运行 autobot runtime 的机器上安装时保留 `--no-restart`，避免停掉自身 runtime。
 - **网络暴露面最小化**：PostgreSQL 仅监听 `127.0.0.1`；网关监听 `127.0.0.1` 由 Nginx 终止 TLS；只开放 80/443。
 - **定期巡检**：`scripts/smoke.sh` + 查看 `journalctl -u autobot-gateway` 的 ERROR 行 + 检查备份可恢复性。
 
