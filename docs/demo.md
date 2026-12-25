@@ -106,21 +106,26 @@ WebSocket 入口为 `/ws?channel=web&userId=<用户>&sessionId=<会话>`。发�
 
 ## 6. 截图
 
-以下截图来自本机**隔离部署**的真实界面（独立端口与独立 PostgreSQL 数据目录，`WS_LOCAL_LOGIN=1`，没有助手与可用工作环境时的空状态；**未展示 AI 对话**；2026-12-25 在本地隔离实例上用当前 main 代码（v0.2.102）重拍）：
+以下截图来自本机**隔离部署**的真实界面（独立端口与独立 PostgreSQL 数据目录，`WS_LOCAL_LOGIN=1`，没有助手与可用工作环境时的空状态；**未展示 AI 对话**；添加本机截图里的一次性安装令牌已打码为 `token=<redacted>`；2026-12-25 在本地隔离实例上用当前 main 代码（v0.2.102）重拍）：
 
-| 登录页 | 工作台空状态 | 新建助手弹窗 |
-|---|---|---|
-| ![登录页](images/login.png) | ![工作台空状态](images/workbench-empty.png) | ![新建助手](images/new-assistant.png) |
+| 登录页 | 工作台空状态 |
+|---|---|
+| ![登录页](images/login.png) | ![工作台空状态](images/workbench-empty.png) |
 
-整页截图（登录/工作台/新建助手）为 1440×900 PNG；已检查不包含 token/密钥/内网信息。**已移除会话归档与模型设置（改由部署配置模型）**：v0.2.94 起首登引导卡片与模型设置页已删除，`docs/images/` 中 `onboarding.png`、`model-settings.png`、`model-provider-form.png` 仅作历史留档。
+| 新建助手弹窗 | 添加本机（新建助手 → 工作环境 → 添加本机） |
+|---|---|
+| ![新建助手](images/new-assistant.png) | ![添加本机工作环境](images/add-local-workspace.png) |
+
+整页截图（登录/工作台/新建助手/添加本机）为 1440×900 PNG；已检查不包含 token/密钥/内网信息（添加本机截图中的一次性安装令牌已打码）。**已移除会话归档与模型设置（改由部署配置模型）**：v0.2.94 起首登引导卡片与模型设置页已删除，`docs/images/` 中 `onboarding.png`、`model-settings.png`、`model-provider-form.png` 仅作历史留档。
 
 截图对应的真实界面要素（可用它核对文档是否过期）：
 
 - 登录页：未配置 Google/OIDC 时只有「本地登录」入口，不展示任何账号；
 - 工作台空状态：助手列表与「新建助手」入口（无助手且无可用工作环境时显示「先给助手选工作环境」；历史截图中的三步引导卡片已在 v0.2.94 移除）；
 - 新建助手弹窗：工作环境是**必选**下拉框（无可用设备时显示「必选：选择工作环境」），旁边是「添加本机 / 新建 Ubuntu 云桌面 / 刷新」；
-- 新建助手弹窗里点「添加本机」时先**只读检查 runtime 制品**，显示「已就绪（含版本）」或缺失提示，制品缺失时不会生成安装命令。
+- 新建助手弹窗里点「添加本机」时先**只读检查 runtime 制品**，显示「已就绪（含版本）」或缺失提示，制品缺失时不会生成安装命令；
+- 添加本机（`docs/images/add-local-workspace.png`）：点「添加本机」后在工作环境区域列出 Windows / macOS / Linux 三行安装命令与「复制」按钮，底部提示执行后点「刷新」；截图里的一次性令牌已打码为 `token=<redacted>`，地址为本地回环 `127.0.0.1`。
 
 ## English summary
 
-This demo covers the real, reproducible local flow: `GET /healthz` health check; local development login with `WS_LOCAL_LOGIN=1`; adding a local machine runtime via the install command (`bun run build:runtime`, with installer `--dry-run` / `--no-restart` / `--config` flags); creating a session and exercising the runtime PTY data plane over HTTP; and the `/ws` prompt flow. Screenshots in [docs/images](images/) come from a fresh isolated deployment (gateway on port 8765, its own PostgreSQL data directory, no assistants and no usable workspace device) and show the real login page, empty workbench and new-assistant dialog (the old first-run onboarding card and model settings screenshots are kept as historical archives); session archive and model settings were removed in v0.2.94 and models are configured by deployment config; no AI conversation is shown. Real AI replies require a valid `LLM_API_KEY` / `LLM_AUTH_TOKEN` — without one, model calls stop at upstream HTTP 401, which is a documented limitation rather than a verified success.
+This demo covers the real, reproducible local flow: `GET /healthz` health check; local development login with `WS_LOCAL_LOGIN=1`; adding a local machine runtime via the install command (`bun run build:runtime`, with installer `--dry-run` / `--no-restart` / `--config` flags); creating a session and exercising the runtime PTY data plane over HTTP; and the `/ws` prompt flow. Screenshots in [docs/images](images/) come from a fresh isolated deployment (gateway on port 8765, its own PostgreSQL data directory, no assistants and no usable workspace device) and show the real login page, empty workbench, new-assistant dialog and the add-local-machine workspace section with per-OS install commands (the one-time token is redacted; the old first-run onboarding card and model settings screenshots are kept as historical archives); session archive and model settings were removed in v0.2.94 and models are configured by deployment config; no AI conversation is shown. Real AI replies require a valid `LLM_API_KEY` / `LLM_AUTH_TOKEN` — without one, model calls stop at upstream HTTP 401, which is a documented limitation rather than a verified success.

@@ -145,7 +145,7 @@ An assistant needs a model before it can reply:
 
 The agent needs a machine it can execute on (local or SSH):
 
-![New assistant dialog: the workspace is required; add a local machine or create a cloud desktop](images/new-assistant.png)
+![New assistant dialog after clicking Add local machine: the workspace section lists Windows / macOS / Linux install commands (the one-time token is redacted as token=<redacted>)](images/add-local-workspace.png)
 
 1. On the empty workbench, click **New assistant** and then **Add local machine** in the workspace section of the dialog (with an existing assistant: assistant settings → **Plugin settings** → **Remote control** → **Add environment** → **Add local machine**, or assistant settings → **Workspace**). The dialog first checks the runtime artifact read-only and shows checking / ready (with version) / missing; when missing, run `bun run build:runtime` or download `autoai-runtime-<os>-<arch>` and its `.json` from [GitHub Releases](https://github.com/songzhang-coder/autobot/releases) into the artifacts directory — the install command is generated only after the artifact exists.
 2. Run the install command shown for your OS (Linux / macOS / Windows) **on the target machine**. If that machine already runs a runtime managed by another service, keep `--no-restart` in the command so it is not interrupted.

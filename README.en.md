@@ -49,6 +49,18 @@ autobot is an agent runtime built around a **Go WebSocket gateway** (`agent-go`)
 - **Configurable guardrails**: system prompts and permission policies can be adjusted per deployment.
 - **Two backends**: AgentLoop (built-in tools + skills + remote MCP) and Cursor ACP.
 
+## Model providers
+
+Set the default model with the gateway environment variables `LLM_PROVIDER`, `LLM_MODEL`, `LLM_BASE_URL` and `LLM_API_KEY` (optional `LLM_AUTH_TOKEN`); the per-protocol requirements (`openai` / `anthropic` need a base URL and key, `cursor` needs neither) and the startup validation rules are under **Model** in Configuration notes. When the plugin store is configured, the llm plugin (LLM Switch) can also add providers, which are then picked under "主 bot 模型" (main bot model) in the assistant settings and written to the session's `LLM_*` by the gateway. The model settings page was removed in v0.2.94 — models come from deployment config, not from the UI; [docs/llm-config.md](docs/llm-config.md) and [docs/llm-providers-secrets.md](docs/llm-providers-secrets.md) are historical notes.
+
+When a model call fails, the conversation appends a readable Chinese explanation (no model configured, upstream connection failure, empty output, over-long context, rate limited) while keeping the original reason code for debugging; the same error is not inserted twice.
+
+### Cursor ACP backend
+
+With the `cursor` protocol the Go gateway connects directly to `agent acp`. See [docs/cursor-acp.md](docs/cursor-acp.md) (中文).
+
+---
+
 ## Requirements
 
 - [Bun](https://bun.sh) >= 1.4.5 (build scripts and web frontend)
@@ -57,6 +69,18 @@ autobot is an agent runtime built around a **Go WebSocket gateway** (`agent-go`)
 - On Linux, building the runtime also needs a C compiler, a C++ compiler (`g++`; `openh264-sys2` requires a C++ toolchain), `pkg-config`, and the ALSA development headers (Debian/Ubuntu: `build-essential pkg-config libasound2-dev`), plus `libstdc++-11-dev` (or the matching libstdc++ development package) and `linux-libc-dev`; the binary needs `libasound.so.2` at runtime. A missing dependency causes `cargo build` to exit 101 or fail at link time
 - Running `autoai-runtime` on Linux requires **glibc >= 2.35** (for example Ubuntu 22.04+, Debian 12+, or RHEL 9+); prebuilt Release runtimes are built on Ubuntu 22.04 — 24.04-built binaries require GLIBC_2.38/2.39 and cannot run on 22.04 hosts. Systems such as CentOS 7 (glibc 2.17) are currently not supported. The install script pre-checks glibc before downloading and exits with a clear error instead of downloading the binary
 - PostgreSQL 14+ (migrations run automatically on first start)
+
+### PostgreSQL configuration
+
+The Go gateway uses PostgreSQL as its only persistence backend (two schemas, `agent` + `taskindex`):
+
+```env
+DATABASE_URL=postgres://autoai:change-me@127.0.0.1:5432/autoai?sslmode=disable
+```
+
+The role `autoai` and password `change-me` in the example are placeholders: create that role first, or use an existing one. You can also use the split variables `PG_HOST`, `PG_PORT`, `PG_USER`, `PG_PASSWORD`, `PG_DATABASE`, `PG_SSLMODE`. A database is required; database-backed tests read `TEST_DATABASE_URL` or `DATABASE_URL` (see Testing).
+
+---
 
 ## Clone, build, and run
 
@@ -96,6 +120,16 @@ WS_STATIC_DIR="$PWD/dist/web" WS_AGENTS_ROOT="$PWD/.ws-agents" go -C apps/server
 ```
 
 Build the headless runtime (optional, for local or SSH execution hosts) with `bun run build:runtime`, which produces `apps/runtime/target/release/autoai-runtime` and copies it to `{WS_AGENTS_ROOT}/runtime-artifacts` (or `AUTOAI_RUNTIME_ARTIFACTS`) as `autoai-runtime-<os>-<arch>`.
+
+Build outputs:
+
+| Command | Artifact | Purpose |
+|---|---|---|
+| `bun run build:web` | `dist/web/` | Web workbench |
+| `bun run build:server` | `dist/server/agent-go` | Gateway binary for the host platform |
+| `bun run build:runtime` | `apps/runtime/target/release/autoai-runtime` | Headless runtime (also copied to `AUTOAI_RUNTIME_ARTIFACTS`) |
+
+`build:web` and `build:server` write under `dist/`; `build:runtime` writes to `apps/runtime/target/release/` and copies the binary into the artifacts directory. Put cross-platform runtime binaries in `{WS_AGENTS_ROOT}/runtime-artifacts/` (or `AUTOAI_RUNTIME_ARTIFACTS`) named `autoai-runtime-{os}-{arch}` (`.exe` on Windows, `autoai-runtime-android-arm64` for Android) so the install script can serve them; the gateway reads the web static directory from `WS_STATIC_DIR`, and the config template lives at `apps/server/internal/install/env.example`.
 
 When downloading `autoai-runtime-<os>-<arch>` and its `.json` from a Release instead, verify the binary SHA256 first (expected value is the `sha256` field in the sibling `.json`, matching the copy-paste download+verify command in the "Add local machine" dialog):
 
@@ -170,6 +204,7 @@ The real health endpoint is `GET /healthz`, which returns `{"ok":true,"data":{"m
 | `WS_AGENTS_ROOT` | Agent data directory (defaults to `.ws-agents` under the current directory) |
 | `WS_LOCAL_LOGIN` | `1` enables local token login for development |
 | `GOOGLE_CLIENT_*` / `SSO_OIDC_*` | Login providers, see [env.example](env.example) |
+| `LLM_PROVIDER` / `LLM_MODEL` / `LLM_BASE_URL` / `LLM_API_KEY` | Default model configuration (see Model providers above); the `cursor` protocol needs neither a base URL nor a key |
 
 - **Login:** the default acceptance path uses Google (`GOOGLE_CLIENT_*`, see [docs/google-login.md](docs/google-login.md) (中文)). Enterprise OIDC is optional ([docs/sso-oidc.md](docs/sso-oidc.md) (中文)). Without Google, you can use local login: start the gateway with `WS_LOCAL_LOGIN=1` (the gateway automatically creates/refreshes the `local-dev` development session at startup and logs a local-development-only warning), then open `http://127.0.0.1:8765/`. The login page shows **本地登录（仅本机开发）** (local login, local development only); click it to enter the workbench. You can also open `http://127.0.0.1:8765/api/auth/local/login` directly. While `WS_LOCAL_LOGIN=1` is active, the logged-in workbench shows a dismissible yellow banner reminding you that local-login mode is for local evaluation only and must not be exposed publicly or used in production. For older builds or an explicit refresh, run:
 
@@ -200,6 +235,25 @@ When a model call fails, the conversation appends a readable Chinese explanation
 
 - **Model providers:** set the default model with the gateway environment variables `LLM_PROVIDER`, `LLM_MODEL`, `LLM_BASE_URL`, and `LLM_API_KEY` (optional `LLM_AUTH_TOKEN`); see **Model** above. When the plugin store is configured, the llm plugin (LLM Switch) can also add providers, which are then picked under "主 bot 模型" (main bot model) in the assistant settings.
 
+## Empty-machine acceptance (Google sign-in · no GitLab / no Cursor CLI / no SSO)
+
+This path needs only a PostgreSQL database and a Google OAuth client — no GitLab, no Cursor CLI and no enterprise SSO:
+
+1. In Google Cloud Console create a Web OAuth client with authorized callback `{AUTH_PUBLIC_URL}/api/auth/google/callback`.
+2. `createdb autoai`, `cp env.example .env`, then fill in:
+   - `DATABASE_URL`
+   - `AUTH_PUBLIC_URL` (the origin the browser actually visits, e.g. `https://autoai.example.com` or `http://127.0.0.1:8765`)
+   - `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`
+   - `GOOGLE_REDIRECT_URL` (exactly the callback registered in the Console; optional locally, defaults to `PublicOrigin`)
+   - do **not** set `SSO_OIDC_*` (the login page then offers Google only)
+3. `bun install && bun run build:web && bun run build:server && bun run build:runtime`
+4. `set -a && source .env && set +a && ./dist/server/agent-go`
+5. Open the site → sign in with Google → enter the workbench; `GET /api/auth/providers` should list `google` and no enterprise SSO; `GET /healthz` returns `ok:true`.
+6. With no assistant yet, click **Add local machine** in the New assistant dialog; with an existing assistant, open its settings → **Plugin settings** → **Remote control** → **Add environment** → **Add local machine**, run the install command to start the runtime on that machine, and wait for the device to come online.
+7. Without a Docker daemon, the local-machine runtime registered in step 6 is the work environment new sessions use; before a runtime is registered `POST /api/sessions` returns 400 "工作环境不可用…Docker 不可用…" (workspace unavailable, Docker unavailable).
+
+What is absent on such a machine: no GitLab means no plugin store (the assistant settings "商店" tab only says the plugin store is not configured); no Cursor CLI means only `openai` / `anthropic` AgentLoop sessions work (`cursor` sessions are unavailable); no SSO means the login page shows Google only (or local login when `WS_LOCAL_LOGIN=1` is enabled for local evaluation).
+
 Database-backed tests need `TEST_DATABASE_URL` or `DATABASE_URL`.
 
 ## Testing
@@ -228,11 +282,15 @@ CI workflows live in `.github/workflows/`:
 
 ## Screenshots
 
-Screenshots below are from a real local isolated deployment (its own port and PostgreSQL data directory, `WS_LOCAL_LOGIN=1`, empty state with no assistant/work environment; no AI conversation is shown; re-captured on 2026-12-25 on a local isolated instance running current main code (v0.2.102)):
+Screenshots below are from a real local isolated deployment (its own port and PostgreSQL data directory, `WS_LOCAL_LOGIN=1`, empty state with no assistant/work environment; no AI conversation is shown; the one-time install token in the add-local-machine screenshot is redacted as `token=<redacted>`; re-captured on 2026-12-25 on a local isolated instance running current main code (v0.2.102)):
 
-| Login | Empty workbench | New assistant dialog |
-|---|---|---|
-| ![Login](docs/images/login.png) | ![Empty workbench](docs/images/workbench-empty.png) | ![New assistant](docs/images/new-assistant.png) |
+| Login | Empty workbench |
+|---|---|
+| ![Login](docs/images/login.png) | ![Empty workbench](docs/images/workbench-empty.png) |
+
+| New assistant dialog | Add local machine (New assistant → Workspace → Add local machine, per-OS install commands) |
+|---|---|
+| ![New assistant](docs/images/new-assistant.png) | ![Add local workspace](docs/images/add-local-workspace.png) |
 
 For reproducible local steps and expected outputs see [docs/demo.md](docs/demo.md) (中文); architecture diagrams are in [docs/architecture.md](docs/architecture.md) (中文).
 
@@ -254,6 +312,16 @@ scripts/                   # build scripts (build:web / build:server / build:run
 ```
 
 Most documentation under [docs/](docs/) is written in Chinese, and links marked **(中文)** point to Chinese-only pages — currently only [quickstart](docs/quickstart.en.md) and [self-hosting](docs/self-hosting.en.md) have English versions.
+
+## Tech stack
+
+| | |
+|---|---|
+| **Runtime** | Go gateway binary (distribution) / Bun (web frontend and build scripts) |
+| **Languages** | Go, TypeScript (web frontend) |
+| **Protocols** | WebSocket, remote MCP, Cursor ACP |
+| **UI** | React (web workbench) |
+| **API** | User-configured openai / anthropic / cursor providers |
 
 ## Roadmap
 

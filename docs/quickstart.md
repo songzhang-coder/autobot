@@ -144,7 +144,7 @@ mv autoai-runtime-linux-x64.json .ws-agents/runtime-artifacts/autoai-runtime-lin
 
 Agent 需要一台能执行命令的机器（本机或 SSH 主机）：
 
-![新建助手弹窗：工作环境必选，可添加本机或新建云桌面](images/new-assistant.png)
+![新建助手弹窗点「添加本机」：工作环境区域列出 Windows / macOS / Linux 安装命令（一次性令牌已打码为 token=<redacted>）](images/add-local-workspace.png)
 
 1. 在空工作台点 **「新建助手」**，在弹窗的工作环境区域点 **「添加本机」**（已有助手时：助手设置 →「插件设置」→「远控」→「添加环境」→「添加本机」，或在助手设置 →「工作环境」里添加）。弹窗会先只读检查当前平台的 runtime 制品，显示「正在检查 / 已就绪（含版本）/ 缺失」；缺失时先按提示运行 `bun run build:runtime`，或从 [GitHub Release](https://github.com/songzhang-coder/autobot/releases) 下载 `autoai-runtime-<os>-<arch>` 与同名 `.json` 放到制品目录，制品就绪后才会生成安装命令。
 2. 在**目标机器**上执行页面给出的安装命令（Linux / macOS / Windows 各有对应命令）。若该机器已装有被其它服务管理的 runtime，命令里请保留 `--no-restart`，避免中断既有运行。

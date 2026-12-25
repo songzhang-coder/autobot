@@ -144,11 +144,15 @@ docker compose -f docker-compose.ghcr.yml down   # 加 -v 同时删除数据卷
 
 ## 截图
 
-以下截图来自本机隔离部署的真实界面（独立端口与独立 PostgreSQL 数据目录、`WS_LOCAL_LOGIN=1`，无助手与可用工作环境时的空状态；未展示 AI 对话；2026-12-25 在本地隔离实例上用当前 main 代码（v0.2.102）重拍）：
+以下截图来自本机隔离部署的真实界面（独立端口与独立 PostgreSQL 数据目录、`WS_LOCAL_LOGIN=1`，无助手与可用工作环境时的空状态；未展示 AI 对话；添加本机截图里的一次性安装令牌已打码为 `token=<redacted>`；2026-12-25 在本地隔离实例上用当前 main 代码（v0.2.102）重拍）：
 
-| 登录页 | 工作台空状态 | 新建助手弹窗 |
-|---|---|---|
-| ![登录页](docs/images/login.png) | ![工作台空状态](docs/images/workbench-empty.png) | ![新建助手](docs/images/new-assistant.png) |
+| 登录页 | 工作台空状态 |
+|---|---|
+| ![登录页](docs/images/login.png) | ![工作台空状态](docs/images/workbench-empty.png) |
+
+| 新建助手弹窗 | 添加本机（新建助手 → 工作环境 → 添加本机，各系统安装命令） |
+|---|---|
+| ![新建助手](docs/images/new-assistant.png) | ![添加本机工作环境](docs/images/add-local-workspace.png) |
 
 可复现的本机步骤与预期输出见 [docs/demo.md](docs/demo.md)；组件拓扑与数据流见 [docs/architecture.md](docs/architecture.md)。
 
@@ -297,6 +301,7 @@ WS_STATIC_DIR="$PWD/dist/web" WS_AGENTS_ROOT="$PWD/.ws-agents" go -C apps/server
 | `DATABASE_URL` | PostgreSQL 连接串 |
 | `WS_LOCAL_LOGIN` | `1` 时开放本地 token 登录（联调） |
 | `GOOGLE_CLIENT_*` / `SSO_OIDC_*` | 见 [env.example](env.example) |
+| `LLM_PROVIDER` / `LLM_MODEL` / `LLM_BASE_URL` / `LLM_API_KEY` | 默认模型配置（见[模型提供商](#模型提供商)）；`cursor` 协议不需要 base_url 与 key |
 
 ### 空机验收（Google 登录 · 无 GitLab / 无 Cursor CLI / 不配 SSO）
 
