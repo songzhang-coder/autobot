@@ -11,6 +11,7 @@ import (
 	"autoai/agent/internal/agentloop"
 	"autoai/agent/internal/bots"
 	"autoai/agent/internal/common/app"
+	"autoai/agent/internal/common/store"
 	"autoai/agent/internal/desktop"
 	"autoai/agent/internal/kernel"
 	"autoai/agent/internal/runner"
@@ -136,11 +137,22 @@ func (m *Manager) EnsureBotServe(ctx context.Context, userID, sessionID string) 
 	}
 	loop, ok := be.(*agentLoopBackend)
 	if !ok || loop == nil || loop.sess == nil {
-		// 会话 env 未写明协议时才会走到这里；写回 cursor，下次 eligible 直接否。
+		// 本尊选了 openai/anthropic 时不把协议盖成 cursor；仅会话里确实没写明模型时才落库 cursor。
 		if be.Protocol() == backendProtocolCursor {
-			_ = m.store.UpsertSessionOverrideEnv(ctx, userID, sessionID, map[string]string{
-				kernel.KeyModelProtocol: "cursor",
-			})
+			env, envErr := m.sessionOverrideEnv(ctx, userID, sessionID)
+			if envErr == nil {
+				proto := strings.ToLower(strings.TrimSpace(env[kernel.KeyModelProtocol]))
+				pid := strings.TrimSpace(env[kernel.KeyModelProviderID])
+				if proto != "" && proto != "cursor" {
+					be.Close("bot_serve_not_loop")
+					return errBotServeLegacy
+				}
+				if proto == "" && pid == "" {
+					_ = m.store.UpsertSessionOverrideEnv(ctx, userID, sessionID, map[string]string{
+						kernel.KeyModelProtocol: "cursor",
+					})
+				}
+			}
 		}
 		be.Close("bot_serve_not_loop")
 		return errBotServeLegacy
@@ -172,8 +184,10 @@ func (m *Manager) EnsureBotServe(ctx context.Context, userID, sessionID string) 
 var errBotServeLegacy = errors.New("bot serve not used for this session")
 
 // coldOpenBotLoop 本尊只在第一次（或重启后）走完整加载。
+// 加载期间状态行显示进度，结束时收回 idle 让显示归空；加载不是一轮对话、不占回合门闩，判忙只看门闩不看状态行。
 func (m *Manager) coldOpenBotLoop(ctx context.Context, userID, sessionID string) (sessionBackend, kernel.Bundle, error) {
 	m.pushQueryProgress(sessionID, userID, "loading_context", "加载会话")
+	defer m.pushQueryProgress(sessionID, userID, "idle")
 	ctx = m.withTurnProgress(ctx, sessionID, userID)
 	if _, err := m.AttachSession(ctx, app.SessionAttachRequest{UserID: userID, SessionID: sessionID, Mode: app.SessionAttachHeadless}); err != nil {
 		return nil, kernel.Bundle{}, err
@@ -307,6 +321,10 @@ func (m *Manager) refreshBotServeRuntime(ctx context.Context, userID, sessionID 
 		return err
 	}
 	spec = m.prepareRuntimeSpec(ctx, userID, sessionID, spec)
+	// Cursor/Realtime 不进 agentloop Transport；等下一轮 openBackend 按协议换后端。
+	if spec.Model.Protocol == "cursor" || kernel.IsRealtimeModelProtocol(spec.Model.Protocol) {
+		return nil
+	}
 	return loop.sess.ApplyRuntimeSnapshot(ctx, runner.RuntimeConfigSnapshot{Spec: spec})
 }
 
@@ -356,6 +374,9 @@ func (m *Manager) botNextPark(ctx context.Context, userID, sessionID string) (ti
 	}
 	b, err := m.store.GetBotBySession(ctx, userID, sessionID)
 	if err != nil {
+		return time.Time{}, ""
+	}
+	if b.Status == store.BotStatusPaused {
 		return time.Time{}, ""
 	}
 	raw := strings.TrimSpace(b.NextWakeAt)

@@ -44,11 +44,55 @@ func (m *Manager) SyncBotRuntime(ctx context.Context, user, botID string) {
 	m.kickBotRuntimeSync(user, bot.SessionID, true, nil)
 }
 
-// kickBotRuntimeSync 常驻 loop 还在时安排一次刷新。没有 loop 时冷启动会读到已落库的设置。
+// closeSessionBackendIfModelMismatch 设置页改模型后关掉仍按旧协议占着会话的后端（例如 Cursor ACP）。
+func (m *Manager) closeSessionBackendIfModelMismatch(ctx context.Context, userID, sessionID string) {
+	if m == nil || m.kernel == nil || m.store == nil {
+		return
+	}
+	sessionID = NormalizeSessionID(sessionID)
+	userID = strings.TrimSpace(userID)
+	if sessionID == "" || userID == "" {
+		return
+	}
+	be := m.backendForSession(sessionID)
+	if be == nil || !be.Alive() {
+		return
+	}
+	if _, ok := m.botFastEligible(ctx, sessionID, userID); ok {
+		if be.Protocol() != backendProtocolBotFast {
+			be.Close("model_switch")
+		}
+		return
+	}
+	stored, err := m.sessionOverrideEnv(ctx, userID, sessionID)
+	if err != nil {
+		return
+	}
+	proto := strings.ToLower(strings.TrimSpace(stored[kernel.KeyModelProtocol]))
+	want := backendProtocolLoop
+	switch {
+	case proto == "cursor":
+		want = backendProtocolCursor
+	case kernel.IsRealtimeModelProtocol(proto):
+		want = backendProtocolBotFast
+	}
+	if be.Protocol() != want {
+		be.Close("model_switch")
+	}
+}
+
+// kickBotRuntimeSync 常驻 loop 还在时安排一次刷新；模型/协议变更时先关掉与落库不一致的后端。
+// 没有 loop 时冷启动会读到已落库的设置。
 func (m *Manager) kickBotRuntimeSync(userID, sessionID string, full bool, patch map[string]string) {
 	sessionID = NormalizeSessionID(sessionID)
 	userID = strings.TrimSpace(userID)
-	if m == nil || sessionID == "" || userID == "" || m.loopBackend(sessionID) == nil {
+	if m == nil || sessionID == "" || userID == "" {
+		return
+	}
+	if full || botRuntimeNeedsFullSync(patch) {
+		m.closeSessionBackendIfModelMismatch(context.Background(), userID, sessionID)
+	}
+	if m.loopBackend(sessionID) == nil {
 		return
 	}
 	m.mu.Lock()
