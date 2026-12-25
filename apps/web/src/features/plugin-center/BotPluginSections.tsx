@@ -251,6 +251,7 @@ function BotPluginSectionsBody({
         <section className="host-bot-settings-section">
           <h2 className="host-bot-settings-heading">远控</h2>
           <WorkspaceManager
+            botId={botId}
             category="远控"
             title="工作环境"
             description="添加本机或云桌面、改名、解绑、打开远控。插件商店不可用时也在这里管理工作环境。"

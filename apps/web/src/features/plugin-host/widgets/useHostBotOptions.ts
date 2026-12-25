@@ -4,7 +4,7 @@
  */
 import { useCallback, useState } from 'react'
 import type { BotListItem } from '../botListApi'
-import { fetchHostTerminals } from '../hostTerminalsApi'
+import { fetchAccountTerminals, fetchHostTerminals } from '../hostTerminalsApi'
 import type { HostTerminalRow } from '../hostTerminalsApi'
 import { botOptionFailureText } from './botOptionFailureText'
 import {
@@ -52,11 +52,13 @@ export function useHostBotOptions(bots: BotListItem[], setFields: SetHostBotForm
     setTerminalsById({})
   }, [])
 
-  const loadWorkspaceOptions = useCallback(async (): Promise<HostBotWorkspaceOption[]> => {
+  /** 带助手 id 时只列这个助手名下的终端；新建助手尚无归属时走账号级旧入口。 */
+  const loadWorkspaceOptions = useCallback(async (botId?: string): Promise<HostBotWorkspaceOption[]> => {
     setWorkspaceOptionsLoading(true)
     setWorkspaceOptionsError('')
     try {
-      const { terminals } = await fetchHostTerminals()
+      const id = String(botId || '').trim()
+      const { terminals } = id ? await fetchHostTerminals(id) : await fetchAccountTerminals()
       const { terminalsById: byId, options } = workspaceOptionsFromTerminals(terminals)
       setTerminalsById(byId)
       setWorkspaceOptions(options)

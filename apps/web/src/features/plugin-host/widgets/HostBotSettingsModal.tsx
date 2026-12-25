@@ -410,6 +410,7 @@ export function HostBotSettingsModal({
           {sectionVisible('workspace') ? (
             <HostBotWorkspaceSection
               mode={mode}
+              botId={botId || ''}
               category={category}
               saving={saving}
               migrating={migrating}

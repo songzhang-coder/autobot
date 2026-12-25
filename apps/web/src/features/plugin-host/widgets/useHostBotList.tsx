@@ -301,7 +301,7 @@ export function useHostBotList({
     void refreshChannelSlotOptions(botSessionIdOf(item) || currentSessionId, id)
     void refreshWakeSlotOptions(botSessionIdOf(item) || currentSessionId, id)
     void refreshLlmSlotOptions(botSessionIdOf(item) || currentSessionId, id)
-    void loadWorkspaceOptions()
+    void loadWorkspaceOptions(id)
     try {
       const fresh = await fetchBot(id)
       setFields(botFormForItem(fresh))
@@ -567,7 +567,7 @@ export function useHostBotList({
       onClose={dismissSettingsTab}
       onSubmit={() => void submitModal()}
       onMigrateWorkspace={() => void migrateWorkspace()}
-      onRefreshWorkspaces={loadWorkspaceOptions}
+      onRefreshWorkspaces={() => loadWorkspaceOptions(editId)}
       onTitleChange={(value) => setFields((prev) => ({ ...prev, title: value }))}
       onDutyChange={(value) => setFields((prev) => ({ ...prev, duty: value }))}
       onAvatarChange={(value) => setFields((prev) => ({ ...prev, avatar: value }))}

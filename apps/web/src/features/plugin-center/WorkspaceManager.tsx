@@ -15,6 +15,7 @@ import {
   unbindTerminal,
   updateTerminalRuntime,
 } from './plugin-sdk'
+import { contributionsBot } from '@/features/plugins/contributionHost'
 import { useConfirm } from './ConfirmDialog'
 import { DeskFleetPanel } from './DeskFleetPanel'
 import { Linkify } from './Linkify'
@@ -41,10 +42,13 @@ type WorkspaceManagerProps = {
   category: string
   title: string
   description: string
+  /** 工作环境挂在助手上；未传时取当前插件页所属助手。 */
+  botId?: string
 }
 
-export function WorkspaceManager({ category, title, description }: WorkspaceManagerProps) {
+export function WorkspaceManager({ category, title, description, botId = '' }: WorkspaceManagerProps) {
   const confirm = useConfirm()
+  const bot = String(botId || '').trim() || contributionsBot()
   const [rows, setRows] = useState<TerminalRow[]>([])
   const [seeding, setSeeding] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -67,10 +71,10 @@ export function WorkspaceManager({ category, title, description }: WorkspaceMana
   const cloudDesktopEnabled = useSyncExternalStore(subscribeCurrentAuthUser, getCloudDesktopEnabled)
 
   const refresh = useCallback(async () => {
-    const res = await listTerminals()
+    const res = await listTerminals(bot)
     setSeeding(res.seeding === true)
     setRows((res.terminals || []).map((row) => toTerminalRow(row as Record<string, unknown>)))
-  }, [])
+  }, [bot])
 
     useEffect(() => {
     let cancelled = false
@@ -141,7 +145,7 @@ export function WorkspaceManager({ category, title, description }: WorkspaceMana
     setError('')
     setMenuId('')
     try {
-      await updateTerminalRuntime(row.id)
+      await updateTerminalRuntime(bot, row.id)
       toast(
         row.latestVersion
           ? `已通知客户端升级到 ${row.latestVersion}`
@@ -169,7 +173,7 @@ export function WorkspaceManager({ category, title, description }: WorkspaceMana
     setBusy(true)
     setError('')
     try {
-      await unbindTerminal(row.id)
+      await unbindTerminal(bot, row.id)
       toast('已解绑工作环境', 'success')
       await refresh()
     } catch (err) {
@@ -191,7 +195,7 @@ export function WorkspaceManager({ category, title, description }: WorkspaceMana
     setBusy(true)
     setError('')
     try {
-      await renameTerminal(id, name)
+      await renameTerminal(bot, id, name)
       toast('已改名', 'success')
       setRenameId('')
       setRenameValue('')
@@ -216,7 +220,7 @@ export function WorkspaceManager({ category, title, description }: WorkspaceMana
       const status = await fetchRuntimeArtifactStatus(platform)
       setArtifactReadiness(runtimeArtifactReadinessText(status, platform))
       if (!status.available) return
-      const res = await createLocalTerminal()
+      const res = await createLocalTerminal(bot)
       setInstallCmds(res.installCmds)
     } catch (err) {
       setError(workspaceFailureText('添加本机', err))
@@ -231,7 +235,7 @@ export function WorkspaceManager({ category, title, description }: WorkspaceMana
     setBusy(true)
     setError('')
     try {
-      await createCloudTerminal('ubuntu')
+      await createCloudTerminal(bot, 'ubuntu')
       toast('Ubuntu 云桌面已就绪', 'success')
       await refresh()
     } catch (err) {

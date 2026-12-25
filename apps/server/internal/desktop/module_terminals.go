@@ -19,6 +19,19 @@ func (m *Module) handleTerminals(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
+		botID, scoped, ok := m.ownedBotID(w, r, userID)
+		if !ok {
+			return
+		}
+		if scoped {
+			items, err := m.listBotTerminalMaps(userID, botID)
+			if err != nil {
+				httpx.Error(w, http.StatusInternalServerError, err)
+				return
+			}
+			httpx.Success(w, map[string]any{"terminals": items, "seeding": false})
+			return
+		}
 		seeding := m.seedPlatformDesktop(userID)
 		items, err := m.listTerminalMaps(userID)
 		if err != nil {
@@ -65,6 +78,34 @@ func (m *Module) handleCreateTerminal(w http.ResponseWriter, r *http.Request, us
 		return
 	}
 	flavor = NormalizePlatformFlavor(flavor)
+	botID, scoped, botOK := m.ownedBotID(w, r, userID)
+	if !botOK {
+		return
+	}
+	if scoped {
+		starter, ok := m.ensure.(BotPlatformDesktopStarter)
+		if !ok || starter == nil {
+			httpx.Error(w, http.StatusNotImplemented, errors.New("platform desktop unavailable"))
+			return
+		}
+		start := func(ctx context.Context, uid string) (string, error) {
+			return starter.EnsureBotPlatformDesktop(ctx, uid, botID, flavor)
+		}
+		view, err := m.mgr.CreateBotPlatformTerminal(r.Context(), userID, botID, flavor, start)
+		if err != nil {
+			status := http.StatusBadGateway
+			if errors.Is(err, ErrPlatformDesktopExists) {
+				status = http.StatusConflict
+			}
+			httpx.Error(w, status, err)
+			return
+		}
+		if d, readyErr := m.ensure.Ensure(r.Context(), userID, view.ID); readyErr == nil {
+			m.ensure.Release(userID, d.DeviceID())
+		}
+		httpx.Success(w, map[string]any{"terminal": terminalToMap(view)})
+		return
+	}
 	starter, ok := m.ensure.(PlatformDesktopStarter)
 	if !ok || starter == nil {
 		httpx.Error(w, http.StatusNotImplemented, errors.New("platform desktop unavailable"))
@@ -131,6 +172,14 @@ func (m *Module) handleTerminalByID(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, errors.New("terminal id is required"))
 		return
 	}
+	botID, scoped, botOK := m.ownedBotID(w, r, userID)
+	if !botOK {
+		return
+	}
+	if scoped && !m.mgr.BotOwnsTerminal(userID, botID, id) {
+		httpx.Error(w, http.StatusNotFound, errTerminalNotFound)
+		return
+	}
 	if actionPath == "update" {
 		if r.Method != http.MethodPost {
 			httpx.Error(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
@@ -189,6 +238,41 @@ func (m *Module) handleTerminalByID(w http.ResponseWriter, r *http.Request) {
 	default:
 		httpx.Error(w, http.StatusMethodNotAllowed, errors.New("method not allowed"))
 	}
+}
+
+// ownedBotID 解析 ?bot= 并校验助手属于当前用户。
+// 缺省时 scoped=false，保持旧的无助手作用域接口兼容。
+func (m *Module) ownedBotID(w http.ResponseWriter, r *http.Request, userID string) (botID string, scoped, ok bool) {
+	botID = strings.TrimSpace(r.URL.Query().Get("bot"))
+	if botID == "" {
+		return "", false, true
+	}
+	if m.ctx == nil || m.ctx.Store == nil {
+		httpx.Error(w, http.StatusInternalServerError, errors.New("store unavailable"))
+		return "", true, false
+	}
+	b, err := m.ctx.Store.GetBot(r.Context(), userID, botID)
+	if err != nil || strings.TrimSpace(b.ID) == "" {
+		httpx.Error(w, http.StatusNotFound, errors.New("助手不存在"))
+		return "", true, false
+	}
+	return strings.TrimSpace(b.ID), true, true
+}
+
+// listBotTerminalMaps 把指定助手的终端视图收成 JSON map 列表。
+func (m *Module) listBotTerminalMaps(userID, botID string) ([]map[string]any, error) {
+	if m.mgr == nil {
+		return nil, errors.New("runtime manager is required")
+	}
+	views, err := m.mgr.ListBotTerminals(userID, botID)
+	if err != nil {
+		return nil, err
+	}
+	items := make([]map[string]any, 0, len(views))
+	for _, view := range views {
+		items = append(items, terminalToMap(view))
+	}
+	return items, nil
 }
 
 // listTerminalMaps 把终端视图收成 JSON map 列表。

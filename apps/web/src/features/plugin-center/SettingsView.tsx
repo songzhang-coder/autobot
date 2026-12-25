@@ -227,6 +227,7 @@ export function PluginSectionBody({ section, scope }: { section: VisibleSection;
         .map((f) => (
           <WorkspaceManager
             key={f.key}
+            botId={scope.botId}
             category={section.title}
             title={f.title}
             description={f.description}

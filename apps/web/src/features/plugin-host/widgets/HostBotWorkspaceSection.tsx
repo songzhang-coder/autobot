@@ -2,7 +2,12 @@
 import { useState, useSyncExternalStore } from 'react'
 import { Combobox } from '@/shared/ui'
 import { getCloudDesktopEnabled, subscribeCurrentAuthUser } from '@/shared/authRuntime'
-import { createCloudTerminal, createLocalTerminal } from '@/features/plugin-center/plugin-sdk'
+import {
+  createAccountCloudTerminal,
+  createAccountLocalTerminal,
+  createCloudTerminal,
+  createLocalTerminal,
+} from '@/features/plugin-center/plugin-sdk'
 import { hostWorkspaceAddFailureText } from './hostWorkspaceAddFailureText'
 import {
   detectRuntimePlatform,
@@ -14,6 +19,8 @@ export type HostBotWorkspaceOption = { value: string; label: string }
 
 export type HostBotWorkspaceSectionProps = {
   mode: 'create' | 'edit'
+  /** 已有助手时按助手作用域签发安装票/云桌面；新建助手尚无归属时走账号级旧入口。 */
+  botId?: string
   category: string
   saving: boolean
   migrating: boolean
@@ -32,6 +39,7 @@ export type HostBotWorkspaceSectionProps = {
 
 export function HostBotWorkspaceSection({
   mode,
+  botId = '',
   category,
   saving,
   migrating,
@@ -53,6 +61,7 @@ export function HostBotWorkspaceSection({
   const cloudDesktopEnabled = useSyncExternalStore(subscribeCurrentAuthUser, getCloudDesktopEnabled)
   const [addEnvError, setAddEnvError] = useState('')
   const [installCmds, setInstallCmds] = useState<{ label: string; cmd: string }[] | null>(null)
+  const bot = String(botId || '').trim()
   const addLocalEnv = async () => {
     setAddingEnv(true)
     setAddEnvError('')
@@ -64,7 +73,7 @@ export function HostBotWorkspaceSection({
         setAddEnvError(runtimeArtifactReadinessText(status, platform).text)
         return
       }
-      const res = await createLocalTerminal()
+      const res = bot ? await createLocalTerminal(bot) : await createAccountLocalTerminal()
       setInstallCmds([
         { label: 'Windows', cmd: res.installCmds.windows },
         { label: 'macOS', cmd: res.installCmds.mac },
@@ -80,7 +89,8 @@ export function HostBotWorkspaceSection({
     setAddingEnv(true)
     setAddEnvError('')
     try {
-      await createCloudTerminal('ubuntu')
+      if (bot) await createCloudTerminal(bot, 'ubuntu')
+      else await createAccountCloudTerminal('ubuntu')
       await onRefreshWorkspaces?.()
     } catch (err) {
       setAddEnvError(hostWorkspaceAddFailureText('cloud', err))

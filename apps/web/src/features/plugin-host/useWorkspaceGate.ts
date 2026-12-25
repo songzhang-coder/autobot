@@ -4,7 +4,7 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { getCurrentAuthUserOrNull } from '@/shared/authRuntime'
-import { fetchHostTerminals } from './hostTerminalsApi'
+import { fetchAccountTerminals } from './hostTerminalsApi'
 
 export function useWorkspaceGate(): {
   ownedWorkspaceIds: string[]
@@ -23,7 +23,7 @@ export function useWorkspaceGate(): {
       setSeeding(false)
       return
     }
-    const { terminals, seeding: nextSeeding } = await fetchHostTerminals()
+    const { terminals, seeding: nextSeeding } = await fetchAccountTerminals()
     setOwnedWorkspaceIds(terminals.map((row) => row.id))
     setUsableIds(
       terminals

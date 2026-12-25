@@ -80,13 +80,24 @@ export type HostTerminalsResult = {
   seeding: boolean
 }
 
-/** 拉取当前用户终端列表；新用户首次登录会后台创建云桌面，seeding 为真时继续轮询。 */
-export async function fetchHostTerminals(): Promise<HostTerminalsResult> {
+/** 拉取这个助手的终端列表。 */
+export async function fetchHostTerminals(botId: string): Promise<HostTerminalsResult> {
+  const bot = String(botId || '').trim()
+  if (!bot) throw new Error('bot 必填')
+  return fetchTerminalRows('/api/runtime/terminals?bot=' + encodeURIComponent(bot))
+}
+
+/** 账号级旧入口：还没有选定助手的场景（如首次新建助手前）仍按账号列全部终端。 */
+export async function fetchAccountTerminals(): Promise<HostTerminalsResult> {
+  return fetchTerminalRows('/api/runtime/terminals')
+}
+
+async function fetchTerminalRows(path: string): Promise<HostTerminalsResult> {
   const body = await parseApiResponse<{
     terminals?: HostTerminalRow[]
     seeding?: boolean
   }>(
-    await fetch('/api/runtime/terminals', {
+    await fetch(path, {
       cache: 'no-store',
       credentials: 'include',
     }),

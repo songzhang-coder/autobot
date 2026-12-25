@@ -3,7 +3,7 @@
  * 入参来自独立源 iframe，handler 按协议类型逐字段规整后再用。
  */
 import { METHOD_CAPABILITY, PROTOCOL_VERSION, methodAllowed, type HostMethod, type ToastLevel } from '@auto-ai/plugin-sdk/protocol'
-import { refreshPluginContributions } from '@/features/plugins/contributionHost'
+import { contributionsBot, refreshPluginContributions } from '@/features/plugins/contributionHost'
 import { apiUrl, parseApiResponse } from '@/shared/api'
 import type { HostHandlers, HostSession } from './hostRpc'
 import { HostRpcError } from './hostRpc'
@@ -64,6 +64,17 @@ function scopeOf(s: HostSession, cwd: unknown): WorkspaceScope {
     cwd: typeof cwd === 'string' ? cwd.trim() : text(s.sessionEnv().CWD),
     device: text(s.sessionEnv().WS_WORKSPACE_DEVICE),
   }
+}
+
+/** 插件页所属助手：设置弹窗打开时用弹窗里的助手，否则用当前助手。 */
+function botIdOfSession(_s: HostSession): string {
+  const id = contributionsBot()
+  if (!id) throw new HostRpcError('助手未就绪', 'no_bot')
+  return id
+}
+
+function botQuery(s: HostSession): string {
+  return 'bot=' + encodeURIComponent(botIdOfSession(s))
 }
 
 function putSessionBlobHttp(
@@ -204,7 +215,7 @@ export const HOST_HANDLERS: HostHandlers = {
   'calls.list': (_p, s) => listPluginCallsForView(sessionIdOf(s), s.plugin, callViewOf(s)),
 
   'terminals.list': async (_p, s) => {
-    const { terminals: rows, seeding } = await fetchHostTerminals()
+    const { terminals: rows, seeding } = await fetchHostTerminals(botIdOfSession(s))
     const fromSession = text(s.sessionEnv().WS_WORKSPACE_DEVICE)
     return {
       current: fromSession || '',
@@ -225,8 +236,8 @@ export const HOST_HANDLERS: HostHandlers = {
     }
   },
 
-  'terminals.createLocal': async () => {
-    const row = await postJson('/api/runtime/devices', { osHint: '' })
+  'terminals.createLocal': async (_p, s) => {
+    const row = await postJson('/api/runtime/devices?' + botQuery(s), { osHint: '' })
     const cmdsRaw = record(row.installCmds)
     const fallback = text(row.installCmd)
     const pick = (k: string) => text(cmdsRaw[k])
@@ -242,19 +253,19 @@ export const HOST_HANDLERS: HostHandlers = {
     }
   },
 
-  'terminals.createCloud': async () => {
-    const row = await postJson('/api/runtime/terminals', { provisionedBy: 'platform', flavor: 'ubuntu' })
+  'terminals.createCloud': async (_p, s) => {
+    const row = await postJson('/api/runtime/terminals?' + botQuery(s), { provisionedBy: 'platform', flavor: 'ubuntu' })
     const terminal = record(row.terminal)
     const deviceId = text(terminal.id)
     if (!deviceId) throw new HostRpcError('未返回云桌面', 'bad_response')
     return { deviceId }
   },
 
-  'terminals.rename': async (p) => {
+  'terminals.rename': async (p, s) => {
     const deviceId = requireText(p.deviceId, 'deviceId')
     const displayName = requireText(p.displayName, 'displayName')
     await parseApiResponse(
-      await fetch('/api/runtime/terminals/' + encodeURIComponent(deviceId), {
+      await fetch('/api/runtime/terminals/' + encodeURIComponent(deviceId) + '?' + botQuery(s), {
         method: 'PATCH',
         credentials: 'include',
         headers: { 'content-type': 'application/json' },
@@ -264,10 +275,10 @@ export const HOST_HANDLERS: HostHandlers = {
     return null
   },
 
-  'terminals.unbind': async (p) => {
+  'terminals.unbind': async (p, s) => {
     const deviceId = requireText(p.deviceId, 'deviceId')
     await parseApiResponse(
-      await fetch('/api/runtime/terminals/' + encodeURIComponent(deviceId), {
+      await fetch('/api/runtime/terminals/' + encodeURIComponent(deviceId) + '?' + botQuery(s), {
         method: 'DELETE',
         credentials: 'include',
       }),

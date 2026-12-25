@@ -49,6 +49,10 @@ func (m *Module) handleUserDevices(w http.ResponseWriter, r *http.Request) {
 		}
 		httpx.Success(w, map[string]any{"devices": items})
 	case http.MethodPost:
+		botID, scoped, botOK := m.ownedBotID(w, r, userID)
+		if !botOK {
+			return
+		}
 		var body struct {
 			Label  string `json:"label"`
 			OSHint string `json:"osHint"`
@@ -57,7 +61,13 @@ func (m *Module) handleUserDevices(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, http.StatusBadRequest, err)
 			return
 		}
-		rec, err := m.mgr.CreateUserDevice(userID, body.Label, body.OSHint)
+		var rec UserDeviceRecord
+		var err error
+		if scoped {
+			rec, err = m.mgr.CreateUserDeviceForBot(userID, botID, body.Label, body.OSHint)
+		} else {
+			rec, err = m.mgr.CreateUserDevice(userID, body.Label, body.OSHint)
+		}
 		if err != nil {
 			httpx.Error(w, http.StatusBadRequest, err)
 			return
@@ -94,7 +104,16 @@ func (m *Module) handleUserDeviceSSH(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, http.StatusBadRequest, err)
 		return
 	}
-	rec, err := m.mgr.CreateUserDeviceSSH(userID, body.Label, body.OSHint, body.Host, body.Port, body.User)
+	botID, scoped, botOK := m.ownedBotID(w, r, userID)
+	if !botOK {
+		return
+	}
+	var rec UserDeviceRecord
+	if scoped {
+		rec, err = m.mgr.CreateUserDeviceSSHForBot(userID, botID, body.Label, body.OSHint, body.Host, body.Port, body.User)
+	} else {
+		rec, err = m.mgr.CreateUserDeviceSSH(userID, body.Label, body.OSHint, body.Host, body.Port, body.User)
+	}
 	if err != nil {
 		httpx.Error(w, http.StatusBadRequest, err)
 		return

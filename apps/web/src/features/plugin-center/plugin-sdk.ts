@@ -109,12 +109,19 @@ async function postJson(path: string, body: unknown): Promise<Record<string, unk
   )
 }
 
-export async function listTerminals(): Promise<{
+function withBot(path: string, botId: string): string {
+  const bot = String(botId || '').trim()
+  if (!bot) throw new Error('bot 必填')
+  const join = path.includes('?') ? '&' : '?'
+  return path + join + 'bot=' + encodeURIComponent(bot)
+}
+
+export async function listTerminals(botId: string): Promise<{
   terminals: Array<Record<string, unknown>>
   seeding: boolean
   current: string
 }> {
-  const { terminals, seeding } = await fetchHostTerminals()
+  const { terminals, seeding } = await fetchHostTerminals(botId)
   return {
     current: String((lastCtx.env || {}).WS_WORKSPACE_DEVICE || ''),
     seeding,
@@ -138,11 +145,13 @@ export async function listTerminals(): Promise<{
   }
 }
 
-export async function createLocalTerminal(): Promise<{
+type LocalInstallCmds = {
   installCmd: string
   installCmds: { windows: string; mac: string; linux: string; android: string }
-}> {
-  const row = await postJson('/api/runtime/devices', { osHint: '' })
+}
+
+async function createLocalDevice(path: string): Promise<LocalInstallCmds> {
+  const row = await postJson(path, { osHint: '' })
   const cmdsRaw = (row.installCmds && typeof row.installCmds === 'object'
     ? row.installCmds
     : {}) as Record<string, unknown>
@@ -160,10 +169,17 @@ export async function createLocalTerminal(): Promise<{
   }
 }
 
-export async function createCloudTerminal(
-  flavor: 'ubuntu' = 'ubuntu',
-): Promise<{ deviceId: string }> {
-  const row = await postJson('/api/runtime/terminals', { provisionedBy: 'platform', flavor })
+export async function createLocalTerminal(botId: string): Promise<LocalInstallCmds> {
+  return createLocalDevice(withBot('/api/runtime/devices', botId))
+}
+
+/** 账号级旧入口：首次新建助手前还没有助手可归属时签发本机安装票。 */
+export async function createAccountLocalTerminal(): Promise<LocalInstallCmds> {
+  return createLocalDevice('/api/runtime/devices')
+}
+
+async function createCloudDevice(path: string, flavor: 'ubuntu'): Promise<{ deviceId: string }> {
+  const row = await postJson(path, { provisionedBy: 'platform', flavor })
   const terminal = (row.terminal && typeof row.terminal === 'object' ? row.terminal : {}) as Record<
     string,
     unknown
@@ -173,9 +189,23 @@ export async function createCloudTerminal(
   return { deviceId }
 }
 
-export async function renameTerminal(deviceId: string, displayName: string): Promise<void> {
+export async function createCloudTerminal(
+  botId: string,
+  flavor: 'ubuntu' = 'ubuntu',
+): Promise<{ deviceId: string }> {
+  return createCloudDevice(withBot('/api/runtime/terminals', botId), flavor)
+}
+
+/** 账号级旧入口：首次新建助手前还没有助手可归属时新建云桌面。 */
+export async function createAccountCloudTerminal(
+  flavor: 'ubuntu' = 'ubuntu',
+): Promise<{ deviceId: string }> {
+  return createCloudDevice('/api/runtime/terminals', flavor)
+}
+
+export async function renameTerminal(botId: string, deviceId: string, displayName: string): Promise<void> {
   await parseApiResponse(
-    await fetch('/api/runtime/terminals/' + encodeURIComponent(deviceId), {
+    await fetch(withBot('/api/runtime/terminals/' + encodeURIComponent(deviceId), botId), {
       method: 'PATCH',
       credentials: 'include',
       headers: { 'content-type': 'application/json' },
@@ -184,17 +214,17 @@ export async function renameTerminal(deviceId: string, displayName: string): Pro
   )
 }
 
-export async function unbindTerminal(deviceId: string): Promise<void> {
+export async function unbindTerminal(botId: string, deviceId: string): Promise<void> {
   await parseApiResponse(
-    await fetch('/api/runtime/terminals/' + encodeURIComponent(deviceId), {
+    await fetch(withBot('/api/runtime/terminals/' + encodeURIComponent(deviceId), botId), {
       method: 'DELETE',
       credentials: 'include',
     }),
   )
 }
 
-export async function updateTerminalRuntime(deviceId: string): Promise<void> {
-  await postJson('/api/runtime/terminals/' + encodeURIComponent(deviceId) + '/update', {})
+export async function updateTerminalRuntime(botId: string, deviceId: string): Promise<void> {
+  await postJson(withBot('/api/runtime/terminals/' + encodeURIComponent(deviceId) + '/update', botId), {})
 }
 
 export async function openRemoteTerminal(deviceId: string, label: string): Promise<void> {

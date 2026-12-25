@@ -30,6 +30,11 @@ type PlatformDesktopStarter interface {
 	EnsurePlatformDesktop(ctx context.Context, userID, flavor string) (deviceID string, err error)
 }
 
+// BotPlatformDesktopStarter 为指定助手拉起一台云桌面。
+type BotPlatformDesktopStarter interface {
+	EnsureBotPlatformDesktop(ctx context.Context, userID, botID, flavor string) (deviceID string, err error)
+}
+
 // FleetRegistrar 云桌机群路由注册（linuxhost.Host 实现）。
 type FleetRegistrar interface {
 	RegisterFleetRoutes(appCtx *app.AppContext, mux *http.ServeMux)
