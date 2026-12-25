@@ -62,7 +62,7 @@ chmod +x autoai-runtime-linux-x64
 docker compose up --build
 ```
 
-If you already have the prebuilt image, skip the build (defaults to stable v0.2.101, `linux/amd64` + `linux/arm64`, runtime baked in):
+If you already have the prebuilt image, skip the build (defaults to stable v0.2.102, `linux/amd64` + `linux/arm64`, runtime baked in):
 
 ```bash
 docker compose -f docker-compose.ghcr.yml up -d
@@ -96,7 +96,7 @@ set -a && source .env && set +a
 If you do not want to build locally, download the artifacts for release `vX.Y.Z` from [GitHub Releases](https://github.com/songzhang-coder/autobot/releases):
 
 ```bash
-VER=0.2.101
+VER=0.2.102
 BASE="https://github.com/songzhang-coder/autobot/releases/download/v${VER}"
 curl -fL -O "${BASE}/SHA256SUMS.txt"
 curl -fL -O "${BASE}/autobot-server-linux-x64"
@@ -123,6 +123,8 @@ Then prepare `.env` and start `./dist/server/agent-go` as in Option C (default p
 
 Open `http://127.0.0.1:8765/` in a browser.
 
+![Login page (local login)](images/login.png)
+
 - Local development: set `WS_LOCAL_LOGIN=1` in `.env`, restart the gateway, and the login page shows **Local login (local dev only)**; you can also open `/api/auth/local/login` directly.
 - Teams / production: configure Google (`GOOGLE_CLIENT_*`, see [google-login.md](google-login.md)) or enterprise OIDC (see [sso-oidc.md](sso-oidc.md)).
 
@@ -142,6 +144,8 @@ An assistant needs a model before it can reply:
 ## 4. Add a local workspace (~1 minute)
 
 The agent needs a machine it can execute on (local or SSH):
+
+![New assistant dialog: the workspace is required; add a local machine or create a cloud desktop](images/new-assistant.png)
 
 1. On the empty workbench, click **New assistant** and then **Add local machine** in the workspace section of the dialog (with an existing assistant: assistant settings → **Plugin settings** → **Remote control** → **Add environment** → **Add local machine**, or assistant settings → **Workspace**). The dialog first checks the runtime artifact read-only and shows checking / ready (with version) / missing; when missing, run `bun run build:runtime` or download `autoai-runtime-<os>-<arch>` and its `.json` from [GitHub Releases](https://github.com/songzhang-coder/autobot/releases) into the artifacts directory — the install command is generated only after the artifact exists.
 2. Run the install command shown for your OS (Linux / macOS / Windows) **on the target machine**. If that machine already runs a runtime managed by another service, keep `--no-restart` in the command so it is not interrupted.

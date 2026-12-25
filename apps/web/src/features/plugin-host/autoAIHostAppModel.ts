@@ -1,6 +1,13 @@
 import type { PluginViewContribution } from '@/features/plugins/contributionHost'
 import type { AuthUser } from '@/shared/types'
-import { botDutyOf, botPaused, type BotListItem } from './botListApi'
+import { botDutyOf, botPaused, botSessionIdOf, type BotListItem } from './botListApi'
+import {
+  HOST_COLUMN_RESIZER_WIDTH,
+  MIN_CHAT_COLUMN_WIDTH,
+  MIN_PLUGIN_PANEL_WIDTH,
+  type HostTab,
+  type HostTabLayout,
+} from './hostContentTabs'
 
 /** 每个会话的草稿与本地环境快照（宿主页签挂载用）。 */
 export type SessionBucket = {
@@ -53,4 +60,41 @@ export function dutyBrief(item: BotListItem): string {
       .map((row) => row.trim())
       .find(Boolean) || ''
   )
+}
+
+/** 主会话对应的助手（纯函数：可在登录态早期 return 之后调用，不占用 hooks 位）。 */
+export function mainBotForSession(bots: BotListItem[], mainSid: string): BotListItem | null {
+  const sid = String(mainSid || '').trim()
+  if (!sid) return null
+  return bots.find((row) => botSessionIdOf(row) === sid) || null
+}
+
+/** 插件列动态上限：宿主行宽减去会话列最小宽与分隔条，不低于面板最小宽。 */
+export function pluginMaxWidth(rowWidth: number): number {
+  return Math.max(
+    MIN_PLUGIN_PANEL_WIDTH,
+    Math.floor(rowWidth) - MIN_CHAT_COLUMN_WIDTH - HOST_COLUMN_RESIZER_WIDTH,
+  )
+}
+
+/** 当前活跃插件页签是否为给定内置 typeId（面板展开且 key 匹配）。 */
+export function builtinTabActive(
+  layout: HostTabLayout,
+  pluginTabs: HostTab[],
+  typeId: string,
+): boolean {
+  return (
+    layout.pluginPanelOpen &&
+    pluginTabs.some((tab) => tab.typeId === typeId && tab.key === layout.activePluginKey)
+  )
+}
+
+/** 插件列展开（且未最大化）时，在宿主行内预留给侧栏的固定宽度：面板最小宽 + 分隔条。 */
+export function sidebarReservedWidth(
+  pluginPanelOpen: boolean,
+  pluginMaximized: boolean,
+): number {
+  return pluginPanelOpen && !pluginMaximized
+    ? MIN_PLUGIN_PANEL_WIDTH + HOST_COLUMN_RESIZER_WIDTH
+    : 0
 }

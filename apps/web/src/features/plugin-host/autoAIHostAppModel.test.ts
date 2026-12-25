@@ -5,8 +5,11 @@ import {
   dutyBrief,
   emptyBucket,
   errorText,
+  builtinTabActive,
   hostEntryView,
+  pluginMaxWidth,
   selectedWorkspaceId,
+  sidebarReservedWidth,
 } from './autoAIHostAppModel'
 
 describe('dutyBrief', () => {
@@ -68,5 +71,39 @@ describe('emptyBucket / errorText', () => {
     expect(errorText(new Error('boom'))).toBe('boom')
     expect(errorText('plain')).toBe('plain')
     expect(errorText(42)).toBe('42')
+  })
+})
+
+describe('pluginMaxWidth', () => {
+  it('窗口很宽时用行宽减去会话列最小宽与分隔条；很窄时取下限', () => {
+    expect(pluginMaxWidth(1600)).toBe(1600 - 320 - 4)
+    expect(pluginMaxWidth(300)).toBe(320)
+    expect(pluginMaxWidth(749.9)).toBe(749 - 324)
+  })
+})
+
+describe('builtinTabActive', () => {
+  const layout = {
+    pluginPanelOpen: true,
+    activePluginKey: 'k1',
+  } as unknown as Parameters<typeof builtinTabActive>[0]
+  const tabs = [
+    { typeId: 'help', key: 'k1' },
+    { typeId: 'meta:context', key: 'k2' },
+  ] as unknown as Parameters<typeof builtinTabActive>[1]
+  it('面板展开且当前活跃页签的 typeId 匹配才算激活', () => {
+    expect(builtinTabActive(layout, tabs, 'help')).toBe(true)
+    expect(builtinTabActive(layout, tabs, 'meta:context')).toBe(false)
+    expect(builtinTabActive({ ...layout, pluginPanelOpen: false }, tabs, 'help')).toBe(false)
+    expect(builtinTabActive({ ...layout, activePluginKey: '' }, tabs, 'help')).toBe(false)
+  })
+})
+
+describe('sidebarReservedWidth', () => {
+  it('插件列展开且未最大化时占用面板最小宽+分隔条，否则为 0', () => {
+    expect(sidebarReservedWidth(true, false)).toBe(320 + 4)
+    expect(sidebarReservedWidth(true, true)).toBe(0)
+    expect(sidebarReservedWidth(false, false)).toBe(0)
+    expect(sidebarReservedWidth(false, true)).toBe(0)
   })
 })

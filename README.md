@@ -12,7 +12,7 @@
 
 <p align="center">简体中文 · <a href="README.en.md">English</a> · <a href="docs/quickstart.md">5 分钟上手</a> · <a href="docs/production.md">正式环境部署</a> · <a href="docs/roadmap.md">路线图</a> · <a href="docs/faq.md">FAQ</a> · <a href="docs/self-hosting.md">自托管</a></p>
 
-> **最新动态**：autobot v0.2.101 已发布（[Release v0.2.101](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.101)）
+> **最新动态**：autobot v0.2.102 已发布（[Release v0.2.102](https://github.com/songzhang-coder/autobot/releases/tag/v0.2.102)）
 
 **autobot 是一组常驻的 bot（长期助手），不是「你问一句、它答一句」的一次性 agent。**
 
@@ -117,7 +117,7 @@ LLM_API_KEY=                 # 该服务的 API 密钥
 需要 Docker 与 Docker Compose v2。两种方式任选：
 
 ```bash
-# 方式一（推荐）：直接拉取 CI 发布好的镜像，不构建（默认稳定版 v0.2.101）
+# 方式一（推荐）：直接拉取 CI 发布好的镜像，不构建（默认稳定版 v0.2.102）
 docker compose -f docker-compose.ghcr.yml up -d
 # 覆盖镜像 tag（跟随最新发布或固定版本）
 AUTOBOT_VERSION=latest docker compose -f docker-compose.ghcr.yml up -d
@@ -144,7 +144,7 @@ docker compose -f docker-compose.ghcr.yml down   # 加 -v 同时删除数据卷
 
 ## 截图
 
-以下截图来自本机隔离部署的真实界面（独立端口 `8765` + 独立 PostgreSQL 数据目录、`WS_LOCAL_LOGIN=1`，无助手与可用工作环境时的空状态；未展示 AI 对话；2026-12-19 在 v0.2.23 的隔离实例上重拍）：
+以下截图来自本机隔离部署的真实界面（独立端口与独立 PostgreSQL 数据目录、`WS_LOCAL_LOGIN=1`，无助手与可用工作环境时的空状态；未展示 AI 对话；2026-12-25 在本地隔离实例上用当前 main 代码（v0.2.102）重拍）：
 
 | 登录页 | 工作台空状态 | 新建助手弹窗 |
 |---|---|---|

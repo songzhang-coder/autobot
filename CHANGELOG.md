@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.102] - 2026-12-25
+
+Bug-fix and structure release: fixes the plugin-host workbench blank screen after login on v0.2.101, splits `AutoAIHostApp.tsx`, and re-captures the real UI screenshots wired into README / quickstart / demo docs.
+
+### Fixed
+
+- **Plugin-host workbench blank screen after login (v0.2.101 regression, React #310)**: `AutoAIHostApp.tsx` called a `useMemo` for the main-session assistant *after* the `if (!loggedIn) return <HostAuthGate .../>` early return, so the hook count changed once the user logged in and React threw error #310, leaving a white page. The lookup is now the pure helper `mainBotForSession()` in `autoAIHostAppModel.ts`, called after the early return without occupying a hook slot. Regression tests: `mainBotForSession` unit cases plus a source-scan guard (`autoAIHostAppHooks.test.ts`) asserting no React hook call appears after the early return.
+
+### Changed
+
+- **`AutoAIHostApp.tsx` split (1,138 → 912 lines; exports, behavior and caller imports unchanged)**:
+  - new `useHostTabActions.ts` (268 lines): tab activate/close, add-from-catalog, built-in/help tabs, session detail/changes/voice-call tabs, remote tab, plugin-manager entry and the open-plugin-view / workspace-host bridge registrations;
+  - new `useHostColumnClamp.ts` (71 lines): ResizeObserver column-clamp effect;
+  - new pure helpers in `autoAIHostAppModel.ts` with tests: `mainBotForSession`, `pluginMaxWidth`, `builtinTabActive`, `sidebarReservedWidth` (tests in `autoAIHostAppModel.test.ts` / `autoAIHostAppHooks.test.ts`; red→green evidence in `p107-evidence/p106-3-*.log`).
+
+### Documentation
+
+- **Real UI screenshots re-captured (P106-4)**: `docs/images/login.png`, `docs/images/workbench-empty.png`, `docs/images/new-assistant.png` retaken on 2026-12-25 at 1440×900 from a real local isolated deployment (own port + PostgreSQL data directory, `WS_LOCAL_LOGIN=1`, empty state with no assistant and no usable workspace) running current main code; README / README.en / docs/demo / docs/quickstart(.en) now show the current UI; docs/launch caption updated; version references bumped to v0.2.102.
+
+### Verification
+
+- Go: `gofmt -l` 0 / `go vet ./...` rc=0 / `go test ./...` (TEST_DATABASE_URL) 36 ok / 10 no test files / 0 FAIL.
+- Web: `bun test` 750 pass / 9 skip / 0 fail (2,402 expect / 759 tests / 138 files); `bun x tsc --noEmit` rc=0; `bun run build:web` succeeded (904 ms); headless Chrome check against a local isolated gateway renders the workbench with no console errors.
+- Gates: `check-version-pins.sh` 17 PASS; `check-docker-config.sh` 15 PASS / fail=0; `check-smoke-defaults.sh` 12 PASS; `bash -n scripts/*.sh` 18/0; workflow YAML 5/5; Markdown relative links 54 docs / 0 missing.
+
+### Release & deploy
+
+- annotated tag `v0.2.102` points at the release commit; GitHub Release ships 15 assets (`SHA256SUMS.txt` 12 lines); GHCR multi-arch `v0.2.102` / `0.2.102` / `latest` (linux/amd64 + linux/arm64, no unknown platforms).
+- Deployed to the demo environment (Release binaries + user-level PG, no Docker/sudo): backup, graceful gateway/runtime restart, new marker; `gateway.env` (600) and PG data untouched; verification covers healthz, `/api/runtime/version?os=linux&arch=x64`=0.2.102 without `gatewayVersion`, web index sha, smoke, verify-release-assets 6/0, login cycle, six table counts, and 0 ERROR after the marker.
+
 ## [0.2.101] - 2026-12-25
 
 Feature release: merges the 13 commits of the auto-ai round-2 sync (assistant model slots / bot settings, assistant-scoped cloud desktops and workspace preparation, plugin-center partial loading, model-switch cleanup) plus the `pgx/v5` upgrade.

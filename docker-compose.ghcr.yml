@@ -1,9 +1,9 @@
 # autobot Docker 一键体验（预构建镜像版：网关 + PostgreSQL，只拉镜像不本地构建）。
 # 镜像来自 GHCR：ghcr.io/songzhang-coder/autobot（linux/amd64 + linux/arm64，内置对应架构 runtime）。
-# 默认 tag 取当前稳定版 v0.2.101（GHCR 同时有 v0.2.101 / 0.2.101 / latest）；
+# 默认 tag 取当前稳定版 v0.2.102（GHCR 同时有 v0.2.102 / 0.2.102 / latest）；
 # 如不确定或想跟最新发布，可设 AUTOBOT_VERSION，例如：
 #   AUTOBOT_VERSION=latest docker compose -f docker-compose.ghcr.yml up -d
-#   AUTOBOT_VERSION=v0.2.101 docker compose -f docker-compose.ghcr.yml up -d
+#   AUTOBOT_VERSION=v0.2.102 docker compose -f docker-compose.ghcr.yml up -d
 # 用法：docker compose -f docker-compose.ghcr.yml up -d   （默认访问 http://127.0.0.1:8765/）
 # 本文件与 docs/examples/compose.ghcr.yml 为同内容副本（同源）；下载到本地可用任意文件名（如 compose.ghcr.yml）。
 # 停止：docker compose -f docker-compose.ghcr.yml down   （加 -v 删除数据卷）
@@ -26,7 +26,7 @@ services:
       retries: 20
 
   autobot:
-    image: ghcr.io/songzhang-coder/autobot:${AUTOBOT_VERSION:-v0.2.101}
+    image: ghcr.io/songzhang-coder/autobot:${AUTOBOT_VERSION:-v0.2.102}
     ports:
       - "${AUTOBOT_PORT:-8765}:8765"
     environment:

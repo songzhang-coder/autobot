@@ -12,7 +12,6 @@ import { chatSessions } from '@/features/chat/session/chatSessions'
 import { useChatSession } from '@/features/chat/session/hooks'
 import { setCurrentSessionId } from '@/features/workbench/WorkbenchRuntime'
 import { LOCAL_LOGIN_NOTICE_DISMISS_KEY, LocalLoginNotice } from './LocalLoginNotice'
-import { setOpenPluginViewHandler } from './openPluginView'
 import { redirectToLogin } from '@/shared/loginRedirect'
 import {
   getCurrentAuthUserOrNull,
@@ -27,17 +26,9 @@ import {
 } from './hostChatBind'
 import {
   EMPTY_LAYOUT,
-  HOST_COLUMN_RESIZER_WIDTH,
-  MIN_CHAT_COLUMN_WIDTH,
-  MIN_PLUGIN_PANEL_WIDTH,
   SIDEBAR_COLLAPSED_WIDTH,
-  activateTab,
   catalogFromViews,
-  clampLayoutColumns,
-  closeTab,
-  findTabType,
   loadLayout,
-  openOrFocusTab,
   pruneUnavailableTypes,
   mainChatSessionId,
   bindMainChatSession,
@@ -47,9 +38,7 @@ import {
   saveLayout,
   setPluginPanelWidth,
   togglePluginPanel,
-  viewTypeId,
   type HostTabLayout,
-  type HostTabType,
 } from './hostContentTabs'
 import { isNativeHost, postNative } from './native'
 import {
@@ -58,13 +47,11 @@ import {
 } from './sessionEnv'
 import { sessionEnvLoadFailureText } from './sessionEnvFailureText'
 import { permissionResponseFailureText } from './permissionResponseFailureText'
-import { remoteOpenFailureText } from './remoteOpenFailureText'
 import {
   readWorkSessionIdFromHash,
   syncWorkSessionHash,
 } from './workSessionUrl'
-import type { HostBotEditHandle, HostBotSettingsOpen } from './widgets/HostBotList'
-import { BOT_SETTINGS_TAB_TYPE_ID } from './widgets/HostBotSettingsModal'
+import type { HostBotEditHandle } from './widgets/HostBotList'
 import {
   botIdForSession,
   botIdOf,
@@ -77,22 +64,15 @@ import {
   SESSION_DETAIL_TAB_TYPE,
   SESSION_DETAIL_TAB_TYPE_ID,
   isSessionDetailTabType,
-  sessionDetailTabType,
 } from './widgets/HostSessionDetailTab'
 import {
   SESSION_CHANGES_TAB_TYPE,
   isSessionChangesTabType,
-  sessionChangesTabType,
 } from './widgets/HostSessionChangesTab'
-import {
-  getVoiceCallSnapshot,
-  startVoiceCallFor,
-} from './bot-timeline/voiceCallController'
 import {
   VOICE_CALL_TAB_TYPE,
   VOICE_CALL_TAB_TYPE_ID,
   isVoiceCallTabType,
-  voiceCallTabType,
 } from './widgets/HostVoiceCall'
 import {
   COMPOSER_META_TAB_TYPES,
@@ -101,10 +81,6 @@ import {
   isComposerMetaTabType,
 } from './widgets/HostMetaTabs'
 import { useWorkspaceGate } from './useWorkspaceGate'
-import {
-  registerWorkspaceHostBridge,
-  requestPluginSettingsFocus,
-} from './workspaceHostBridge'
 import { HostChatWorkspace } from './widgets/HostChatWorkspace'
 
 import {
@@ -117,11 +93,11 @@ import {
   HELP_TAB_TYPE,
   HELP_TAB_TYPE_ID,
 } from '@/features/help/HostHelpPanel'
-import { consumePluginSettingsFocus } from './workspaceHostBridge'
 import {
   authIdentity,
   emptyBucket,
-  hostEntryView,
+  mainBotForSession,
+  pluginMaxWidth,
   selectedWorkspaceId,
   type SessionBucket,
 } from './autoAIHostAppModel'
@@ -140,6 +116,8 @@ import { HostComposerArea } from './HostComposerArea'
 import { HostPluginColumn } from './HostPluginColumn'
 import { useHostPluginTabs } from './useHostPluginTabs'
 import { useHostBotsState } from './useHostBotsState'
+import { useHostTabActions } from './useHostTabActions'
+import { useHostColumnClamp } from './useHostColumnClamp'
 
 const BUILTIN_PLUGIN_TAB_TYPES = [
   HELP_TAB_TYPE,
@@ -325,6 +303,43 @@ export function AutoAIHostApp() {
       return { ...prev, [id]: { ...cur, ...patch } }
     })
   }, [])
+
+  const {
+    handleActivate,
+    handleClose,
+    openBotSettingsTab,
+    closeBotSettingsTab,
+    handleAdd,
+    openPluginManager,
+    openHelp,
+    openOrToggleBuiltinTab,
+    isBuiltinTabActive,
+    openSessionDetail,
+    openSessionChanges,
+    openVoiceCall,
+  } = useHostTabActions({
+    layoutRef,
+    layout,
+    pluginTabs,
+    catalog,
+    catalogRef,
+    views,
+    viewsRef,
+    commitLayout,
+    toast,
+    botEditRef,
+  })
+
+  useHostColumnClamp({
+    shellRef,
+    viewRowRef,
+    layoutRef,
+    commitLayout,
+    pluginMaximized,
+    panelOpen: layout.pluginPanelOpen,
+    user: chat.user,
+    botsLoading,
+  })
 
   useEffect(() => {
     document.getElementById('host-boot-login')?.remove()
@@ -540,42 +555,6 @@ export function AutoAIHostApp() {
     [dispatchHostPrompt, toast, workspaceReady],
   )
 
-  const handleActivate = useCallback(
-    (key: string) => {
-      const id = String(key || '').trim()
-      commitLayout(activateTab(layoutRef.current, id))
-    },
-    [commitLayout],
-  )
-
-  const handleClose = useCallback(
-    (key: string) => {
-      const id = String(key || '').trim()
-      const tab = layoutRef.current.tabs.find((row) => row.key === id)
-      if (tab?.typeId === BOT_SETTINGS_TAB_TYPE_ID) {
-        botEditRef.current?.closeSettings()
-      }
-      commitLayout(closeTab(layoutRef.current, id))
-    },
-    [commitLayout],
-  )
-
-  /** 助手设置已改为弹窗；顺带收掉布局里残留的旧页签。 */
-  const pruneBotSettingsTab = useCallback(() => {
-    const hit = layoutRef.current.tabs.find((row) => row.typeId === BOT_SETTINGS_TAB_TYPE_ID)
-    if (!hit) return
-    commitLayout(closeTab(layoutRef.current, hit.key))
-  }, [commitLayout])
-
-  const openBotSettingsTab = useCallback(
-    (_info: HostBotSettingsOpen) => {
-      pruneBotSettingsTab()
-    },
-    [pruneBotSettingsTab],
-  )
-
-  const closeBotSettingsTab = pruneBotSettingsTab
-
   /**
    * 助手删除：丢掉本地转录 / bucket / 挂起权限 / listen。
    * 所属助手的页签架子一并清掉。若删的是当前主会话对应的助手：清空 mainSessionId。
@@ -637,181 +616,7 @@ export function AutoAIHostApp() {
   )
 
   /** 插件列动态上限：宿主行宽减去会话列最小宽与分隔条。 */
-  const getPluginMaxWidth = useCallback((rowWidth: number) => {
-    return Math.max(
-      MIN_PLUGIN_PANEL_WIDTH,
-      Math.floor(rowWidth) - MIN_CHAT_COLUMN_WIDTH - HOST_COLUMN_RESIZER_WIDTH,
-    )
-  }, [])
-
-  /**
-   * 窗口缩放 / 视口变化时夹紧左右列，避免窄窗下聊天列被挤没。
-   * 拖拽中（shell 带 is-column-resizing）跳过，以免覆盖指针实时宽度。
-   */
-  useEffect(() => {
-    const shell = shellRef.current
-    if (!shell) return
-
-    const applyClamp = () => {
-      if (shell.classList.contains('is-column-resizing')) return
-      const shellWidth = shell.getBoundingClientRect().width
-      const row = viewRowRef.current
-      const rowWidth = row ? row.getBoundingClientRect().width : shellWidth
-      const current = layoutRef.current
-      const occupiedForSidebar =
-        current.pluginPanelOpen && !pluginMaximized
-          ? MIN_PLUGIN_PANEL_WIDTH + HOST_COLUMN_RESIZER_WIDTH
-          : 0
-      const next = clampLayoutColumns(
-        current,
-        shellWidth,
-        rowWidth,
-        occupiedForSidebar,
-      )
-      if (next !== current) commitLayout(next)
-    }
-
-    const ro = new ResizeObserver(() => applyClamp())
-    ro.observe(shell)
-    const row = viewRowRef.current
-    if (row) ro.observe(row)
-    window.visualViewport?.addEventListener('resize', applyClamp)
-    window.addEventListener('resize', applyClamp)
-    applyClamp()
-    return () => {
-      ro.disconnect()
-      window.visualViewport?.removeEventListener('resize', applyClamp)
-      window.removeEventListener('resize', applyClamp)
-    }
-  }, [
-    commitLayout,
-    pluginMaximized,
-    layout.pluginPanelOpen,
-    chat.user,
-    botsLoading,
-  ])
-
-  const handleAdd = useCallback(
-    (typeId: string) => {
-      const type = findTabType(catalog, typeId)
-      if (!type) return
-      commitLayout(openOrFocusTab(layoutRef.current, type).layout)
-    },
-    [catalog, commitLayout],
-  )
-
-  /** 本窗口手势：打开或聚焦 plugin:view 页签（不经 plugin.call）。 */
-  const bringPluginViewFront = useCallback(
-    (plugin: string, view: string) => {
-      const type = findTabType(catalogRef.current, viewTypeId(plugin, view))
-      if (!type) return
-      commitLayout(openOrFocusTab(layoutRef.current, type).layout)
-    },
-    [commitLayout],
-  )
-
-  useEffect(() => {
-    setOpenPluginViewHandler(bringPluginViewFront)
-    return () => setOpenPluginViewHandler(null)
-  }, [bringPluginViewFront])
-
-  /**
-   * 打开当前会话所属助手的设置。focusPlugin 时滚到该插件配置。
-   */
-  const openPluginManager = useCallback((focusPlugin?: string) => {
-    const focus = String(focusPlugin || '').trim() || consumePluginSettingsFocus()
-    if (focus) requestPluginSettingsFocus(focus)
-    let next = layoutRef.current
-    for (const tab of next.tabs) {
-      if (tab.typeId === 'plugin:manager' || tab.typeId.endsWith(':manager')) {
-        const view = viewsRef.current.find((row) => row.plugin + ':' + row.id === tab.typeId)
-        if (view?.hostEntry === 'settings' || tab.typeId === 'plugin:manager') {
-          next = closeTab(next, tab.key)
-        }
-      }
-    }
-    if (next !== layoutRef.current) commitLayout(next)
-    botEditRef.current?.openSettings(focus)
-  }, [commitLayout])
-
-  /** 打开宿主内置帮助页签（文档 + 反馈）。 */
-  const openHelp = useCallback(() => {
-    commitLayout(openOrFocusTab(layoutRef.current, HELP_TAB_TYPE).layout)
-  }, [commitLayout])
-
-  /**
-   * 打开或聚焦内置插件页签；已是当前活跃页签且面板展开时再点一次则关闭。
-   */
-  const openOrToggleBuiltinTab = useCallback(
-    (type: HostTabType, title?: string) => {
-      const cur = layoutRef.current
-      const hit = cur.tabs.find((tab) => tab.typeId === type.id)
-      if (hit && cur.pluginPanelOpen && cur.activePluginKey === hit.key) {
-        commitLayout(closeTab(cur, hit.key))
-        return
-      }
-      const label = String(title || type.title || '').trim() || type.title
-      commitLayout(openOrFocusTab(cur, type, label).layout)
-    },
-    [commitLayout],
-  )
-
-  /** 当前活跃插件页签是否为给定 typeId。 */
-  const isBuiltinTabActive = useCallback(
-    (typeId: string) =>
-      layout.pluginPanelOpen &&
-      pluginTabs.some(
-        (tab) => tab.typeId === typeId && tab.key === layout.activePluginKey,
-      ),
-    [layout.activePluginKey, layout.pluginPanelOpen, pluginTabs],
-  )
-
-  /**
-   * 打开或聚焦某会话的「执行」页签（状态 / 点开长任务同一套）。
-   * 已是当前活跃执行页签且面板展开时再点一次则关闭。
-   */
-  const openSessionDetail = useCallback(
-    (sessionId: string, title?: string, opts?: { toggle?: boolean }) => {
-      const sid = String(sessionId || '').trim()
-      if (!sid) return
-      const type = sessionDetailTabType(sid, title)
-      if (opts?.toggle) {
-        openOrToggleBuiltinTab(type, type.title)
-        return
-      }
-      commitLayout(openOrFocusTab(layoutRef.current, type, type.title).layout)
-    },
-    [commitLayout, openOrToggleBuiltinTab],
-  )
-
-  /** 打开或聚焦某会话的「变更」页签（文件变更列表）。 */
-  const openSessionChanges = useCallback(
-    (sessionId: string, title?: string) => {
-      const sid = String(sessionId || '').trim()
-      if (!sid) return
-      const type = sessionChangesTabType(sid, title)
-      commitLayout(openOrFocusTab(layoutRef.current, type, type.title).layout)
-    },
-    [commitLayout],
-  )
-
-  /** 打开通话页签；未接通时自动接通。通话中再点可收起页签。 */
-  const openVoiceCall = useCallback(
-    (sessionId: string, opts?: { toggle?: boolean }) => {
-      const sid = String(sessionId || '').trim()
-      if (!sid) return
-      const type = voiceCallTabType(sid)
-      const snap = getVoiceCallSnapshot(sid)
-      const busy = snap.status === 'live' || snap.status === 'connecting'
-      if (!busy) void startVoiceCallFor(sid)
-      if (opts?.toggle && busy) {
-        openOrToggleBuiltinTab(type, type.title)
-        return
-      }
-      commitLayout(openOrFocusTab(layoutRef.current, type, type.title).layout)
-    },
-    [commitLayout, openOrToggleBuiltinTab],
-  )
+  const getPluginMaxWidth = useCallback((rowWidth: number) => pluginMaxWidth(rowWidth), [])
 
   useEffect(() => {
     window.autoaiOpenPluginManager = () => {
@@ -825,35 +630,6 @@ export function AutoAIHostApp() {
       window.autoaiOpenCreateBot = undefined
     }
   }, [openPluginManager])
-
-  /** 为指定终端新开远控页签（页签级覆盖设备；当前架子内复用 type+device）。 */
-  const openRemoteFromTerminal = useCallback(
-    (terminalId: string, displayName: string) => {
-      try {
-        const device = String(terminalId || '').trim()
-        if (!device) throw new Error('工作环境 id 为空')
-        const entry = hostEntryView(views, 'remote')
-        const type = findTabType(catalogFromViews([entry]), viewTypeId(entry.plugin, entry.id))
-        if (!type) throw new Error('远控页签未就绪')
-        const label = String(displayName || '').trim() || device
-        commitLayout(
-          openOrFocusTab(layoutRef.current, type, '远控 · ' + label, {
-            workspaceDevice: device,
-            workspaceDeviceLabel: label,
-          }).layout,
-        )
-      } catch (err) {
-        toast.error(remoteOpenFailureText(err))
-      }
-    },
-    [commitLayout, toast, views],
-  )
-
-  useEffect(() => {
-    return registerWorkspaceHostBridge({
-      openRemote: openRemoteFromTerminal,
-    })
-  }, [openRemoteFromTerminal])
 
   const handleActivateBot = useCallback(
     (sessionId: string) => {
@@ -933,10 +709,8 @@ export function AutoAIHostApp() {
       onCreate={() => botEditRef.current?.openCreate()}
     />
   )
-  const mainBot = useMemo(
-    () => (mainSid ? bots.find((row) => botSessionIdOf(row) === mainSid) || null : null),
-    [bots, mainSid],
-  )
+  // 主会话对应的助手：纯函数放在登录态早期 return 之后（不占 hooks 位，避免登录后 hooks 数量变化触发 React #310）。
+  const mainBot = mainBotForSession(bots, mainSid)
   const setupPage =
     mainBot && !botWorkspaceDeviceOf(mainBot) ? (
       <HostNoWorkspace

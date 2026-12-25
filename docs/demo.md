@@ -18,7 +18,7 @@ curl -sS http://127.0.0.1:8765/healthz
 {"data":{"modules":[{"name":"auth","ok":true},{"name":"bots","ok":true},{"name":"session","ok":true},{"name":"runtimepkg","ok":true},{"name":"runtime","ok":true},{"name":"channel","ok":true}]},"ok":true}
 ```
 
-真实健康检查路由是 `/healthz`；`/api/version`、`/api/health` 不存在（404）。`/api/runtime/version` 需要带 `?os=linux&arch=x64` 才会读取 runtime 制品并返回 `version`（本仓库 v0.2.101 为 `0.2.101`）；无参数时返回 `ok:true` 且 `version` 为空字符串，属正常现象。
+真实健康检查路由是 `/healthz`；`/api/version`、`/api/health` 不存在（404）。`/api/runtime/version` 需要带 `?os=linux&arch=x64` 才会读取 runtime 制品并返回 `version`（本仓库 v0.2.102 为 `0.2.102`）；无参数时返回 `ok:true` 且 `version` 为空字符串，属正常现象。
 
 ## 2. 本地开发登录（仅本机）
 
@@ -52,7 +52,7 @@ curl -sS -b /tmp/autoai-cookies.txt http://127.0.0.1:8765/api/auth/me
    bun run build:runtime
    ```
 
-   它生成当前平台的 `autoai-runtime` 并复制到 `{WS_AGENTS_ROOT}/runtime-artifacts`（或 `AUTOAI_RUNTIME_ARTIFACTS`），例如 `autoai-runtime-linux-x64` 与同名 `.json` 清单（`version` 为 `0.2.101`）。
+   它生成当前平台的 `autoai-runtime` 并复制到 `{WS_AGENTS_ROOT}/runtime-artifacts`（或 `AUTOAI_RUNTIME_ARTIFACTS`），例如 `autoai-runtime-linux-x64` 与同名 `.json` 清单（`version` 为 `0.2.102`）。
 
 2. 在界面点「添加本机」，按提示复制安装命令到目标机执行（命令包含一次性 token，请勿公开分享）。Linux 安装脚本支持经 `bash -s --` 传入 `--dry-run`（只打印检测结果与目标路径，不下载不写入）、`--no-restart`（只更新二进制与配置，不停/不重启旧 runtime）和 `--config PATH`（独立配置文件路径）：
 
@@ -106,7 +106,7 @@ WebSocket 入口为 `/ws?channel=web&userId=<用户>&sessionId=<会话>`。发�
 
 ## 6. 截图
 
-以下截图来自本机**隔离部署**的真实界面（独立端口 `8765` + 独立 PostgreSQL 数据目录 `55439`，`WS_LOCAL_LOGIN=1`，没有助手与可用工作环境时的空状态；**未展示 AI 对话**；2026-12-19 在 v0.2.23 的隔离实例上重拍）：
+以下截图来自本机**隔离部署**的真实界面（独立端口与独立 PostgreSQL 数据目录，`WS_LOCAL_LOGIN=1`，没有助手与可用工作环境时的空状态；**未展示 AI 对话**；2026-12-25 在本地隔离实例上用当前 main 代码（v0.2.102）重拍）：
 
 | 登录页 | 工作台空状态 | 新建助手弹窗 |
 |---|---|---|
@@ -117,7 +117,7 @@ WebSocket 入口为 `/ws?channel=web&userId=<用户>&sessionId=<会话>`。发�
 截图对应的真实界面要素（可用它核对文档是否过期）：
 
 - 登录页：未配置 Google/OIDC 时只有「本地登录」入口，不展示任何账号；
-- 工作台空状态：助手列表与「新建助手」入口（历史截图中的三步引导卡片已在 v0.2.94 移除）；
+- 工作台空状态：助手列表与「新建助手」入口（无助手且无可用工作环境时显示「先给助手选工作环境」；历史截图中的三步引导卡片已在 v0.2.94 移除）；
 - 新建助手弹窗：工作环境是**必选**下拉框（无可用设备时显示「必选：选择工作环境」），旁边是「添加本机 / 新建 Ubuntu 云桌面 / 刷新」；
 - 新建助手弹窗里点「添加本机」时先**只读检查 runtime 制品**，显示「已就绪（含版本）」或缺失提示，制品缺失时不会生成安装命令。
 

@@ -61,7 +61,7 @@ chmod +x autoai-runtime-linux-x64
 docker compose up --build
 ```
 
-已有预构建镜像时可不构建（默认稳定版 v0.2.101，`linux/amd64` + `linux/arm64`，镜像内置 runtime）：
+已有预构建镜像时可不构建（默认稳定版 v0.2.102，`linux/amd64` + `linux/arm64`，镜像内置 runtime）：
 
 ```bash
 docker compose -f docker-compose.ghcr.yml up -d
@@ -95,7 +95,7 @@ set -a && source .env && set +a
 不想本地编译时可从 [GitHub Releases](https://github.com/songzhang-coder/autobot/releases) 直接下载当前版本 `vX.Y.Z` 的产物：
 
 ```bash
-VER=0.2.101
+VER=0.2.102
 BASE="https://github.com/songzhang-coder/autobot/releases/download/v${VER}"
 curl -fL -O "${BASE}/SHA256SUMS.txt"
 curl -fL -O "${BASE}/autobot-server-linux-x64"
@@ -122,6 +122,8 @@ mv autoai-runtime-linux-x64.json .ws-agents/runtime-artifacts/autoai-runtime-lin
 
 浏览器打开 `http://127.0.0.1:8765/`。
 
+![登录页（本地登录）](images/login.png)
+
 - 本机开发：`.env` 里设 `WS_LOCAL_LOGIN=1` 后重启网关，登录页会出现 **本地登录（仅本机开发）**；也可以直接访问 `/api/auth/local/login`。
 - 团队/生产：配置 Google（`GOOGLE_CLIENT_*`，见 [google-login.md](google-login.md)）或企业 OIDC（见 [sso-oidc.md](sso-oidc.md)）。
 
@@ -141,6 +143,8 @@ mv autoai-runtime-linux-x64.json .ws-agents/runtime-artifacts/autoai-runtime-lin
 ## 4. 添加本机工作环境（约 1 分钟）
 
 Agent 需要一台能执行命令的机器（本机或 SSH 主机）：
+
+![新建助手弹窗：工作环境必选，可添加本机或新建云桌面](images/new-assistant.png)
 
 1. 在空工作台点 **「新建助手」**，在弹窗的工作环境区域点 **「添加本机」**（已有助手时：助手设置 →「插件设置」→「远控」→「添加环境」→「添加本机」，或在助手设置 →「工作环境」里添加）。弹窗会先只读检查当前平台的 runtime 制品，显示「正在检查 / 已就绪（含版本）/ 缺失」；缺失时先按提示运行 `bun run build:runtime`，或从 [GitHub Release](https://github.com/songzhang-coder/autobot/releases) 下载 `autoai-runtime-<os>-<arch>` 与同名 `.json` 放到制品目录，制品就绪后才会生成安装命令。
 2. 在**目标机器**上执行页面给出的安装命令（Linux / macOS / Windows 各有对应命令）。若该机器已装有被其它服务管理的 runtime，命令里请保留 `--no-restart`，避免中断既有运行。
