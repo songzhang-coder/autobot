@@ -23,7 +23,8 @@ func (p *promptStub) EnqueuePrompt(_ context.Context, req app.PromptEnqueueReque
 	p.prompt = append(p.prompt, req)
 	return "q1", nil
 }
-func (p *promptStub) StopBotServe(string) {}
+func (p *promptStub) StartRunningBot(context.Context, string, string) error { return nil }
+func (p *promptStub) StopBotServe(string)                                   {}
 
 func (p *promptStub) DetachSession(context.Context, string) error { return nil }
 func (p *promptStub) RegisterChannelConnection(context.Context, app.ChannelConnectionRequest) (string, error) {

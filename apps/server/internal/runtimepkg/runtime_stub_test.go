@@ -33,8 +33,9 @@ func (s *runtimeStub) EnqueuePrompt(ctx context.Context, req app.PromptEnqueueRe
 	s.prompt = append(s.prompt, req)
 	return "q1", nil
 }
-func (s *runtimeStub) StopBotServe(string)                         {}
-func (s *runtimeStub) DetachSession(context.Context, string) error { return nil }
+func (s *runtimeStub) StartRunningBot(context.Context, string, string) error { return nil }
+func (s *runtimeStub) StopBotServe(string)                                   {}
+func (s *runtimeStub) DetachSession(context.Context, string) error           { return nil }
 func (s *runtimeStub) RegisterChannelConnection(context.Context, app.ChannelConnectionRequest) (string, error) {
 	return "", nil
 }

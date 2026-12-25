@@ -93,6 +93,26 @@ func (m *Manager) botEternalEligible(ctx context.Context, userID, sessionID stri
 	return proto != "cursor" && !kernel.IsRealtimeModelProtocol(proto)
 }
 
+// StartRunningBot 网关启动时拉起一条 running 助手。
+// 先登记会话，listen 才能订 /ws 投递；本尊再起常驻 loop。Cursor 等非本尊 loop 只登记会话。
+func (m *Manager) StartRunningBot(ctx context.Context, userID, sessionID string) error {
+	sessionID = NormalizeSessionID(sessionID)
+	userID = strings.TrimSpace(userID)
+	if m == nil || sessionID == "" || userID == "" {
+		return errors.New("session id is required")
+	}
+	if _, err := m.AttachSession(ctx, app.SessionAttachRequest{
+		UserID: userID, SessionID: sessionID, Mode: app.SessionAttachHeadless,
+	}); err != nil {
+		return err
+	}
+	err := m.EnsureBotServe(ctx, userID, sessionID)
+	if errors.Is(err, errBotServeLegacy) {
+		return nil
+	}
+	return err
+}
+
 // EnsureBotServe 冷启动本尊常驻 loop；已在跑则直接返回。
 func (m *Manager) EnsureBotServe(ctx context.Context, userID, sessionID string) error {
 	sessionID = NormalizeSessionID(sessionID)

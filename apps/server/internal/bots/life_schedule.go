@@ -14,10 +14,59 @@ import (
 	"github.com/google/uuid"
 )
 
-// Start 认领到期的助手醒来。
+// Start 拉起全部 running 助手，并认领到期醒来。
 func (m *Module) Start(ctx context.Context) error {
+	go m.serveRunningBots(ctx)
 	go m.run(ctx)
 	return nil
+}
+
+// serveRunningBots 网关启动后把每条 running 助手拉起来。
+// 暂停的助手不在名单里。工作区尚未连回时隔两秒再拉，直到成功或进程退出。
+func (m *Module) serveRunningBots(ctx context.Context) {
+	if m.ctx == nil || m.ctx.Store == nil || m.ctx.Runtime == nil {
+		return
+	}
+	pending := map[string]store.Bot{}
+	listed := false
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if !listed {
+			rows, err := m.ctx.Store.ListRunningBots(ctx)
+			if err != nil {
+				slog.Warn("assistant start list", "err", err)
+			} else {
+				listed = true
+				for _, b := range rows {
+					pending[b.ID] = b
+				}
+			}
+		}
+		for id, b := range pending {
+			sid := strings.TrimSpace(b.SessionID)
+			user := strings.TrimSpace(b.OwnerUserID)
+			if sid == "" || user == "" {
+				delete(pending, id)
+				continue
+			}
+			if err := m.ctx.Runtime.StartRunningBot(ctx, user, sid); err != nil {
+				slog.Warn("assistant start", "user", user, "bot", b.ID, "err", err)
+				continue
+			}
+			slog.Info("assistant started", "user", user, "bot", b.ID, "sessionId", sid)
+			delete(pending, id)
+		}
+		if listed && len(pending) == 0 {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
 }
 
 func (m *Module) run(ctx context.Context) {

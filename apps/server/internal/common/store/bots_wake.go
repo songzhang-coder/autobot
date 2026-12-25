@@ -213,6 +213,28 @@ func (s *Store) ArmBotWakeFromCron(ctx context.Context, ownerUserID, botID strin
 	return s.SetBotWakeAt(ctx, ownerUserID, botID, next)
 }
 
+// ListRunningBots 列出全部 running 助手，供网关启动时逐个拉起。
+func (s *Store) ListRunningBots(ctx context.Context) ([]Bot, error) {
+	rows, err := s.query(ctx, `SELECT `+botSelectCols+`
+		FROM bots
+		WHERE status = $1
+		ORDER BY owner_user_id ASC, id ASC`,
+		BotStatusRunning)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Bot{}
+	for rows.Next() {
+		b, err := scanBot(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
 // ListDueBots 列出 running 且工作钟已到期的助手；不清空闹钟（投递成功后再清）。
 func (s *Store) ListDueBots(ctx context.Context, now string) ([]Bot, error) {
 	now = strings.TrimSpace(now)

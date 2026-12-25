@@ -56,6 +56,8 @@ type RuntimeManager interface {
 	AttachSession(ctx context.Context, req SessionAttachRequest) (SessionAttachResult, error)
 	HandleSessionMessage(ctx context.Context, sessionID, channel string, payload []byte) error
 	EnqueuePrompt(ctx context.Context, req PromptEnqueueRequest) (runID string, err error)
+	// StartRunningBot 网关启动时拉起 running 助手：登记会话，本尊再起常驻 loop。
+	StartRunningBot(ctx context.Context, userID, sessionID string) error
 	// StopBotServe 暂停/删除助手时拆掉常驻 loop。
 	StopBotServe(sessionID string)
 	DetachSession(ctx context.Context, sessionID string) error
