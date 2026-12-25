@@ -15,15 +15,17 @@ var envKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 
 // HostUI 是 ui.json 声明的宿主槽位与环境变量（不进 Codex/Cursor 导出包）。
 type HostUI struct {
-	Commands      []CommandContribution
-	Env           plugincontract.EnvContribution
-	Settings      plugincontract.SettingsForm
-	SessionFields []SessionFieldContribution
-	Views         []ViewContribution
-	Overlays      []OverlayContribution
-	ChannelSlots  plugincontract.ChannelSlotsContribution
-	WakeSlots     plugincontract.WakeSlotsContribution
-	On            []plugincontract.Subscription
+	Commands       []CommandContribution
+	Env            plugincontract.EnvContribution
+	Settings       plugincontract.SettingsForm
+	SessionFields  []SessionFieldContribution
+	Views          []ViewContribution
+	Overlays       []OverlayContribution
+	ChannelSlots   plugincontract.ChannelSlotsContribution
+	WakeSlots      plugincontract.WakeSlotsContribution
+	LlmSlots       plugincontract.LlmSlotsContribution
+	WorkspaceSlots plugincontract.WorkspaceSlotsContribution
+	On             []plugincontract.Subscription
 	// EnvSchema 是 env.schema 指向的 JSON Schema 文档；EnvKeys 是其 properties 的键（升序），即本插件持有的环境变量。
 	EnvSchema map[string]any
 	EnvKeys   []string
@@ -58,6 +60,8 @@ func loadHostUI(files Files) (HostUI, error) {
 	out.Overlays = doc.Overlays
 	out.ChannelSlots = doc.ChannelSlots
 	out.WakeSlots = doc.WakeSlots
+	out.LlmSlots = doc.LlmSlots
+	out.WorkspaceSlots = doc.WorkspaceSlots
 	out.On = doc.On
 	if out.Env.Schema == "" {
 		if len(out.Settings.Keys) > 0 {

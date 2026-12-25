@@ -6,6 +6,7 @@ import {
   applyBotWakeChanged,
   botsChangeSnapshot,
   dutyTargetBot,
+  keepValidLlmSlot,
   keepValidModelProviderId,
   keepValidOptionIds,
   migrateWorkspaceToastText,
@@ -140,6 +141,9 @@ describe('hostBotListState', () => {
     expect(keepValidModelProviderId('m2', rows)).toBe('m2')
     expect(keepValidModelProviderId('gone', rows)).toBe('')
     expect(keepValidModelProviderId('', rows)).toBe('')
+    expect(keepValidLlmSlot('m1', rows)).toBe('m1')
+    expect(keepValidLlmSlot('gone', rows)).toBe('')
+    expect(keepValidLlmSlot('', rows)).toBe('')
   })
 
   it('workspaceLabelFor falls back to the device id', () => {

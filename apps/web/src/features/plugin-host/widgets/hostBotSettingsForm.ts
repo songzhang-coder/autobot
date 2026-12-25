@@ -4,7 +4,9 @@ import {
   botChannelSlotsOf,
   botDutyOf,
   botListTitle,
+  botLlmSlotOf,
   botModelProviderIdOf,
+  botSubtaskLlmSlotsOf,
   botSubtaskModelProviderIdsOf,
   botWakeSlotsOf,
   botWorkspaceDeviceLabelOf,
@@ -19,6 +21,8 @@ export type HostBotFormValues = {
   avatar: string
   modelProviderId: string
   subtaskModelProviderIds: string[]
+  llmSlot: string
+  subtaskLlmSlots: string[]
   fastMode: boolean
   channelSlots: string[]
   wakeSlots: string[]
@@ -33,6 +37,8 @@ export type HostBotCreatePayload = {
   avatarUrl: string
   modelProviderId: string
   subtaskModelProviderIds: string[]
+  llmSlot: string
+  subtaskLlmSlots: string[]
   channelSlots: string[]
   wakeSlots: string[]
   workspaceDevice: string
@@ -45,6 +51,8 @@ export type HostBotUpdatePayload = {
   avatarUrl: string
   modelProviderId: string
   subtaskModelProviderIds: string[]
+  llmSlot: string
+  subtaskLlmSlots: string[]
   fastMode: boolean
   channelSlots: string[]
   wakeSlots: string[]
@@ -58,6 +66,8 @@ export function botFormForItem(item: BotListItem): HostBotFormValues {
     avatar: botAvatarOf(item),
     modelProviderId: botModelProviderIdOf(item),
     subtaskModelProviderIds: botSubtaskModelProviderIdsOf(item),
+    llmSlot: botLlmSlotOf(item),
+    subtaskLlmSlots: botSubtaskLlmSlotsOf(item),
     fastMode: Boolean(item.fastMode),
     channelSlots: botChannelSlotsOf(item),
     wakeSlots: botWakeSlotsOf(item),
@@ -77,6 +87,8 @@ export function botCreatePayload(
     avatarUrl: form.avatar,
     modelProviderId: form.modelProviderId,
     subtaskModelProviderIds: form.subtaskModelProviderIds,
+    llmSlot: form.llmSlot,
+    subtaskLlmSlots: form.subtaskLlmSlots,
     channelSlots: form.channelSlots,
     wakeSlots: form.wakeSlots,
     workspaceDevice: form.workspaceDevice,
@@ -91,6 +103,8 @@ export function botUpdatePayload(form: HostBotFormValues): HostBotUpdatePayload 
     avatarUrl: form.avatar,
     modelProviderId: form.modelProviderId,
     subtaskModelProviderIds: form.subtaskModelProviderIds,
+    llmSlot: form.llmSlot,
+    subtaskLlmSlots: form.subtaskLlmSlots,
     fastMode: form.fastMode,
     channelSlots: form.channelSlots,
     wakeSlots: form.wakeSlots,

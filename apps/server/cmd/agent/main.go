@@ -98,8 +98,8 @@ func main() {
 		deskMod,
 		ingressMod,
 	}
-	// 插件动作执行器注入：Agent 工具与 WS 通道共用 runtimepkg 的 ExecutePluginAction。
-	runtimeManager.SetPluginActionRunner(func(ctx context.Context, user, sessionID string, call tools.PluginActionCall) (map[string]any, error) {
+	// 插件动作执行器注入：Agent 工具、WS 通道与助手模型插槽共用 runtimepkg 的 ExecutePluginAction。
+	runPluginAction := func(ctx context.Context, user, sessionID string, call tools.PluginActionCall) (map[string]any, error) {
 		for _, mod := range modules {
 			rp, ok := mod.(*runtimepkg.Module)
 			if !ok {
@@ -119,6 +119,10 @@ func main() {
 			return res.Data, nil
 		}
 		return nil, errors.New("runtime module unavailable")
+	}
+	runtimeManager.SetPluginActionRunner(runPluginAction)
+	botsMod.SetPluginActionRunner(func(ctx context.Context, user, sessionID, plugin, action string, input map[string]any) (map[string]any, error) {
+		return runPluginAction(ctx, user, sessionID, tools.PluginActionCall{Plugin: plugin, Action: action, Input: input})
 	})
 	if devices := deskManager.Devices(); devices != nil {
 		devices.SetVoiceAttacher(func(ctx context.Context, sessionID, userID string, conn *websocket.Conn) error {

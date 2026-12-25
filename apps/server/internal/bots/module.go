@@ -23,7 +23,8 @@ type Module struct {
 	app.BaseModule
 	ctx *app.AppContext
 
-	workspace WorkspaceEnsurer
+	workspace    WorkspaceEnsurer
+	pluginAction PluginActionFunc
 
 	sleepMu      sync.Mutex
 	pendingSleep map[string]pendingSleep
@@ -33,6 +34,14 @@ type Module struct {
 
 	migrateMu sync.Mutex
 	migrating map[string]struct{}
+}
+
+// PluginActionFunc 在指定会话上执行插件动作；保存模型插槽与长任务创建走这一入口。
+type PluginActionFunc func(ctx context.Context, user, sessionID, plugin, action string, input map[string]any) (map[string]any, error)
+
+// SetPluginActionRunner 注入插件动作执行器，与 WS 通道、turn.started 同一套 ExecutePluginAction。
+func (m *Module) SetPluginActionRunner(fn PluginActionFunc) {
+	m.pluginAction = fn
 }
 
 // NewModule 构造助手模块。
@@ -55,6 +64,18 @@ func (m *Module) RegisterRoutes(mux *http.ServeMux) error {
 func (m *Module) createBot(
 	ctx context.Context,
 	user, title, duty, avatarURL, modelProviderID string,
+	subtaskModelProviderIDs []string,
+	workspaceDevice, workspaceDeviceLabel string,
+) (store.Bot, error) {
+	return m.createBotWithSlots(ctx, user, title, duty, avatarURL, "", nil, modelProviderID, subtaskModelProviderIDs, workspaceDevice, workspaceDeviceLabel)
+}
+
+// createBotWithSlots 创建助手并绑定工作环境；模型插槽（llmSlot/subtaskLlmSlots）由归属插件 syncModel 展开。
+func (m *Module) createBotWithSlots(
+	ctx context.Context,
+	user, title, duty, avatarURL, llmSlot string,
+	subtaskLlmSlots []string,
+	modelProviderID string,
 	subtaskModelProviderIDs []string,
 	workspaceDevice, workspaceDeviceLabel string,
 ) (store.Bot, error) {
@@ -99,9 +120,21 @@ func (m *Module) createBot(
 			return b, err
 		}
 	}
-	// 选定机就绪后再 intro，避免回合跑在占位/错误设备上。
+	// 选定机就绪后再绑模型插槽并 intro，插件动作跑在已对齐的克隆上。
 	if err := m.ensureBotWorkspaceDirs(ctx, user, b.ID, device); err != nil {
 		return b, err
+	}
+	if strings.TrimSpace(llmSlot) != "" {
+		b, err = m.bindLlmSlot(ctx, user, b.ID, b.SessionID, llmSlot)
+		if err != nil {
+			return b, err
+		}
+	}
+	if len(subtaskLlmSlots) > 0 {
+		b, err = m.bindSubtaskLlmSlots(ctx, user, b.ID, subtaskLlmSlots)
+		if err != nil {
+			return b, err
+		}
 	}
 	m.startIntroTurn(ctx, user, b.SessionID)
 	return b, nil

@@ -107,6 +107,20 @@ export function buildSettingsCatalog(mode: 'create' | 'edit'): SettingHit[] {
       keywords: '子任务 长任务',
     },
     {
+      id: 'llm-slot',
+      section: 'model',
+      title: '主模型插槽',
+      desc: '绑定插件登记的模型插槽；由插件把所选服务商写入会话模型键。不选时用网关默认模型',
+      keywords: '模型插槽 llm slot 主模型',
+    },
+    {
+      id: 'subtask-llm-slots',
+      section: 'model',
+      title: '长任务模型池',
+      desc: '可多选；每新建一条长任务按勾选顺序轮询一条插槽。不选则与主模型相同。',
+      keywords: '长任务 子任务 模型池 插槽 轮询',
+    },
+    {
       id: 'duty',
       section: 'duty',
       title: '职责说明',

@@ -73,6 +73,8 @@ export type HostBotSettingsModalProps = {
   avatarUrl: string
   modelProviderId: string
   subtaskModelProviderIds: string[]
+  llmSlot: string
+  subtaskLlmSlots: string[]
   fastMode: boolean
   channelSlots: string[]
   wakeSlots: string[]
@@ -91,6 +93,9 @@ export type HostBotSettingsModalProps = {
   wakeSlotOptions: HostBotChannelSlotOption[]
   wakeSlotOptionsLoading: boolean
   wakeSlotOptionsError: string
+  llmSlotOptions: HostBotChannelSlotOption[]
+  llmSlotOptionsLoading: boolean
+  llmSlotOptionsError: string
   /** 已有助手时并入这个助手的插件设置、本地、商店、合并请求。 */
   botId?: string
   focusPlugin?: string
@@ -107,6 +112,8 @@ export type HostBotSettingsModalProps = {
   onAvatarPickError: (message: string) => void
   onModelProviderIdChange: (value: string) => void
   onSubtaskModelProviderIdsChange: (value: string[]) => void
+  onLlmSlotChange: (value: string) => void
+  onSubtaskLlmSlotsChange: (value: string[]) => void
   onFastModeChange: (value: boolean) => void
   onChannelSlotsChange: (value: string[]) => void
   onWakeSlotsChange: (value: string[]) => void
@@ -124,6 +131,8 @@ export function HostBotSettingsModal({
   avatarUrl,
   modelProviderId,
   subtaskModelProviderIds,
+  llmSlot,
+  subtaskLlmSlots,
   fastMode,
   channelSlots,
   wakeSlots,
@@ -142,6 +151,9 @@ export function HostBotSettingsModal({
   wakeSlotOptions,
   wakeSlotOptionsLoading,
   wakeSlotOptionsError,
+  llmSlotOptions,
+  llmSlotOptionsLoading,
+  llmSlotOptionsError,
   botId = '',
   focusPlugin = '',
   focusSeq = 0,
@@ -156,16 +168,21 @@ export function HostBotSettingsModal({
   onAvatarPickError,
   onModelProviderIdChange,
   onSubtaskModelProviderIdsChange,
+  onLlmSlotChange,
+  onSubtaskLlmSlotsChange,
   onFastModeChange,
   onChannelSlotsChange,
   onWakeSlotsChange,
   onWorkspaceDeviceChange,
 }: HostBotSettingsModalProps) {
   const subtaskSelected = new Set(subtaskModelProviderIds)
+  const subtaskLlmSelected = new Set(subtaskLlmSlots)
   const channelSelected = new Set(channelSlots)
   const wakeSelected = new Set(wakeSlots)
   const toggleSubtaskModel = (id: string) =>
     onSubtaskModelProviderIdsChange(toggleId(subtaskModelProviderIds, id))
+  const toggleSubtaskLlmSlot = (id: string) =>
+    onSubtaskLlmSlotsChange(toggleId(subtaskLlmSlots, id))
   const toggleChannelSlot = (id: string) => onChannelSlotsChange(toggleId(channelSlots, id))
   const toggleWakeSlot = (id: string) => onWakeSlotsChange(toggleId(wakeSlots, id))
   const scroller = useRef<HTMLDivElement | null>(null)
@@ -181,6 +198,8 @@ export function HostBotSettingsModal({
   const category = mode === 'create' ? '新建助手' : '助手'
   const modelEmpty = modelOptionsEmptyText(modelOptionsError)
   const modelPlaceholder = modelOptionsLoading ? '加载模型…' : '选择模型服务'
+  const llmSlotEmpty = modelOptionsEmptyText(llmSlotOptionsError)
+  const llmSlotPlaceholder = llmSlotOptionsLoading ? '加载模型插槽…' : '选择模型插槽'
   const q = query.trim().toLowerCase()
 
   const settingsCatalog = useMemo<SettingHit[]>(() => buildSettingsCatalog(mode), [mode])
@@ -511,6 +530,61 @@ export function HostBotSettingsModal({
                           checked={subtaskSelected.has(opt.value)}
                           disabled={saving}
                           onChange={() => toggleSubtaskModel(opt.value)}
+                        />
+                      ))
+                    )}
+                  </div>
+                </div>
+              ) : null}
+
+              {settingVisible('llm-slot') ? (
+                <div className="host-bot-setting">
+                  <div className="host-bot-setting-title">
+                    <span className="host-bot-setting-category">{category}: </span>
+                    主模型插槽
+                  </div>
+                  <div className="host-bot-setting-desc">
+                    可选的模型插槽来自插件登记（llm 插件 listLlmSlots）；选中后由插件 syncModel 把服务商写入会话模型键。不选时用网关默认模型
+                  </div>
+                  <div className="host-bot-setting-control">
+                    <Combobox
+                      id="hostBotEditLlmSlot"
+                      value={llmSlot}
+                      options={llmSlotOptions}
+                      placeholder={llmSlotPlaceholder}
+                      emptyText={llmSlotEmpty}
+                      clearable
+                      disabled={saving || llmSlotOptionsLoading}
+                      onChange={onLlmSlotChange}
+                      aria-label="主模型插槽"
+                    />
+                  </div>
+                </div>
+              ) : null}
+
+              {settingVisible('subtask-llm-slots') ? (
+                <div className="host-bot-setting">
+                  <div className="host-bot-setting-title">
+                    <span className="host-bot-setting-category">{category}: </span>
+                    长任务模型池
+                  </div>
+                  <div className="host-bot-setting-desc">
+                    可多选；每新建一条长任务按勾选顺序轮询一条插槽。不选则与主模型相同。
+                  </div>
+                  <div className="host-bot-setting-control host-bot-setting-checks">
+                    {llmSlotOptionsLoading ? (
+                      <div className="host-bot-setting-desc">加载模型插槽…</div>
+                    ) : llmSlotOptions.length === 0 ? (
+                      <div className="host-bot-setting-desc">{llmSlotEmpty}</div>
+                    ) : (
+                      llmSlotOptions.map((opt) => (
+                        <Checkbox
+                          key={opt.value}
+                          id={'hostBotEditSubtaskLlmSlot-' + opt.value}
+                          label={opt.label}
+                          checked={subtaskLlmSelected.has(opt.value)}
+                          disabled={saving}
+                          onChange={() => toggleSubtaskLlmSlot(opt.value)}
                         />
                       ))
                     )}

@@ -21,29 +21,32 @@ const (
 
 // Bot 用户的一条助手，绑定一条活着的会话；生命字段只写在这一行。
 type Bot struct {
-	ID           string
-	OwnerUserID  string
-	Title        string
-	SessionID    string
-	Status       string
-	NextWakeAt   string // 工作钟：一次跟进 / cron / 急件
-	WakeText     string
-	WakeCron     string // JSON 数组：站立 cron，开轮不清
-	AvatarURL    string
-	ChannelSlots string // JSON 数组，元素 "plugin/slotId"
-	WakeSlots    string // JSON 数组，元素 "plugin/slotId"（唤醒插槽）
-	FastMode     bool   // 快速模式：主会话走追加协议；默认 false
-	CreatedAt    string
-	UpdatedAt    string
+	ID              string
+	OwnerUserID     string
+	Title           string
+	SessionID       string
+	Status          string
+	NextWakeAt      string // 工作钟：一次跟进 / cron / 急件
+	WakeText        string
+	WakeCron        string // JSON 数组：站立 cron，开轮不清
+	AvatarURL       string
+	ChannelSlots    string // JSON 数组，元素 "plugin/slotId"
+	WakeSlots       string // JSON 数组，元素 "plugin/slotId"（唤醒插槽）
+	LlmSlot         string // 主模型插槽 "plugin/slotId"；空表示未选
+	SubtaskLlmSlots string // JSON 数组，元素 "plugin/slotId"（长任务模型池）
+	SubtaskLlmRR    int    // 长任务模型池下一轮下标
+	FastMode        bool   // 快速模式：主会话走追加协议；默认 false
+	CreatedAt       string
+	UpdatedAt       string
 }
 
-const botSelectCols = `id, owner_user_id, title, session_id, status, next_wake_at, wake_text, COALESCE(wake_cron, ''), avatar_url, COALESCE(channel_slots, ''), COALESCE(wake_slots, ''), COALESCE(fast_mode, FALSE), created_at, updated_at`
+const botSelectCols = `id, owner_user_id, title, session_id, status, next_wake_at, wake_text, COALESCE(wake_cron, ''), avatar_url, COALESCE(channel_slots, ''), COALESCE(wake_slots, ''), COALESCE(llm_slot, ''), COALESCE(subtask_llm_slots, ''), COALESCE(subtask_llm_rr, 0), COALESCE(fast_mode, FALSE), created_at, updated_at`
 
 func scanBot(row interface {
 	Scan(dest ...any) error
 }) (Bot, error) {
 	var b Bot
-	err := row.Scan(&b.ID, &b.OwnerUserID, &b.Title, &b.SessionID, &b.Status, &b.NextWakeAt, &b.WakeText, &b.WakeCron, &b.AvatarURL, &b.ChannelSlots, &b.WakeSlots, &b.FastMode, &b.CreatedAt, &b.UpdatedAt)
+	err := row.Scan(&b.ID, &b.OwnerUserID, &b.Title, &b.SessionID, &b.Status, &b.NextWakeAt, &b.WakeText, &b.WakeCron, &b.AvatarURL, &b.ChannelSlots, &b.WakeSlots, &b.LlmSlot, &b.SubtaskLlmSlots, &b.SubtaskLlmRR, &b.FastMode, &b.CreatedAt, &b.UpdatedAt)
 	return b, err
 }
 
@@ -217,6 +220,83 @@ func (s *Store) FindBotByChannelSlot(ctx context.Context, ownerUserID, slotRef s
 		}
 	}
 	return Bot{}, sql.ErrNoRows
+}
+
+// ParseSubtaskLlmSlots 读 bots.subtask_llm_slots JSON 数组。
+func ParseSubtaskLlmSlots(raw string) []string {
+	return ParseChannelSlots(raw)
+}
+
+// EncodeSubtaskLlmSlots 编码长任务模型插槽列表；空为 ""。
+func EncodeSubtaskLlmSlots(slots []string) string {
+	return EncodeChannelSlots(slots)
+}
+
+// SetBotLlmSlot 写入助手绑定的主模型插槽；空串表示未选。
+func (s *Store) SetBotLlmSlot(ctx context.Context, ownerUserID, botID, slot string) (Bot, error) {
+	ownerUserID, botID = strings.TrimSpace(ownerUserID), strings.TrimSpace(botID)
+	if ownerUserID == "" || botID == "" {
+		return Bot{}, errors.New("owner_user_id and bot_id are required")
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	res, err := s.exec(ctx, `UPDATE bots SET llm_slot = $1, updated_at = $2 WHERE id = $3 AND owner_user_id = $4`,
+		strings.TrimSpace(slot), now, botID, ownerUserID)
+	if err != nil {
+		return Bot{}, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return Bot{}, err
+	}
+	if n == 0 {
+		return Bot{}, sql.ErrNoRows
+	}
+	return s.GetBot(ctx, ownerUserID, botID)
+}
+
+// SetBotSubtaskLlmSlots 整槽写入助手绑定的长任务模型插槽，并把轮询下标归零。
+func (s *Store) SetBotSubtaskLlmSlots(ctx context.Context, ownerUserID, botID string, slots []string) (Bot, error) {
+	ownerUserID, botID = strings.TrimSpace(ownerUserID), strings.TrimSpace(botID)
+	if ownerUserID == "" || botID == "" {
+		return Bot{}, errors.New("owner_user_id and bot_id are required")
+	}
+	encoded := EncodeSubtaskLlmSlots(slots)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	res, err := s.exec(ctx, `UPDATE bots SET subtask_llm_slots = $1, subtask_llm_rr = 0, updated_at = $2 WHERE id = $3 AND owner_user_id = $4`,
+		encoded, now, botID, ownerUserID)
+	if err != nil {
+		return Bot{}, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return Bot{}, err
+	}
+	if n == 0 {
+		return Bot{}, sql.ErrNoRows
+	}
+	return s.GetBot(ctx, ownerUserID, botID)
+}
+
+// SetBotSubtaskLlmRR 写入长任务模型池的下一轮下标。
+func (s *Store) SetBotSubtaskLlmRR(ctx context.Context, ownerUserID, botID string, rr int) (Bot, error) {
+	ownerUserID, botID = strings.TrimSpace(ownerUserID), strings.TrimSpace(botID)
+	if ownerUserID == "" || botID == "" {
+		return Bot{}, errors.New("owner_user_id and bot_id are required")
+	}
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	res, err := s.exec(ctx, `UPDATE bots SET subtask_llm_rr = $1, updated_at = $2 WHERE id = $3 AND owner_user_id = $4`,
+		rr, now, botID, ownerUserID)
+	if err != nil {
+		return Bot{}, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return Bot{}, err
+	}
+	if n == 0 {
+		return Bot{}, sql.ErrNoRows
+	}
+	return s.GetBot(ctx, ownerUserID, botID)
 }
 
 // SetBotWakeSlots 整槽写入助手绑定的唤醒插槽；同一插槽可被多个助手同时绑定（入站各自追加）。

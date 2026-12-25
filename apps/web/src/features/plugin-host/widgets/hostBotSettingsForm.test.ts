@@ -39,6 +39,21 @@ describe('hostBotSettingsForm', () => {
     expect(botUpdatePayload(form).title).toBe('调研助手')
   })
 
+  it('maps llm slot bindings into form values and payloads', () => {
+    const bot = {
+      ...item,
+      llmSlot: ' llm/main ',
+      subtaskLlmSlots: ['llm/sub', 'llm/sub', ' '],
+    } as unknown as BotListItem
+    const form = botFormForItem(bot)
+    expect(form.llmSlot).toBe('llm/main')
+    expect(form.subtaskLlmSlots).toEqual(['llm/sub'])
+    expect(botCreatePayload(form, '云桌面 1').llmSlot).toBe('llm/main')
+    expect(botCreatePayload(form, '云桌面 1').subtaskLlmSlots).toEqual(['llm/sub'])
+    expect(botUpdatePayload(form).llmSlot).toBe('llm/main')
+    expect(botUpdatePayload(form).subtaskLlmSlots).toEqual(['llm/sub'])
+  })
+
   it('explains missing workspace before create and formats submit failures', () => {
     expect(botWorkspaceValidationError(0, '')).toBe('请先在远控设置添加可用环境，再创建助手')
     expect(botWorkspaceValidationError(2, '')).toBe('请选择工作环境')

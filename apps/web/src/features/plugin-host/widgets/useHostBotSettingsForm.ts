@@ -13,6 +13,8 @@ export function emptyHostBotFormFields(): HostBotFormValues {
     avatar: '',
     modelProviderId: '',
     subtaskModelProviderIds: [],
+    llmSlot: '',
+    subtaskLlmSlots: [],
     fastMode: false,
     channelSlots: [],
     wakeSlots: [],

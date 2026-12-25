@@ -43,12 +43,18 @@ func (m *Module) botJSONTasks(ctx context.Context, b store.Bot, env map[string]s
 	if wakeSlots == nil {
 		wakeSlots = []string{}
 	}
+	subtaskLlmSlots := store.ParseSubtaskLlmSlots(b.SubtaskLlmSlots)
+	if subtaskLlmSlots == nil {
+		subtaskLlmSlots = []string{}
+	}
 	return map[string]any{
 		"id":                      b.ID,
 		"userId":                  b.OwnerUserID,
 		"title":                   b.Title,
 		"sessionId":               b.SessionID,
 		"duty":                    strings.TrimSpace(env[kernel.KeyPromptSessionRules]),
+		"llmSlot":                 strings.TrimSpace(b.LlmSlot),
+		"subtaskLlmSlots":         subtaskLlmSlots,
 		"modelProviderId":         strings.TrimSpace(env[kernel.KeyModelProviderID]),
 		"subtaskModelProviderIds": subtaskIDs,
 		"workspaceDevice":         device,

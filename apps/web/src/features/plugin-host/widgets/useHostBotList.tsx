@@ -123,6 +123,10 @@ export function useHostBotList({
     wakeSlotOptionsError,
     wakeSlotOptionsLoading,
     refreshWakeSlotOptions,
+    llmSlotOptions,
+    llmSlotOptionsError,
+    llmSlotOptionsLoading,
+    refreshLlmSlotOptions,
   } = useHostBotOptions(bots, setFields)
   const [saving, setSaving] = useState(false)
   const [migrating, setMigrating] = useState(false)
@@ -266,6 +270,7 @@ export function useHostBotList({
     void refreshModelOptions(currentSessionId)
     void refreshChannelSlotOptions(currentSessionId)
     void refreshWakeSlotOptions(currentSessionId)
+    void refreshLlmSlotOptions(currentSessionId)
     void loadWorkspaceOptions().then((rows) => {
       const only = singleWorkspaceDevice(rows)
       if (only !== null) {
@@ -276,6 +281,7 @@ export function useHostBotList({
     currentSessionId,
     loadWorkspaceOptions,
     refreshChannelSlotOptions,
+    refreshLlmSlotOptions,
     refreshWakeSlotOptions,
     refreshModelOptions,
     resetFields,
@@ -294,6 +300,7 @@ export function useHostBotList({
     void refreshModelOptions(botSessionIdOf(item) || currentSessionId)
     void refreshChannelSlotOptions(botSessionIdOf(item) || currentSessionId, id)
     void refreshWakeSlotOptions(botSessionIdOf(item) || currentSessionId, id)
+    void refreshLlmSlotOptions(botSessionIdOf(item) || currentSessionId, id)
     void loadWorkspaceOptions()
     try {
       const fresh = await fetchBot(id)
@@ -303,6 +310,7 @@ export function useHostBotList({
       void refreshModelOptions(botSessionIdOf(fresh) || currentSessionId)
       void refreshChannelSlotOptions(botSessionIdOf(fresh) || currentSessionId, id)
       void refreshWakeSlotOptions(botSessionIdOf(fresh) || currentSessionId, id)
+      void refreshLlmSlotOptions(botSessionIdOf(fresh) || currentSessionId, id)
     } catch {
       /* 先用列表里的名称和职责 */
     }
@@ -310,6 +318,7 @@ export function useHostBotList({
     currentSessionId,
     loadWorkspaceOptions,
     refreshChannelSlotOptions,
+    refreshLlmSlotOptions,
     refreshWakeSlotOptions,
     refreshModelOptions,
     replaceBot,
@@ -532,6 +541,8 @@ export function useHostBotList({
       avatarUrl={fields.avatar}
       modelProviderId={fields.modelProviderId}
       subtaskModelProviderIds={fields.subtaskModelProviderIds}
+      llmSlot={fields.llmSlot}
+      subtaskLlmSlots={fields.subtaskLlmSlots}
       fastMode={fields.fastMode}
       channelSlots={fields.channelSlots}
       wakeSlots={fields.wakeSlots}
@@ -550,6 +561,9 @@ export function useHostBotList({
       wakeSlotOptions={wakeSlotOptions}
       wakeSlotOptionsLoading={wakeSlotOptionsLoading}
       wakeSlotOptionsError={wakeSlotOptionsError}
+      llmSlotOptions={llmSlotOptions}
+      llmSlotOptionsLoading={llmSlotOptionsLoading}
+      llmSlotOptionsError={llmSlotOptionsError}
       onClose={dismissSettingsTab}
       onSubmit={() => void submitModal()}
       onMigrateWorkspace={() => void migrateWorkspace()}
@@ -563,6 +577,8 @@ export function useHostBotList({
         setFields((prev) => ({ ...prev, modelProviderId: value }))}
       onSubtaskModelProviderIdsChange={(value) =>
         setFields((prev) => ({ ...prev, subtaskModelProviderIds: value }))}
+      onLlmSlotChange={(value) => setFields((prev) => ({ ...prev, llmSlot: value }))}
+      onSubtaskLlmSlotsChange={(value) => setFields((prev) => ({ ...prev, subtaskLlmSlots: value }))}
       onFastModeChange={(value) => setFields((prev) => ({ ...prev, fastMode: value }))}
       onChannelSlotsChange={(value) => setFields((prev) => ({ ...prev, channelSlots: value }))}
       onWakeSlotsChange={(value) => setFields((prev) => ({ ...prev, wakeSlots: value }))}

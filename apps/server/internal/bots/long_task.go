@@ -93,5 +93,20 @@ func (m *Module) OpenWorker(ctx context.Context, user, assistantSessionID, taskI
 			return "", err
 		}
 	}
+	if created {
+		fresh, freshErr := m.ctx.Store.GetBot(ctx, user, b.ID)
+		if freshErr != nil {
+			return "", freshErr
+		}
+		slotRef, slotErr := m.nextSubtaskLlmSlot(ctx, user, fresh)
+		if slotErr != nil {
+			return "", slotErr
+		}
+		if slotRef != "" {
+			if err := m.applyLlmSlot(ctx, user, sessionID, slotRef, ""); err != nil {
+				return "", err
+			}
+		}
+	}
 	return sessionID, nil
 }

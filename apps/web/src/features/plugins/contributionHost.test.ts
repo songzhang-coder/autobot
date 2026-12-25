@@ -92,3 +92,30 @@ describe('contributions terminal', () => {
     }
   })
 })
+
+describe('slot contributions', () => {
+  it('reads llmSlots and workspaceSlots from the contributions body', () => {
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ success: true, data: {} }), {
+        headers: { 'Content-Type': 'application/json' },
+      })) as typeof fetch
+    try {
+      setContributionsTerminal('rt-llm-slots-1')
+      const snap = applyPluginContributionsBody({
+        terminal: { id: 'rt-llm-slots-1' },
+        llmSlots: [{ plugin: 'llm', pluginId: 'llm', action: 'listLlmSlots', view: 'settings' }],
+        workspaceSlots: [{ plugin: 'desk', pluginId: 'desk', action: 'listWorkspaceSlots', view: 'main' }],
+      })
+      expect(snap.llmSlots).toEqual([
+        { plugin: 'llm', pluginId: 'llm', action: 'listLlmSlots', view: 'settings' },
+      ])
+      expect(snap.workspaceSlots).toEqual([
+        { plugin: 'desk', pluginId: 'desk', action: 'listWorkspaceSlots', view: 'main' },
+      ])
+    } finally {
+      globalThis.fetch = realFetch
+      setContributionsTerminal('')
+    }
+  })
+})

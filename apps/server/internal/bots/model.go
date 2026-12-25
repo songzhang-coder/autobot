@@ -273,3 +273,76 @@ func textOf(value any) string {
 		return strings.TrimSpace(fmt.Sprint(v))
 	}
 }
+
+// applyLlmSlot 把助手绑定的模型插槽交给归属插件的 syncModel，由插件写会话 LLM_*。
+// slotRef 为空时，对 previouslyBound 所属插件传入空 value，清空会话模型键。
+func (m *Module) applyLlmSlot(ctx context.Context, user, sessionID, slotRef, previouslyBound string) error {
+	slotRef = strings.TrimSpace(slotRef)
+	plugin, slotID := store.SplitChannelSlotRef(slotRef)
+	if slotRef != "" && (plugin == "" || slotID == "") {
+		return fmt.Errorf("模型插槽格式须为 plugin/slotId：%s", slotRef)
+	}
+	if slotRef == "" {
+		plugin, _ = store.SplitChannelSlotRef(previouslyBound)
+		if plugin == "" {
+			return nil
+		}
+		slotID = ""
+	}
+	return m.runPluginAction(ctx, user, sessionID, plugin, "syncModel", map[string]any{"value": slotID})
+}
+
+// bindLlmSlot 写入主模型插槽并立刻让归属插件展开会话 LLM_*。
+func (m *Module) bindLlmSlot(ctx context.Context, user, botID, sessionID, slotRef string) (store.Bot, error) {
+	prev, err := m.ctx.Store.GetBot(ctx, user, botID)
+	if err != nil {
+		return store.Bot{}, err
+	}
+	b, err := m.ctx.Store.SetBotLlmSlot(ctx, user, botID, slotRef)
+	if err != nil {
+		return store.Bot{}, err
+	}
+	if err := m.applyLlmSlot(ctx, user, sessionID, slotRef, prev.LlmSlot); err != nil {
+		return b, err
+	}
+	_ = m.clearFastAppendHandles(ctx, user, sessionID)
+	return b, nil
+}
+
+// bindSubtaskLlmSlots 写入长任务模型池；新建工人时再按池轮询调用 syncModel。
+func (m *Module) bindSubtaskLlmSlots(ctx context.Context, user, botID string, slots []string) (store.Bot, error) {
+	clean := make([]string, 0, len(slots))
+	for _, ref := range slots {
+		ref = strings.TrimSpace(ref)
+		if ref == "" {
+			continue
+		}
+		plugin, slotID := store.SplitChannelSlotRef(ref)
+		if plugin == "" || slotID == "" {
+			return store.Bot{}, fmt.Errorf("模型插槽格式须为 plugin/slotId：%s", ref)
+		}
+		clean = append(clean, store.ChannelSlotRef(plugin, slotID))
+	}
+	return m.ctx.Store.SetBotSubtaskLlmSlots(ctx, user, botID, clean)
+}
+
+// nextSubtaskLlmSlot 从长任务池按当前下标取一条插槽，并推进 bots.subtask_llm_rr。
+func (m *Module) nextSubtaskLlmSlot(ctx context.Context, user string, b store.Bot) (string, error) {
+	slots := store.ParseSubtaskLlmSlots(b.SubtaskLlmSlots)
+	if len(slots) == 0 {
+		return "", nil
+	}
+	idx := b.SubtaskLlmRR % len(slots)
+	if _, err := m.ctx.Store.SetBotSubtaskLlmRR(ctx, user, b.ID, b.SubtaskLlmRR+1); err != nil {
+		return "", err
+	}
+	return slots[idx], nil
+}
+
+func (m *Module) runPluginAction(ctx context.Context, user, sessionID, plugin, action string, input map[string]any) error {
+	if m.pluginAction == nil {
+		return errors.New("plugin action runner unavailable")
+	}
+	_, err := m.pluginAction(ctx, user, sessionID, plugin, action, input)
+	return err
+}

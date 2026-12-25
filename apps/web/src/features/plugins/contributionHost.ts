@@ -99,18 +99,36 @@ export type PluginSubscription = {
   when?: Record<string, string[]>
 }
 
-/** 插件登记 channel 插槽的贡献：动作列出当前插槽。 */
+/** 插件登记 channel 插槽的贡献：动作列出当前插槽；view 是插件提供的设置页。 */
 export type PluginChannelSlotsContribution = {
   plugin: string
   pluginId: string
   action: string
+  view?: string
 }
 
-/** 插件登记唤醒插槽的贡献：动作列出当前插槽。 */
+/** 插件登记唤醒插槽的贡献：动作列出当前插槽；view 是插件提供的设置页。 */
 export type PluginWakeSlotsContribution = {
   plugin: string
   pluginId: string
   action: string
+  view?: string
+}
+
+/** 插件登记模型插槽的贡献：动作列出当前插槽；view 是插件提供的设置页。 */
+export type PluginLlmSlotsContribution = {
+  plugin: string
+  pluginId: string
+  action: string
+  view?: string
+}
+
+/** 插件登记工作环境插槽的贡献：动作列出当前插槽；view 是插件提供的设置页。 */
+export type PluginWorkspaceSlotsContribution = {
+  plugin: string
+  pluginId: string
+  action: string
+  view?: string
 }
 
 export type PluginContributionsSnapshot = {
@@ -121,6 +139,8 @@ export type PluginContributionsSnapshot = {
   overlays: PluginOverlayContribution[]
   channelSlots: PluginChannelSlotsContribution[]
   wakeSlots: PluginWakeSlotsContribution[]
+  llmSlots: PluginLlmSlotsContribution[]
+  workspaceSlots: PluginWorkspaceSlotsContribution[]
   subscriptions: PluginSubscription[]
   /** 各插件可见的会话 env 键：平台保留键、自有键与声明读取的他人键。 */
   envVisible: Record<string, string[]>
@@ -136,6 +156,8 @@ const EMPTY_SNAPSHOT: PluginContributionsSnapshot = {
   overlays: [],
   channelSlots: [],
   wakeSlots: [],
+  llmSlots: [],
+  workspaceSlots: [],
   subscriptions: [],
   envVisible: {},
   plugins: [],
@@ -287,6 +309,12 @@ function contributionsFromBody(raw: Record<string, unknown>): PluginContribution
   const wakeSlots = Array.isArray(raw.wakeSlots)
     ? (raw.wakeSlots as PluginWakeSlotsContribution[])
     : []
+  const llmSlots = Array.isArray(raw.llmSlots)
+    ? (raw.llmSlots as PluginLlmSlotsContribution[])
+    : []
+  const workspaceSlots = Array.isArray(raw.workspaceSlots)
+    ? (raw.workspaceSlots as PluginWorkspaceSlotsContribution[])
+    : []
   const subscriptions = Array.isArray(raw.subscriptions)
     ? (raw.subscriptions as PluginSubscription[])
     : []
@@ -299,6 +327,8 @@ function contributionsFromBody(raw: Record<string, unknown>): PluginContribution
     overlays,
     channelSlots,
     wakeSlots,
+    llmSlots,
+    workspaceSlots,
     subscriptions,
     envVisible,
     plugins,

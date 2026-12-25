@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'bun:test'
 import {
   botIdForSession,
+  botLlmSlotOf,
+  botSubtaskLlmSlotsOf,
   botTasksOf,
   formatBotTaskState,
   formatBotWakeParts,
@@ -229,5 +231,20 @@ describe('formatBotTaskState', () => {
 
   it('falls back to 已结束 when the task carries no creation time', () => {
     expect(formatBotTaskState({ sessionId: 's', title: 't' })).toBe('已结束')
+  })
+})
+
+describe('llm slot fields', () => {
+  it('reads llmSlot and dedupes subtaskLlmSlots', () => {
+    expect(botLlmSlotOf({ id: 'b', title: '助手', llmSlot: ' llm/main ' })).toBe('llm/main')
+    expect(botLlmSlotOf({ id: 'b', title: '助手' })).toBe('')
+    expect(
+      botSubtaskLlmSlotsOf({
+        id: 'b',
+        title: '助手',
+        subtaskLlmSlots: [' llm/a ', '', 'llm/a', 'llm/b'],
+      }),
+    ).toEqual(['llm/a', 'llm/b'])
+    expect(botSubtaskLlmSlotsOf({ id: 'b', title: '助手' })).toEqual([])
   })
 })

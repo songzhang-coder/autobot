@@ -39,7 +39,9 @@ describe('botSettingsModel', () => {
   it('builds catalog with create/edit differences', () => {
     const createCatalog = buildSettingsCatalog('create')
     const editCatalog = buildSettingsCatalog('edit')
-    expect(createCatalog).toHaveLength(10)
+    expect(createCatalog).toHaveLength(12)
+    expect(createCatalog.find((row) => row.id === 'llm-slot')?.section).toBe('model')
+    expect(createCatalog.find((row) => row.id === 'subtask-llm-slots')?.section).toBe('model')
     expect(editCatalog.find((row) => row.id === 'workspace')?.desc).toContain('迁移')
     expect(createCatalog.find((row) => row.id === 'workspace')?.desc).toContain('必须选择')
     expect(createCatalog.find((row) => row.id === 'main-model')?.section).toBe('model')

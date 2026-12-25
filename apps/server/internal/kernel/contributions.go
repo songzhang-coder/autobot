@@ -19,6 +19,8 @@ func HostContributions(b Bundle) map[string]any {
 	var overlays []map[string]any
 	var channelSlots []map[string]any
 	var wakeSlots []map[string]any
+	var llmSlots []map[string]any
+	var workspaceSlots []map[string]any
 	envKeys := make([]string, 0, len(ReservedKeys))
 	for key := range ReservedKeys {
 		if !modelSecretKey(key) {
@@ -36,7 +38,9 @@ func HostContributions(b Bundle) map[string]any {
 		if len(ui.Settings.Keys) == 0 && len(ui.Commands) == 0 && len(ui.EnvKeys) == 0 &&
 			len(ui.Views) == 0 && len(ui.Overlays) == 0 &&
 			strings.TrimSpace(ui.ChannelSlots.Action) == "" &&
-			strings.TrimSpace(ui.WakeSlots.Action) == "" {
+			strings.TrimSpace(ui.WakeSlots.Action) == "" &&
+			strings.TrimSpace(ui.LlmSlots.Action) == "" &&
+			strings.TrimSpace(ui.WorkspaceSlots.Action) == "" {
 			continue
 		}
 		if len(ui.Settings.Keys) > 0 {
@@ -102,18 +106,48 @@ func HostContributions(b Bundle) map[string]any {
 			})
 		}
 		if action := strings.TrimSpace(ui.ChannelSlots.Action); action != "" {
-			channelSlots = append(channelSlots, map[string]any{
+			row := map[string]any{
 				"plugin":   rec.Name,
 				"pluginId": rec.ID,
 				"action":   action,
-			})
+			}
+			if view := strings.TrimSpace(ui.ChannelSlots.View); view != "" {
+				row["view"] = view
+			}
+			channelSlots = append(channelSlots, row)
 		}
 		if action := strings.TrimSpace(ui.WakeSlots.Action); action != "" {
-			wakeSlots = append(wakeSlots, map[string]any{
+			row := map[string]any{
 				"plugin":   rec.Name,
 				"pluginId": rec.ID,
 				"action":   action,
-			})
+			}
+			if view := strings.TrimSpace(ui.WakeSlots.View); view != "" {
+				row["view"] = view
+			}
+			wakeSlots = append(wakeSlots, row)
+		}
+		if action := strings.TrimSpace(ui.LlmSlots.Action); action != "" {
+			row := map[string]any{
+				"plugin":   rec.Name,
+				"pluginId": rec.ID,
+				"action":   action,
+			}
+			if view := strings.TrimSpace(ui.LlmSlots.View); view != "" {
+				row["view"] = view
+			}
+			llmSlots = append(llmSlots, row)
+		}
+		if action := strings.TrimSpace(ui.WorkspaceSlots.Action); action != "" {
+			row := map[string]any{
+				"plugin":   rec.Name,
+				"pluginId": rec.ID,
+				"action":   action,
+			}
+			if view := strings.TrimSpace(ui.WorkspaceSlots.View); view != "" {
+				row["view"] = view
+			}
+			workspaceSlots = append(workspaceSlots, row)
 		}
 		for _, key := range ui.EnvKeys {
 			if b.sessionViewKey(key) {
@@ -149,6 +183,12 @@ func HostContributions(b Bundle) map[string]any {
 	if wakeSlots == nil {
 		wakeSlots = []map[string]any{}
 	}
+	if llmSlots == nil {
+		llmSlots = []map[string]any{}
+	}
+	if workspaceSlots == nil {
+		workspaceSlots = []map[string]any{}
+	}
 	if pluginNames == nil {
 		pluginNames = []string{}
 	}
@@ -165,20 +205,22 @@ func HostContributions(b Bundle) map[string]any {
 	}
 
 	return map[string]any{
-		"bundle":        b.ID,
-		"botId":         b.BotID,
-		"terminal":      b.Terminal,
-		"settings":      settings,
-		"commands":      commands,
-		"sessionFields": []map[string]any{}, // 恒空：选择改到各插件 views 页签
-		"views":         views,
-		"overlays":      overlays,
-		"channelSlots":  channelSlots,
-		"wakeSlots":     wakeSlots,
-		"subscriptions": uiSubscriptions(b),
-		"envVisible":    envVisible,
-		"plugins":       pluginNames,
-		"errors":        loadErrors,
+		"bundle":         b.ID,
+		"botId":          b.BotID,
+		"terminal":       b.Terminal,
+		"settings":       settings,
+		"commands":       commands,
+		"sessionFields":  []map[string]any{}, // 恒空：选择改到各插件 views 页签
+		"views":          views,
+		"overlays":       overlays,
+		"channelSlots":   channelSlots,
+		"wakeSlots":      wakeSlots,
+		"llmSlots":       llmSlots,
+		"workspaceSlots": workspaceSlots,
+		"subscriptions":  uiSubscriptions(b),
+		"envVisible":     envVisible,
+		"plugins":        pluginNames,
+		"errors":         loadErrors,
 	}
 }
 

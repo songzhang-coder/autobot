@@ -152,7 +152,9 @@ func (m *Module) executePluginAction(ctx context.Context, user string, req Plugi
 		if err := m.kernel.WriteUserEnv(ctx, b, p.Name(), envelope.EnvPatch.User); err != nil {
 			return nil, fmt.Errorf("插件 %s 动作 %s 写用户级环境: %w", p.Name(), req.Action, err)
 		}
-		if _, ok := envelope.EnvPatch.User["LLM_PROVIDERS"]; ok && m.ctx != nil {
+		_, mainCatalog := envelope.EnvPatch.User["LLM_PROVIDERS"]
+		_, subCatalog := envelope.EnvPatch.User["LLM_SUBTASK_PROVIDERS"]
+		if (mainCatalog || subCatalog) && m.ctx != nil {
 			notifyBotRuntime(m.ctx.Runtime, ctx, user, botID)
 		}
 	}

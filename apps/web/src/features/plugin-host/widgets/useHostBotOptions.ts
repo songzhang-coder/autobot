@@ -9,10 +9,12 @@ import type { HostTerminalRow } from '../hostTerminalsApi'
 import { botOptionFailureText } from './botOptionFailureText'
 import {
   loadChannelSlotOptions,
+  loadLlmSlotOptions,
   loadModelProviderOptions,
   loadWakeSlotOptions,
 } from './hostBotListOptions'
 import {
+  keepValidLlmSlot,
   keepValidModelProviderId,
   keepValidOptionIds,
   workspaceOptionsFromTerminals,
@@ -42,6 +44,9 @@ export function useHostBotOptions(bots: BotListItem[], setFields: SetHostBotForm
   const [wakeSlotOptions, setWakeSlotOptions] = useState<HostBotChannelSlotOption[]>([])
   const [wakeSlotOptionsError, setWakeSlotOptionsError] = useState('')
   const [wakeSlotOptionsLoading, setWakeSlotOptionsLoading] = useState(false)
+  const [llmSlotOptions, setLlmSlotOptions] = useState<HostBotChannelSlotOption[]>([])
+  const [llmSlotOptionsError, setLlmSlotOptionsError] = useState('')
+  const [llmSlotOptionsLoading, setLlmSlotOptionsLoading] = useState(false)
 
     const resetTerminals = useCallback(() => {
     setTerminalsById({})
@@ -128,6 +133,28 @@ export function useHostBotOptions(bots: BotListItem[], setFields: SetHostBotForm
     [bots, setFields],
   )
 
+  const refreshLlmSlotOptions = useCallback(
+    async (sessionId?: string, currentBotId = '') => {
+      setLlmSlotOptionsLoading(true)
+      try {
+        const rows = await loadLlmSlotOptions(bots, currentBotId, sessionId)
+        setLlmSlotOptions(rows)
+        setLlmSlotOptionsError('')
+        setFields((prev) => ({
+          ...prev,
+          llmSlot: keepValidLlmSlot(prev.llmSlot, rows),
+          subtaskLlmSlots: keepValidOptionIds(prev.subtaskLlmSlots, rows),
+        }))
+      } catch (error) {
+        setLlmSlotOptions([])
+        setLlmSlotOptionsError(botOptionFailureText('model', error))
+      } finally {
+        setLlmSlotOptionsLoading(false)
+      }
+    },
+    [bots, setFields],
+  )
+
   return {
     workspaceOptions,
     workspaceOptionsError,
@@ -147,5 +174,9 @@ export function useHostBotOptions(bots: BotListItem[], setFields: SetHostBotForm
     wakeSlotOptionsError,
     wakeSlotOptionsLoading,
     refreshWakeSlotOptions,
+    llmSlotOptions,
+    llmSlotOptionsError,
+    llmSlotOptionsLoading,
+    refreshLlmSlotOptions,
   }
 }

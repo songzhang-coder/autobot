@@ -732,6 +732,11 @@
           "type": "string",
           "minLength": 1,
           "description": "列出当前 channel 插槽；返回 { slots: [{ id, title, status? }] }"
+        },
+        "view": {
+          "type": "string",
+          "minLength": 1,
+          "description": "本插件提供的设置页 views[].id；插槽只负责弹出该页"
         }
       }
     },
@@ -746,6 +751,49 @@
           "type": "string",
           "minLength": 1,
           "description": "列出当前唤醒插槽；返回 { slots: [{ id, title, status? }] }"
+        },
+        "view": {
+          "type": "string",
+          "minLength": 1,
+          "description": "本插件提供的设置页 views[].id；插槽只负责弹出该页"
+        }
+      }
+    },
+    "LlmSlotsContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "description": "列出当前模型插槽；返回 { slots: [{ id, title, status? }] }"
+        },
+        "view": {
+          "type": "string",
+          "minLength": 1,
+          "description": "本插件提供的设置页 views[].id；插槽只负责弹出该页"
+        }
+      }
+    },
+    "WorkspaceSlotsContribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "action"
+      ],
+      "properties": {
+        "action": {
+          "type": "string",
+          "minLength": 1,
+          "description": "列出当前工作环境插槽；返回 { slots: [{ id, title, status? }] }"
+        },
+        "view": {
+          "type": "string",
+          "minLength": 1,
+          "description": "本插件提供的设置页 views[].id；插槽只负责弹出该页"
         }
       }
     },
@@ -795,6 +843,12 @@
         },
         "wakeSlots": {
           "$ref": "#/$defs/WakeSlotsContribution"
+        },
+        "llmSlots": {
+          "$ref": "#/$defs/LlmSlotsContribution"
+        },
+        "workspaceSlots": {
+          "$ref": "#/$defs/WorkspaceSlotsContribution"
         },
         "on": {
           "type": "array",

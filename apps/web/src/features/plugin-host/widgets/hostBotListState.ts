@@ -135,6 +135,13 @@ export function keepValidModelProviderId(id: string, rows: HostBotOptionRow[]): 
   return id && !valid.has(id) ? '' : id
 }
 
+/** 单个模型插槽 id 的同样收口：已失效清空，空值保持空值。 */
+export function keepValidLlmSlot(slot: string, rows: HostBotOptionRow[]): string {
+  const valid = new Set(rows.map((row) => row.value))
+  const cur = String(slot || '').trim()
+  return cur && !valid.has(cur) ? '' : cur
+}
+
 /** 工作环境显示名：找不到选项时退回设备 id。 */
 export function workspaceLabelFor(
   options: { value: string; label?: string }[],

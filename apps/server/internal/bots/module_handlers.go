@@ -34,6 +34,8 @@ func (m *Module) handleRoot(w http.ResponseWriter, r *http.Request) {
 			Title                   string   `json:"title"`
 			Duty                    string   `json:"duty"`
 			AvatarURL               string   `json:"avatarUrl"`
+			LlmSlot                 string   `json:"llmSlot"`
+			SubtaskLlmSlots         []string `json:"subtaskLlmSlots"`
 			ModelProviderID         string   `json:"modelProviderId"`
 			SubtaskModelProviderIDs []string `json:"subtaskModelProviderIds"`
 			SubtaskModelProviderID  string   `json:"subtaskModelProviderId"`
@@ -51,12 +53,14 @@ func (m *Module) handleRoot(w http.ResponseWriter, r *http.Request) {
 		if len(subtaskIDs) == 0 && strings.TrimSpace(body.SubtaskModelProviderID) != "" {
 			subtaskIDs = []string{body.SubtaskModelProviderID}
 		}
-		b, err := m.createBot(
+		b, err := m.createBotWithSlots(
 			r.Context(),
 			user,
 			body.Title,
 			body.Duty,
 			body.AvatarURL,
+			body.LlmSlot,
+			body.SubtaskLlmSlots,
 			body.ModelProviderID,
 			subtaskIDs,
 			body.WorkspaceDevice,
@@ -136,6 +140,8 @@ func (m *Module) handleOne(w http.ResponseWriter, r *http.Request) {
 			WakeText                *string                `json:"wakeText"`
 			WakeCron                *[]store.WakeCronEntry `json:"wakeCron"`
 			AvatarURL               *string                `json:"avatarUrl"`
+			LlmSlot                 *string                `json:"llmSlot"`
+			SubtaskLlmSlots         *[]string              `json:"subtaskLlmSlots"`
 			ModelProviderID         *string                `json:"modelProviderId"`
 			SubtaskModelProviderIDs *[]string              `json:"subtaskModelProviderIds"`
 			SubtaskModelProviderID  *string                `json:"subtaskModelProviderId"`
@@ -180,7 +186,7 @@ func (m *Module) handleOne(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if body.Duty != nil || body.ModelProviderID != nil || body.SubtaskModelProviderIDs != nil || body.SubtaskModelProviderID != nil {
+		if body.Duty != nil || body.LlmSlot != nil || body.SubtaskLlmSlots != nil || body.ModelProviderID != nil || body.SubtaskModelProviderIDs != nil || body.SubtaskModelProviderID != nil {
 			b, err = m.ensureBound(r.Context(), user, b)
 			if err != nil {
 				httpx.Error(w, http.StatusBadRequest, err)
@@ -190,6 +196,20 @@ func (m *Module) handleOne(w http.ResponseWriter, r *http.Request) {
 		if body.Duty != nil {
 			if err := m.writeDuty(r.Context(), user, b.SessionID, *body.Duty); err != nil {
 				httpx.Error(w, http.StatusInternalServerError, err)
+				return
+			}
+		}
+		if body.LlmSlot != nil {
+			b, err = m.bindLlmSlot(r.Context(), user, b.ID, b.SessionID, *body.LlmSlot)
+			if err != nil {
+				httpx.Error(w, http.StatusBadRequest, err)
+				return
+			}
+		}
+		if body.SubtaskLlmSlots != nil {
+			b, err = m.bindSubtaskLlmSlots(r.Context(), user, b.ID, *body.SubtaskLlmSlots)
+			if err != nil {
+				httpx.Error(w, http.StatusBadRequest, err)
 				return
 			}
 		}

@@ -9,6 +9,7 @@ import {
   botChannelSlotsOf,
   botIdOf,
   botListTitle,
+  botLlmSlotOf,
   botWakeSlotsOf,
   botWorkspaceDeviceOf,
   type BotListItem,
@@ -166,6 +167,22 @@ export async function loadWakeSlotOptions(
   return loadSlotOptions(
     snap.wakeSlots || [],
     slotAlsoBoundMap(bots, currentBotId, botWakeSlotsOf),
+    sessionId,
+  )
+}
+
+export async function loadLlmSlotOptions(
+  bots: BotListItem[],
+  currentBotId: string,
+  sessionId?: string,
+): Promise<HostBotChannelSlotOption[]> {
+  const snap = await contributionsForBot(bots, currentBotId)
+  return loadSlotOptions(
+    snap.llmSlots || [],
+    slotAlsoBoundMap(bots, currentBotId, (bot) => {
+      const ref = botLlmSlotOf(bot)
+      return ref ? [ref] : []
+    }),
     sessionId,
   )
 }

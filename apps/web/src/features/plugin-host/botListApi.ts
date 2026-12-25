@@ -1,6 +1,7 @@
 /**
  * 助手 REST：一人多条，每条绑定一条活着的会话。岗位职责写入 PROMPT_SESSION_RULES；PROMPT_BASELINE 由后端写入。
  * 主 bot 模型写入 LLM_PROVIDER_ID；长任务模型池写入 LLM_SUBTASK_PROVIDER_ID（多选轮询）。
+ * 模型插槽绑定：主模型 llmSlot 与长任务模型池 subtaskLlmSlots 存 `plugin/slotId`，由插件 syncModel 展开。
  *
  *   GET    /api/bots
  *   POST   /api/bots  body { title?, duty?, avatarUrl?, modelProviderId?, subtaskModelProviderIds? }
@@ -57,6 +58,10 @@ export type BotListItem = {
   modelProviderId?: string
   /** 长任务模型池；新建长任务按顺序轮询。 */
   subtaskModelProviderIds?: string[]
+  /** 绑定的主模型插槽：全局 id `plugin/slotId`。 */
+  llmSlot?: string
+  /** 绑定的长任务模型池：全局 id `plugin/slotId` 数组，按顺序轮询。 */
+  subtaskLlmSlots?: string[]
   status?: string
   nextWakeAt?: string
   wakeText?: string
@@ -106,6 +111,8 @@ export type BotPatch = {
   avatarUrl?: string
   modelProviderId?: string
   subtaskModelProviderIds?: string[]
+  llmSlot?: string
+  subtaskLlmSlots?: string[]
   channelSlots?: string[]
   wakeSlots?: string[]
   fastMode?: boolean
@@ -156,6 +163,24 @@ export function botModelProviderIdOf(item: BotListItem): string {
   return String(item?.modelProviderId ?? '').trim()
 }
 
+
+export function botLlmSlotOf(item: BotListItem): string {
+  return String(item?.llmSlot ?? '').trim()
+}
+
+export function botSubtaskLlmSlotsOf(item: BotListItem): string[] {
+  const raw = item?.subtaskLlmSlots
+  if (!Array.isArray(raw)) return []
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const row of raw) {
+    const id = String(row ?? '').trim()
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push(id)
+  }
+  return out
+}
 
 export function botSubtaskModelProviderIdsOf(item: BotListItem): string[] {
   const raw = item?.subtaskModelProviderIds
@@ -228,6 +253,8 @@ function normalizeBot(body: BotListItem, fallbackId = ''): BotListItem {
     duty: botDutyOf(body),
     modelProviderId: botModelProviderIdOf(body),
     subtaskModelProviderIds: botSubtaskModelProviderIdsOf(body),
+    llmSlot: botLlmSlotOf(body),
+    subtaskLlmSlots: botSubtaskLlmSlotsOf(body),
     workspaceDevice: botWorkspaceDeviceOf(body),
     workspaceDeviceLabel: botWorkspaceDeviceLabelOf(body),
     channelSlots: botChannelSlotsOf(body),
@@ -316,6 +343,8 @@ export async function createBot(
     avatarUrl?: string
     modelProviderId?: string
     subtaskModelProviderIds?: string[]
+    llmSlot?: string
+    subtaskLlmSlots?: string[]
     workspaceDevice: string
     workspaceDeviceLabel?: string
     channelSlots?: string[]
@@ -338,6 +367,12 @@ export async function createBot(
         id: '',
         title: '',
         subtaskModelProviderIds: patch.subtaskModelProviderIds,
+      }),
+      llmSlot: String(patch.llmSlot || '').trim(),
+      subtaskLlmSlots: botSubtaskLlmSlotsOf({
+        id: '',
+        title: '',
+        subtaskLlmSlots: patch.subtaskLlmSlots,
       }),
       workspaceDevice: device,
       workspaceDeviceLabel: label,
@@ -388,6 +423,16 @@ export async function updateBot(id: string, patch: BotPatch): Promise<BotListIte
       id: '',
       title: '',
       subtaskModelProviderIds: patch.subtaskModelProviderIds,
+    })
+  }
+  if (patch.llmSlot !== undefined) {
+    bodyPatch.llmSlot = String(patch.llmSlot || '').trim()
+  }
+  if (patch.subtaskLlmSlots !== undefined) {
+    bodyPatch.subtaskLlmSlots = botSubtaskLlmSlotsOf({
+      id: '',
+      title: '',
+      subtaskLlmSlots: patch.subtaskLlmSlots,
     })
   }
   if (patch.channelSlots !== undefined) {

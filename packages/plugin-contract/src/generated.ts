@@ -199,11 +199,29 @@ export interface SettingsForm {
 /** 插件登记 channel 插槽：动作返回 { slots: [{ id, title, status? }] }。 */
 export interface ChannelSlotsContribution {
   action: string
+  /** 本插件提供的设置页 views[].id；插槽只负责弹出该页。 */
+  view?: string
 }
 
 /** 插件登记唤醒插槽：动作返回 { slots: [{ id, title, status? }] }。 */
 export interface WakeSlotsContribution {
   action: string
+  /** 本插件提供的设置页 views[].id；插槽只负责弹出该页。 */
+  view?: string
+}
+
+/** 插件登记模型插槽：动作返回 { slots: [{ id, title, status? }] }。 */
+export interface LlmSlotsContribution {
+  action: string
+  /** 本插件提供的设置页 views[].id；插槽只负责弹出该页。 */
+  view?: string
+}
+
+/** 插件登记工作环境插槽：动作返回 { slots: [{ id, title, status? }] }。 */
+export interface WorkspaceSlotsContribution {
+  action: string
+  /** 本插件提供的设置页 views[].id；插槽只负责弹出该页。 */
+  view?: string
 }
 
 export interface UI {
@@ -216,5 +234,7 @@ export interface UI {
   overlays?: Array<OverlayContribution>
   channelSlots?: ChannelSlotsContribution
   wakeSlots?: WakeSlotsContribution
+  llmSlots?: LlmSlotsContribution
+  workspaceSlots?: WorkspaceSlotsContribution
   on?: Array<Subscription>
 }
