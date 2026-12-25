@@ -82,6 +82,7 @@ func (m *Module) RegisterRoutes(mux *http.ServeMux) error {
 	access.Handle(m.ctx, mux, app.SessionMCPPath, runner, func(w http.ResponseWriter, r *http.Request) {
 		m.handleHostMCP(w, r, app.PlatformMCPSession)
 	})
+	access.Handle(m.ctx, mux, ModelCompletePath, runner, m.handleModelComplete)
 	return nil
 }
 

@@ -293,6 +293,98 @@ func UpsertMemorySection(body, title, sectionBody string) string {
 	return JoinMemory(docs)
 }
 
+// SearchMemoryDocs 按关键词在记忆章节里查原文：标题命中优先，其次正文命中次数；
+// 返回最相关的若干章节正文（拼好的可读文本），没有命中返回空串。
+// 给单次模型调用的记忆查询工具用：只读、按需、限量。
+func SearchMemoryDocs(body, query string, limit int) string {
+	terms := memoryQueryTerms(query)
+	if len(terms) == 0 {
+		return ""
+	}
+	type hit struct {
+		doc   MemorySectionDoc
+		score int
+		order int
+	}
+	var hits []hit
+	for i, doc := range SplitMemory(body) {
+		score := 0
+		for _, term := range terms {
+			if strings.Contains(doc.Title, term) {
+				score += 3
+			}
+			score += strings.Count(doc.Body, term)
+		}
+		if score > 0 {
+			hits = append(hits, hit{doc: doc, score: score, order: i})
+		}
+	}
+	if len(hits) == 0 {
+		return ""
+	}
+	// 按得分降序、同分按原顺序；章节数小，直接插入排序。
+	for i := 1; i < len(hits); i++ {
+		for j := i; j > 0 && (hits[j].score > hits[j-1].score ||
+			hits[j].score == hits[j-1].score && hits[j].order < hits[j-1].order); j-- {
+			hits[j], hits[j-1] = hits[j-1], hits[j]
+		}
+	}
+	if limit > 0 && len(hits) > limit {
+		hits = hits[:limit]
+	}
+	var b strings.Builder
+	for _, h := range hits {
+		if h.doc.Title != "" {
+			b.WriteString("## ")
+			b.WriteString(h.doc.Title)
+			b.WriteByte('\n')
+		}
+		b.WriteString(h.doc.Body)
+		b.WriteString("\n\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+// memoryQueryTerms 把查询拆成关键词：整句优先，另按空白与标点切碎，长中文串再切二元词组补召回。
+func memoryQueryTerms(query string) []string {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil
+	}
+	seen := map[string]struct{}{query: {}}
+	terms := []string{query}
+	var run []rune
+	flush := func() {
+		if len(run) < 2 {
+			run = nil
+			return
+		}
+		word := string(run)
+		run = nil
+		if _, ok := seen[word]; !ok {
+			seen[word] = struct{}{}
+			terms = append(terms, word)
+		}
+		for i := 0; i+2 <= len([]rune(word)); i++ {
+			r := []rune(word)
+			bigram := string(r[i : i+2])
+			if _, ok := seen[bigram]; !ok {
+				seen[bigram] = struct{}{}
+				terms = append(terms, bigram)
+			}
+		}
+	}
+	for _, r := range query {
+		if r == ' ' || r == '\t' || r == '\n' || strings.ContainsRune("，。；：、,.?!！？;:", r) {
+			flush()
+			continue
+		}
+		run = append(run, r)
+	}
+	flush()
+	return terms
+}
+
 // MemorySectionBody 读取指定二级标题的正文；没有则返回空串。
 func MemorySectionBody(body, title string) string {
 	title = strings.TrimSpace(title)

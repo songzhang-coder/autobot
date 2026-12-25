@@ -54,6 +54,15 @@ func (k *Kernel) sessionModel(stored map[string]string) (modelBinding, error) {
 	return b, nil
 }
 
+// SessionModel 会话当前绑定的主模型（含凭据），供平台内部单次调用模型使用；凭据不出平台。
+func (k *Kernel) SessionModel(stored map[string]string) (RuntimeModel, error) {
+	b, err := k.sessionModel(stored)
+	if err != nil {
+		return RuntimeModel{}, err
+	}
+	return RuntimeModel{Protocol: b.Protocol, BaseURL: b.BaseURL, Name: b.Model, APIKey: b.APIKey, AuthToken: b.AuthToken}, nil
+}
+
 func (k *Kernel) defaultBinding() (modelBinding, error) {
 	// 既有数据库默认模型记录优先于网关环境变量；每次解析现查（兼容旧库已保存的默认服务商，P97 起无 UI 写入）。
 	if k.store != nil {
